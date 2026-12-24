@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#EFECE6" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Skyline" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon-192.svg" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/styles.css" />
+  <title>Skyline · iPhone Flight Tracker</title>
+</head>
+<body>
+  <div id="app" data-app="skyline-flight-tracker" data-theme="braun-atelier">
+    <!-- Top HUD Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-mark" src="/icons/icon-192.svg" alt="Skyline" width="30" height="30" />
+        <div>
+          <div class="brand-title-row">
+            <h1 class="brand-title">Skyline</h1>
+            <span class="brand-dot" id="network-dot" title="Network status"></span>
+          </div>
+          <div class="brand-sub" id="network-status">Online · Free Tier</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-locate" class="icon-btn" title="Find nearest airport" aria-label="Locate nearest airport">
+          <svg class="flat-ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <line x1="12" y1="2" x2="12" y2="5"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+            <line x1="2" y1="12" x2="5" y2="12"/>
+            <line x1="19" y1="12" x2="22" y2="12"/>
+          </svg>
+          <span class="btn-label mono" id="primary-airport-pill">Locate</span>
+        </button>
+        <button id="btn-settings" class="icon-btn icon-only-btn" title="Settings" aria-label="Settings" data-testid="flat-settings-icon">
+          <svg class="flat-ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.2"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Workspace Stage: Anchored Map + M3 Sliding Sheet Curtain -->
+    <div class="workspace-stage" id="workspace-stage">
+      <!-- Interactive Map Viewport -->
+      <section class="map-section" id="map-section" aria-label="Flight map">
+        <div class="map-parallax-wrap" id="map-parallax-wrap">
+          <div id="map" data-testid="flight-map"></div>
+        </div>
+        <div class="map-overlay-top-left" id="map-badge">
+          <span class="live-pulse"></span>
+          <span id="map-mode-label">Airport Radar</span>
+        </div>
+        <div class="map-overlay-bottom-right" id="map-fabs">
+          <button id="btn-fit-map" class="map-fab" title="Center map" aria-label="Center map">
+            <svg class="flat-ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="2" x2="12" y2="6"/>
+              <line x1="12" y1="18" x2="12" y2="22"/>
+              <line x1="2" y1="12" x2="6" y2="12"/>
+              <line x1="18" y1="12" x2="22" y2="12"/>
+            </svg>
+          </button>
+          <button id="btn-refresh-radar" class="map-fab" title="Refresh live ADS-B" aria-label="Refresh live ADS-B">
+            <svg class="flat-ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <polyline points="21 3 21 9 15 9"/>
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- M3 Sliding Sheet Curtain -->
+      <div class="sheet-curtain" id="sheet-curtain" data-testid="sheet-curtain" data-curtain-state="expanded">
+        <button
+          id="curtain-handle"
+          class="curtain-handle-bar"
+          type="button"
+          aria-label="Toggle map size"
+          aria-expanded="true"
+          data-testid="curtain-handle"
+        >
+          <span class="curtain-handle-pill"></span>
+        </button>
+
+        <!-- Main Scrollable Sheet -->
+        <main class="sheet" id="sheet-scroll">
+      <!-- Tab 1: Airport Takeoff Activity -->
+      <section id="panel-airport" class="tab-panel active" data-panel="airport">
+        <div class="panel-header-row">
+          <div>
+            <h2 id="airport-title" class="panel-title">Primary Airport</h2>
+            <p id="airport-subtitle" class="panel-subtitle">Detecting nearest airport…</p>
+          </div>
+          <button id="btn-switch-airport" class="pill-btn">Switch</button>
+        </div>
+
+        <div id="airport-picker" class="airport-picker hidden">
+          <input id="airport-search-input" type="search" placeholder="Search IATA or city (e.g. SFO, HND, EWR)…" autocomplete="off" />
+          <div id="airport-search-results" class="search-results"></div>
+        </div>
+
+        <form id="quick-watch-form" class="quick-watch-form" data-testid="quick-watch-form">
+          <input
+            id="quick-watch-input"
+            type="text"
+            placeholder="Track your flight on runway (e.g. UA1947, JL01)"
+            autocomplete="off"
+            autocapitalize="characters"
+          />
+          <button type="submit" class="primary-btn small-btn">Watch</button>
+        </form>
+        <div id="watched-flight-banner" class="watched-banner hidden" data-testid="watched-flight-banner"></div>
+
+        <div id="activity-chips" class="chip-row" data-testid="activity-chips"></div>
+        <div id="runway-bar" class="runway-bar" data-testid="runway-bar"></div>
+        <div class="radar-toolbar">
+          <div id="activity-meta" class="meta-bar" style="margin-bottom:0;flex:1;"></div>
+          <label class="toggle-pill" data-testid="commercial-filter-toggle">
+            <input id="toggle-commercial-only" type="checkbox" />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span>Commercial only</span>
+          </label>
+        </div>
+        <div id="activity-list" class="card-list" data-testid="activity-list"></div>
+      </section>
+
+      <!-- Tab 2: Route (R2 ATC Flight Strip Ledger + Demoted Add/Calendar & United Wi-Fi Drawers) -->
+      <section id="panel-flights" class="tab-panel" data-panel="flights">
+        <div id="flight-lookup-feedback" class="toast-inline hidden"></div>
+
+        <!-- Primary Focus: Selected Flight R2 ATC Flight Strip Ledger -->
+        <div id="active-flight-card" class="r2-ledger-root hidden" data-testid="active-flight-card"></div>
+
+        <!-- Saved & Calendar Trips (compact, hidden when empty) -->
+        <div id="saved-trips-section" class="saved-trips-section hidden">
+          <div class="section-label">Saved &amp; Calendar Trips</div>
+          <div id="saved-flights-list" class="card-list" data-testid="saved-flights-list"></div>
+        </div>
+
+        <!-- Low-Priority Footer Utilities -->
+        <details id="add-flight-drawer" class="r2-utility-drawer" data-testid="r2-add-flight-drawer">
+          <summary class="r2-utility-summary">
+            <span>+ Add flight manually or sync Calendar</span>
+            <span class="mono r2-chevron">▾</span>
+          </summary>
+          <div class="r2-utility-body">
+            <form id="manual-flight-form" class="manual-form" data-testid="manual-flight-form">
+              <input
+                id="input-flight-code"
+                type="text"
+                placeholder="Flight (UA1947, JL01)"
+                autocomplete="off"
+                autocapitalize="characters"
+                required
+              />
+              <input id="input-flight-date" type="date" required />
+              <button type="submit" class="primary-btn">Add</button>
+            </form>
+            <button id="btn-gcal-sync" class="pill-btn full-width" type="button" data-testid="gcal-sync-btn">
+              Sync Google Calendar (.ics / OAuth)
+            </button>
+          </div>
+        </details>
+
+        <details id="united-wifi-drawer" class="r2-utility-drawer" data-testid="united-bridge-card">
+          <summary class="r2-utility-summary">
+            <span>United Free Wi-Fi Telemetry Bridge (unitedwifi.com)</span>
+            <span class="mono r2-chevron">▾</span>
+          </summary>
+          <div class="r2-utility-body">
+            <p class="muted small" style="margin:0 0 8px;">
+              Track live in Airplane Mode with no paid Wi-Fi: run the bookmarklet while viewing <strong>unitedwifi.com</strong> (disable Private Relay / VPN) or paste the JSON response below.
+            </p>
+            <div class="btn-row" style="margin-top:0;">
+              <button id="btn-copy-bookmarklet" class="primary-btn small-btn" type="button">Copy Bookmarklet</button>
+              <button id="btn-demo-united" class="pill-btn small-btn" type="button">Test Sample Fix</button>
+            </div>
+            <textarea
+              id="united-json-input"
+              rows="3"
+              style="margin-top:8px;"
+              placeholder="Paste JSON from unitedwifi.com/portal/r/getAllSessionData or inflightpanasonic.aero…"
+            ></textarea>
+            <button id="btn-apply-united-json" class="pill-btn full-width" type="button">Apply Inflight Position</button>
+          </div>
+        </details>
+      </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- Bottom Tab Navigation (2-Tab: Airport | Route) -->
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button class="nav-btn active" data-tab="airport">
+        <span class="nav-dot"></span>
+        <span>Airport</span>
+      </button>
+      <button class="nav-btn" data-tab="flights" data-testid="nav-route-tab">
+        <span class="nav-dot"></span>
+        <span>Route</span>
+      </button>
+    </nav>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-backdrop" id="settings-backdrop"></div>
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 id="settings-title">Settings &amp; Storage</h2>
+          <button id="btn-close-settings" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="card" style="padding:10px 12px;margin-bottom:12px;">
+            <div class="card-top">
+              <span class="badge emerald">$0 KEYLESS MODE ACTIVE</span>
+              <span class="muted small mono">No API Keys Needed</span>
+            </div>
+            <p class="hint" style="margin-top:6px;">
+              Live takeoff radar (<code>adsb.lol</code> / <code>adsb.fi</code>), flight routes (<code>adsbdb.com</code>), offline maps, and calendar <code>.ics</code> import all run free with zero API keys.
+            </p>
+          </div>
+
+          <div class="field-group">
+            <label for="setting-google-ics-url">Google Calendar Private iCal URL (Zero API Keys)</label>
+            <input id="setting-google-ics-url" type="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
+            <p class="hint">
+              In Google Calendar (web) → Settings → your calendar → copy <em>Secret address in iCal format</em>. Saved locally for 1-tap sync.
+            </p>
+          </div>
+
+          <div class="field-group">
+            <label>Offline Flight Map Caches</label>
+            <div id="cache-storage-summary" class="muted small">Checking cached packs…</div>
+            <div class="btn-row">
+              <button id="btn-prune-caches" class="pill-btn small-btn">Prune Expired</button>
+              <button id="btn-clear-caches" class="pill-btn danger small-btn">Clear All Maps</button>
+            </div>
+          </div>
+
+          <div class="boarding-divider"></div>
+
+          <details class="details-box" style="margin-bottom:12px;">
+            <summary>Advanced · Optional OAuth &amp; Gate/Delay Keys</summary>
+            <div class="field-group" style="margin-top:8px;">
+              <label for="setting-google-client-id">Optional: Google OAuth Client ID</label>
+              <input id="setting-google-client-id" type="text" placeholder="1234567890-xxxx.apps.googleusercontent.com" />
+              <p class="hint">Or set <code>GOOGLE_CLIENT_ID</code> in Cloudflare Pages env vars for zero-config 1-tap OAuth.</p>
+            </div>
+            <div class="field-group">
+              <label for="setting-airlabs-key">Optional: AirLabs Free-Tier Key</label>
+              <input id="setting-airlabs-key" type="password" placeholder="Optional — future gates & delays" />
+            </div>
+            <div class="field-group">
+              <label for="setting-aviationstack-key">Optional: AviationStack Free-Tier Key</label>
+              <input id="setting-aviationstack-key" type="password" placeholder="Optional — 100 free req/mo" />
+            </div>
+          </details>
+
+          <button id="btn-save-settings" class="primary-btn full-width">Save Settings</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Zero-Key Calendar Import Modal -->
+    <div id="calendar-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="calendar-modal-title">
+      <div class="modal-backdrop" id="calendar-backdrop"></div>
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 id="calendar-modal-title">Import Calendar Flights</h2>
+          <button id="btn-close-calendar" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="field-group">
+            <label for="cal-ics-url-input">Google Calendar Private iCal Link (No API Key)</label>
+            <input id="cal-ics-url-input" type="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
+            <button id="btn-sync-ics-url" class="primary-btn full-width">Sync Google Calendar (.ics URL)</button>
+            <p class="hint">Google Calendar → Settings → Integrate calendar → <em>Secret address in iCal format</em>.</p>
+          </div>
+
+          <div class="boarding-divider"></div>
+
+          <div class="field-group">
+            <label for="cal-ics-file-input">Or Upload a Calendar Invite (.ics file)</label>
+            <input id="cal-ics-file-input" type="file" accept=".ics,text/calendar" />
+          </div>
+
+          <div class="field-group">
+            <label for="cal-paste-input">Or Paste Flight Confirmation / Event Text</label>
+            <textarea id="cal-paste-input" rows="3" placeholder="e.g. Flight to Tokyo (JL01) SFO -> HND 2026-12-20 Confirmation: ABC123"></textarea>
+            <button id="btn-import-paste" class="pill-btn full-width">Extract Flights from Text</button>
+          </div>
+
+          <div class="boarding-divider"></div>
+
+          <div class="btn-row" style="justify-content:space-between;align-items:center;">
+            <span class="muted small">Have a Google OAuth Client ID?</span>
+            <button id="btn-oauth-from-modal" class="pill-btn small-btn">Use Google OAuth</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

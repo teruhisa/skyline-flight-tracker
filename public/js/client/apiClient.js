@@ -1,0 +1,67 @@
+/**
+ * Thin HTTP client for Cloudflare Pages Functions (/api/*).
+ */
+
+async function parseJsonResponse(res, fallbackMessage) {
+  let data = null;
+  try {
+    const text = await res.text();
+    if (text) data = JSON.parse(text);
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || `${fallbackMessage} (HTTP ${res.status})`);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error(`${fallbackMessage} (invalid JSON response)`);
+  }
+  return data;
+}
+
+export async function fetchRuntimeConfig() {
+  try {
+    const res = await fetch('/api/config');
+    if (!res.ok) return { keylessMode: true, googleClientId: '', hasServerScheduleKeys: false };
+    const data = await res.json();
+    return data && typeof data === 'object'
+      ? data
+      : { keylessMode: true, googleClientId: '', hasServerScheduleKeys: false };
+  } catch {
+    return { keylessMode: true, googleClientId: '', hasServerScheduleKeys: false };
+  }
+}
+
+export async function fetchAirportActivity(airport, radiusNm = 25) {
+  const params = new URLSearchParams({ radiusNm: String(radiusNm) });
+  if (airport?.iata) params.set('iata', airport.iata);
+  else if (airport?.lat !== undefined && airport?.lon !== undefined) {
+    params.set('lat', String(airport.lat));
+    params.set('lon', String(airport.lon));
+  }
+
+  const res = await fetch(`/api/airport-activity?${params.toString()}`);
+  return parseJsonResponse(res, 'Failed to load airport activity');
+}
+
+export async function lookupFlight(code, date, settings = {}, context = {}) {
+  const params = new URLSearchParams({ code: code.trim() });
+  if (date) params.set('date', date);
+  if (context.airportIata) params.set('airport', context.airportIata);
+  if (context.phase) params.set('phase', context.phase);
+
+  const headers = {};
+  if (settings.aviationstackKey) headers['X-Aviationstack-Key'] = settings.aviationstackKey.trim();
+  if (settings.airlabsKey) headers['X-Airlabs-Key'] = settings.airlabsKey.trim();
+
+  const res = await fetch(`/api/flight-lookup?${params.toString()}`, { headers });
+  return parseJsonResponse(res, 'Flight lookup failed');
+}
+
+export async function fetchFlightsFromIcsUrl(icsUrl, includePast = false) {
+  const params = new URLSearchParams({ url: icsUrl.trim() });
+  if (includePast) params.set('includePast', '1');
+  const res = await fetch(`/api/calendar-ics?${params.toString()}`);
+  const data = await parseJsonResponse(res, 'Calendar feed import failed');
+  return Array.isArray(data.flights) ? data.flights : [];
+}

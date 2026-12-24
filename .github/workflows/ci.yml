@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TZ: UTC
+  LANG: C.UTF-8
+
+jobs:
+  verify:
+    name: Lint, Coverage & Headless Chrome E2E (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax, manifest, SW asset & route parity lint
+        run: npm run lint:syntax
+
+      - name: Unit, client, Service Worker & HTTP/security contract tests with coverage gates
+        run: npm run test:coverage
+
+      - name: Verify preinstalled Chrome binary
+        run: |
+          CHROME_BIN=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)
+          test -n "$CHROME_BIN" || { echo "No Chrome/Chromium binary available on runner"; exit 1; }
+          echo "CHROME_BIN=$CHROME_BIN" >> "$GITHUB_ENV"
+          "$CHROME_BIN" --version
+
+      - name: Headless Chrome E2E suite (zero-dependency CDP)
+        id: e2e
+        run: npm run test:e2e
+
+      - name: Upload E2E failure diagnostics
+        if: ${{ failure() && steps.e2e.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-diagnostics
+          path: test-artifacts/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  node20-compat:
+    name: Node 20 LTS Compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run syntax lint + unit, client & contract suites
+        run: npm run lint:syntax && npm test

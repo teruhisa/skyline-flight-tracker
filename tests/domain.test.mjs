@@ -1,0 +1,1050 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { AIRPORTS } from '../public/js/data/airports.js';
+import { AIRLINES } from '../public/js/data/airlines.js';
+import { AIRPORT_RUNWAYS } from '../public/js/data/runways.js';
+import {
+  greatCirclePath,
+  haversineKm,
+  initialBearingDeg,
+  latLonToTile,
+  unwrapPathForLeaflet,
+} from '../public/js/domain/geoMath.js';
+import {
+  findAirportByCode,
+  findNearestAirports,
+  findPrimaryAirport,
+  searchAirports,
+} from '../public/js/domain/airportLocator.js';
+import { normalizeFlightDate, parseFlightCode } from '../public/js/domain/flightCodeParser.js';
+import {
+  classifyAirportAircraft,
+  filterAirportActivity,
+  normalizeAdsbAircraft,
+  selectDefaultActiveAircraft,
+} from '../public/js/domain/airportActivityClassifier.js';
+import { planFlightTileCache } from '../public/js/domain/tileCachePlanner.js';
+import { extractFlightsFromCalendarEvents } from '../public/js/domain/calendarFlightExtractor.js';
+import {
+  buildUnitedBookmarklet,
+  decodeInflightHashPayload,
+  encodeInflightHashPayload,
+  parseUnitedInflightPayload,
+} from '../public/js/domain/unitedInflightParser.js';
+import { resolveFlightPosition } from '../public/js/domain/flightProgressEstimator.js';
+import {
+  buildAirportViewModel,
+  buildFlightDetailViewModel,
+  isRouteTabEnabled,
+  resolveSelectedAirportAircraft,
+} from '../public/js/domain/presenter.js';
+import {
+  extractFlightsFromIcs,
+  extractFlightsFromPastedText,
+} from '../public/js/domain/icsCalendarParser.js';
+import { getPhaseBadgeMeta, renderPhaseIconSvg } from '../public/js/domain/phaseIcon.js';
+import {
+  AIRPORT_RUNWAY_ZOOM,
+  computeFocusOffsetPx,
+  createAircraftPopupHtml,
+  createFlatPlaneSvg,
+  getVisibleRadarAircraft,
+} from '../public/js/client/mapController.js';
+import {
+  clusterAircraftByProximity,
+  clusterRadiusForZoom,
+  computeUnclusteredZoomForAircraft,
+} from '../public/js/domain/aircraftClusterer.js';
+import {
+  getAirbornePollIntervalMs,
+  mergeAirportActivity,
+} from '../public/js/domain/radarUpdatePolicy.js';
+import { BUNDLED_AIRLINE_LOGOS, renderAirlineIconSvg } from '../public/js/domain/airlineIcon.js';
+import {
+  isRouteConsistentWithPosition,
+  resolveAuthoritativeRoute,
+} from '../public/js/domain/routeValidator.js';
+import { buildRunwayQueues } from '../public/js/domain/runwayQueueManager.js';
+import {
+  filterTowerAirborneAircraft,
+  isHandedOffFromTower,
+} from '../public/js/domain/towerHandoffTracker.js';
+import { computeStripDiff, P2B_MOTION_SPEC } from '../public/js/client/stripMotion.js';
+import {
+  computeCurtainBounds,
+  computeCurtainMetrics,
+  M3_CURTAIN_SPEC,
+  resolveCurtainSnapTarget,
+} from '../public/js/client/sheetCurtain.js';
+import {
+  buildDualClockViewModel,
+  formatClockInTimeZone,
+  resolveAirportTimeZone,
+} from '../public/js/domain/airportTimezone.js';
+import {
+  computeDialAngles,
+  renderBiCompaxChronographSvg,
+} from '../public/js/domain/pilotChronograph.js';
+
+test('data integrity: AIRPORTS, AIRLINES, and AIRPORT_RUNWAYS have unique codes and valid coordinates', () => {
+  assert.ok(AIRPORTS.length >= 80, `Expected >=80 airports, got ${AIRPORTS.length}`);
+  const seenIata = new Set();
+  for (const ap of AIRPORTS) {
+    assert.match(ap.iata, /^[A-Z]{3}$/, `Invalid IATA: ${ap.iata}`);
+    assert.equal(seenIata.has(ap.iata), false, `Duplicate airport IATA: ${ap.iata}`);
+    seenIata.add(ap.iata);
+    assert.ok(Number.isFinite(ap.lat) && ap.lat >= -90 && ap.lat <= 90, `Bad lat for ${ap.iata}`);
+    assert.ok(Number.isFinite(ap.lon) && ap.lon >= -180 && ap.lon <= 180, `Bad lon for ${ap.iata}`);
+    // Every catalog airport resolves to a valid IANA timezone
+    const tz = resolveAirportTimeZone(ap);
+    assert.ok(typeof tz === 'string' && tz.includes('/'), `Invalid TZ for ${ap.iata}: ${tz}`);
+  }
+
+  assert.ok(AIRLINES.length >= 40);
+  for (const al of AIRLINES) {
+    assert.match(al.iata, /^[A-Z0-9]{2}$/, `Invalid airline IATA: ${al.iata}`);
+    assert.match(al.icao, /^[A-Z]{3}$/, `Invalid airline ICAO: ${al.icao}`);
+    assert.ok(al.name.length > 0);
+  }
+
+  for (const [iata, runways] of Object.entries(AIRPORT_RUNWAYS)) {
+    assert.ok(seenIata.has(iata), `Runway config references unknown airport: ${iata}`);
+    assert.ok(Array.isArray(runways) && runways.length > 0);
+    for (const r of runways) {
+      assert.ok(typeof r.id === 'string' && r.id.length > 0);
+      assert.ok(Number.isFinite(r.headingDeg) && r.headingDeg >= 0 && r.headingDeg <= 360);
+      assert.ok(Number.isFinite(r.threshLat) && Number.isFinite(r.threshLon));
+    }
+  }
+});
+
+test('geoMath: computes Haversine distance, anti-meridian west & east wrap, and antipodal stability', () => {
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const ewr = findAirportByCode('EWR');
+
+  const sfoToHndKm = haversineKm(sfo.lat, sfo.lon, hnd.lat, hnd.lon);
+  assert.ok(sfoToHndKm > 8200 && sfoToHndKm < 8400, `Expected ~8290km, got ${sfoToHndKm}`);
+
+  const sfoToEwrKm = haversineKm(sfo.lat, sfo.lon, ewr.lat, ewr.lon);
+  assert.ok(sfoToEwrKm > 4050 && sfoToEwrKm < 4200, `Expected ~4116km, got ${sfoToEwrKm}`);
+
+  const bearing = initialBearingDeg(sfo.lat, sfo.lon, hnd.lat, hnd.lon);
+  assert.ok(bearing > 290 && bearing < 320, `Expected NW bearing from SFO to HND, got ${bearing}`);
+
+  // Westbound SFO -> HND unwraps smoothly (< -200 deg)
+  const gcWest = greatCirclePath(sfo, hnd, 60);
+  assert.equal(gcWest.length, 61);
+  const unwrappedWest = unwrapPathForLeaflet(gcWest);
+  for (let i = 1; i < unwrappedWest.length; i += 1) {
+    assert.ok(Math.abs(unwrappedWest[i].lon - unwrappedWest[i - 1].lon) < 25);
+  }
+  assert.ok(unwrappedWest[unwrappedWest.length - 1].lon < -200);
+
+  // Eastbound HND -> SFO unwraps smoothly (> +200 deg)
+  const unwrappedEast = unwrapPathForLeaflet(greatCirclePath(hnd, sfo, 60));
+  for (let i = 1; i < unwrappedEast.length; i += 1) {
+    assert.ok(Math.abs(unwrappedEast[i].lon - unwrappedEast[i - 1].lon) < 25);
+  }
+  assert.ok(unwrappedEast[unwrappedEast.length - 1].lon > 200);
+
+  // Zero-distance and near-antipodal points never yield NaN
+  const samePath = greatCirclePath(sfo, sfo, 8);
+  assert.ok(samePath.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)));
+  const antipodal = greatCirclePath({ lat: 0, lon: 0 }, { lat: 0, lon: 179.999 }, 10);
+  assert.ok(antipodal.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)));
+  assert.deepEqual(unwrapPathForLeaflet([]), []);
+});
+
+test('airportLocator: finds nearest primary airport from GPS, resolves ICAO/IATA, and searches', () => {
+  const primary = findPrimaryAirport(37.5841, -122.3661);
+  assert.equal(primary.iata, 'SFO');
+  assert.ok(primary.distanceKm < 10);
+
+  const top3 = findNearestAirports(37.5841, -122.3661, 3);
+  assert.deepEqual(
+    top3.map((a) => a.iata),
+    ['SFO', 'OAK', 'SJC']
+  );
+
+  assert.equal(findAirportByCode('ksfo')?.iata, 'SFO');
+  assert.equal(findAirportByCode('rjtt')?.iata, 'HND');
+  assert.equal(findAirportByCode(''), null);
+
+  const tokyoMatches = searchAirports('Tokyo');
+  assert.ok(tokyoMatches.some((a) => a.iata === 'HND'));
+  assert.ok(tokyoMatches.some((a) => a.iata === 'NRT'));
+});
+
+test('flightCodeParser: normalizes IATA/ICAO codes, supports alphanumeric carriers, and rejects garbage/digits', () => {
+  const ua = parseFlightCode('ua 1947');
+  assert.equal(ua.iataCode, 'UA1947');
+  assert.equal(ua.icaoCode, 'UAL1947');
+  assert.equal(ua.airlineName, 'United Airlines');
+  assert.equal(ua.isUnited, true);
+
+  const jl = parseFlightCode('JL01');
+  assert.equal(jl.iataCode, 'JL1');
+  assert.equal(jl.icaoCode, 'JAL1');
+  assert.equal(jl.airlineName, 'Japan Airlines');
+  assert.equal(jl.isUnited, false);
+  assert.ok(jl.callsignCandidates.includes('JAL1'));
+  assert.ok(jl.callsignCandidates.includes('JAL01'));
+  assert.ok(jl.callsignCandidates.includes('JAL001'));
+
+  const jalIcao = parseFlightCode('JAL001');
+  assert.equal(jalIcao.iataCode, 'JL1');
+  assert.equal(jalIcao.icaoCode, 'JAL1');
+
+  // Alphanumeric 2-char IATA carriers (JetBlue B6, Frontier F9, Endeavor 9E)
+  const b6 = parseFlightCode('B6 615');
+  assert.equal(b6?.iataCode, 'B6615');
+  assert.equal(b6?.icaoCode, 'JBU615');
+
+  // Reject pure numbers, disallowed punctuation, and garbage (Round 1 P1 regression)
+  assert.equal(parseFlightCode(''), null);
+  assert.equal(parseFlightCode('1234'), null);
+  assert.equal(parseFlightCode('123456'), null);
+  assert.equal(parseFlightCode('UA$!1947'), null);
+  assert.equal(parseFlightCode('UA1947<script>'), null);
+  assert.equal(parseFlightCode('NOT_A_FLIGHT'), null);
+
+  assert.equal(normalizeFlightDate('2026-12-20'), '2026-12-20');
+  assert.match(normalizeFlightDate('bad-date'), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('airportActivityClassifier: classifies phases cleanly and prevents Number(null)===0 Null Island bugs', () => {
+  const sfo = findAirportByCode('SFO');
+  const rawAircraft = [
+    { hex: 'a1', flight: 'UAL1947 ', lat: 37.65, lon: -122.42, alt_baro: 2400, baro_rate: 2200, gs: 195, track: 290, t: 'B739' },
+    { hex: 'a2', flight: 'JAL1    ', lat: 37.72, lon: -122.55, alt_baro: 8500, baro_rate: 1800, gs: 300, track: 300, t: 'B77W' },
+    { hex: 'a3', flight: 'DAL405  ', lat: 37.619, lon: -122.382, alt_baro: 'ground', baro_rate: 0, gs: 18, track: 100, t: 'A321', category: 'A3' },
+    { hex: 'a6', flight: 'UAL893  ', lat: 37.616, lon: -122.386, alt_baro: 'ground', baro_rate: 0, gs: 0, track: 100, t: 'B77W', category: 'A5' },
+    { hex: 'v1', flight: 'R92     ', lat: 37.621, lon: -122.380, alt_baro: 'ground', baro_rate: 0, gs: 20, track: 290, category: 'C1' },
+    { hex: 'a4', flight: 'ASA12   ', lat: 37.54, lon: -122.24, alt_baro: 2100, baro_rate: -800, gs: 145, track: 295, t: 'B39M' },
+    { hex: 'a5', flight: 'SWA900  ', lat: 37.65, lon: -122.2, alt_baro: 37000, baro_rate: 0, gs: 460, track: 160, t: 'B738' },
+    // Round 1 P0 regression: null/empty lat/lon/alt_baro must NOT coerce to 0!
+    { hex: 'bad1', flight: 'UAL999', lat: null, lon: null, alt_baro: null, gs: null },
+    { hex: 'bad2', flight: 'UAL998', lat: '', lon: '', alt_baro: '', gs: '' },
+  ];
+
+  // normalizeAdsbAircraft drops null/empty coords completely (returns null) and preserves null alt/speed
+  assert.equal(
+    normalizeAdsbAircraft({ hex: 'n1', flight: 'UAL100', lat: null, lon: '', alt_baro: null, baro_rate: null, gs: null }),
+    null
+  );
+  const validCoordsNullTelemetry = normalizeAdsbAircraft({
+    hex: 'n2',
+    flight: 'UAL100',
+    lat: 37.62,
+    lon: -122.38,
+    alt_baro: null,
+    baro_rate: null,
+    gs: null,
+  });
+  assert.equal(validCoordsNullTelemetry.altFt, null);
+  assert.equal(validCoordsNullTelemetry.verticalRateFpm, 0);
+  assert.equal(validCoordsNullTelemetry.groundSpeedKt, null);
+  assert.equal(validCoordsNullTelemetry.onGround, false);
+
+  const classified = classifyAirportAircraft(rawAircraft, sfo);
+  assert.equal(classified.counts.takingOff, 2);
+  assert.equal(classified.counts.taxiing, 1);
+  assert.equal(classified.counts.ground, 2);
+  assert.equal(classified.counts.approaching, 1);
+  assert.equal(classified.counts.overflight, 1);
+  assert.equal(classified.counts.active, 4);
+  // Null-coordinate rows are dropped cleanly
+  assert.equal(classified.counts.total, 7);
+
+  assert.equal(selectDefaultActiveAircraft(classified).iataCode, 'UA1947');
+  assert.equal(AIRPORT_RUNWAY_ZOOM, 13);
+
+  const visibleDefault = getVisibleRadarAircraft(classified, { includeParked: false });
+  assert.equal(visibleDefault.length, 4);
+  assert.equal(visibleDefault.some((a) => a.hex === 'a6'), false);
+
+  const visibleWithWatch = getVisibleRadarAircraft(classified, {
+    includeParked: false,
+    watchedCodes: ['UA893'],
+  });
+  assert.equal(visibleWithWatch.length, 5);
+  assert.equal(visibleWithWatch.some((a) => a.hex === 'a6'), true);
+});
+
+test('filterAirportActivity: keeps all flights by default and filters out non-commercial when enabled', () => {
+  const sfo = findAirportByCode('SFO');
+  const mixed = classifyAirportAircraft(
+    [
+      { hex: 'c1', flight: 'UAL1947 ', lat: 37.65, lon: -122.42, alt_baro: 2400, baro_rate: 2200, gs: 195, track: 290, t: 'B739', category: 'A3' },
+      { hex: 'c2', flight: 'SKW5508 ', lat: 37.619, lon: -122.382, alt_baro: 'ground', baro_rate: 0, gs: 15, track: 100, t: 'E75L', category: 'A3' },
+      { hex: 'p1', flight: 'N172SP  ', r: 'N172SP', lat: 37.64, lon: -122.41, alt_baro: 1800, baro_rate: 700, gs: 110, track: 280, t: 'C172', category: 'A1' },
+      { hex: 'p2', flight: 'EJA412  ', r: 'N412QS', lat: 37.66, lon: -122.44, alt_baro: 3200, baro_rate: 1800, gs: 210, track: 290, t: 'CL35', category: 'A2' },
+      { hex: 'p3', flight: 'LIFE1   ', lat: 37.63, lon: -122.39, alt_baro: 1200, baro_rate: 400, gs: 115, track: 310, t: 'EC35', category: 'A7' },
+      { hex: 'p4', flight: 'REH03   ', lat: 37.67, lon: -122.45, alt_baro: 4000, baro_rate: 1500, gs: 200, track: 300, t: 'BE20', category: 'A2' },
+    ],
+    sfo
+  );
+
+  const unfiltered = filterAirportActivity(mixed, { commercialOnly: false });
+  assert.equal(unfiltered.counts.total, 6);
+
+  const commercial = filterAirportActivity(mixed, { commercialOnly: true });
+  assert.equal(commercial.counts.total, 2);
+  assert.equal(commercial.takingOff[0].iataCode, 'UA1947');
+  assert.equal(commercial.taxiing[0].iataCode, 'OO5508');
+});
+
+test('tileCachePlanner: caches detailed origin/dest (z10-13) and ONLY zoomed-out corridor (z3-6) in between', () => {
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const arrivalIso = '2026-12-21T07:00:00Z';
+
+  const plan = planFlightTileCache(sfo, hnd, { arrivalIso });
+  assert.ok(plan.summary.originTileCount > 0);
+  assert.ok(plan.summary.destTileCount > 0);
+  assert.ok(plan.summary.corridorTileCount > 0);
+  assert.equal(plan.urls.length, plan.tiles.length * 2);
+  assert.ok(plan.urls.every((u) => u.startsWith('https://server.arcgisonline.com/')));
+  assert.equal(new Set(plan.urls).size, plan.urls.length);
+
+  const corridorTiles = plan.tiles.filter((t) => t.tier === 'corridor');
+  assert.ok(corridorTiles.every((t) => t.z >= 3 && t.z <= 6));
+
+  const midDetailed = latLonToTile(45, -175, 12);
+  const midZoomedOut = latLonToTile(45, -175, 5);
+  const tileKeys = new Set(plan.tiles.map((t) => t.key));
+  assert.equal(tileKeys.has(`12/${midDetailed.x}/${midDetailed.y}`), false);
+  assert.equal(tileKeys.has(`5/${midZoomedOut.x}/${midZoomedOut.y}`), true);
+  assert.equal(plan.expiresAt, '2026-12-21T13:00:00.000Z');
+});
+
+test('calendarFlightExtractor & icsCalendarParser: extracts alphanumeric IATA flights, handles folded ICS & cancelled events', () => {
+  const events = [
+    {
+      id: 'ev1',
+      summary: 'Flight to Tokyo (JL 01)',
+      description: 'Japan Airlines JL01 SFO -> HND\nConfirmation: ABC123',
+      start: { dateTime: '2026-12-20T12:40:00-08:00' },
+      end: { dateTime: '2026-12-21T17:10:00+09:00' },
+    },
+    {
+      id: 'ev2',
+      summary: 'UA1947 SFO-EWR',
+      description: 'United Airlines flight',
+      start: { dateTime: '2026-12-24T08:00:00-08:00' },
+      end: { dateTime: '2026-12-24T16:30:00-05:00' },
+    },
+    // Alphanumeric 2-char carrier JetBlue B6 (Round 1 P1 regression)
+    {
+      id: 'ev_b6',
+      summary: 'JetBlue B6 615 SFO to JFK',
+      description: 'Flight confirmation: JET999',
+      start: { dateTime: '2026-12-26T09:00:00-08:00' },
+      end: { dateTime: '2026-12-26T17:30:00-05:00' },
+    },
+    {
+      id: 'ev1_dup',
+      summary: 'JL01 SFO to HND',
+      start: { dateTime: '2026-12-20T12:40:00-08:00' },
+    },
+    {
+      id: 'ev3',
+      summary: 'Team 1:1 with Engineering',
+      description: 'Discuss Q1 roadmap and OKRs',
+      start: { dateTime: '2026-12-22T10:00:00-08:00' },
+    },
+  ];
+
+  const extracted = extractFlightsFromCalendarEvents(events);
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].flightCode, 'JL1');
+  assert.equal(extracted[0].confirmationCode, 'ABC123');
+  assert.equal(extracted[1].flightCode, 'UA1947');
+  assert.equal(extracted[2].flightCode, 'B6615');
+  assert.equal(extracted[2].originIata, 'SFO');
+  assert.equal(extracted[2].destIata, 'JFK');
+
+  // Folded RFC 5545 lines + STATUS:CANCELLED handling
+  const foldedIcs = [
+    'BEGIN:VCALENDAR',
+    'BEGIN:VEVENT',
+    'UID:evt-1',
+    'SUMMARY:Flight to Tokyo ',
+    ' (JL 01)',
+    'DESCRIPTION:Japan Airlines JL01 SFO -> HND\\nConfirmation: XYZ789',
+    'DTSTART:20261221T204000Z',
+    'DTEND:20261222T081000Z',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:evt-cancelled',
+    'STATUS:CANCELLED',
+    'SUMMARY:Flight UA999 SFO -> LAX',
+    'DTSTART:20261222T120000Z',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const fromIcs = extractFlightsFromIcs(foldedIcs, { nowMs: Date.parse('2026-12-20T00:00:00Z') });
+  assert.equal(fromIcs.length, 1);
+  assert.equal(fromIcs[0].flightCode, 'JL1');
+  assert.equal(fromIcs[0].confirmationCode, 'XYZ789');
+
+  const fromPaste = extractFlightsFromPastedText('United UA1947 SFO -> EWR on 2026-12-22');
+  assert.equal(fromPaste.length, 1);
+  assert.equal(fromPaste[0].flightCode, 'UA1947');
+  assert.equal(fromPaste[0].date, '2026-12-22');
+});
+
+test('unitedInflightParser: parses FLIFO + Panasonic, supports "45m"/"02:30", and sanitizes untrusted strings', () => {
+  const sample = {
+    flifo: {
+      flightNumber: 'UAL 1947',
+      originAirportCode: 'sfo',
+      destinationAirportCode: 'ewr',
+      timeRemainingToDestination: '02:30',
+      arrivalGate: 'C102',
+    },
+    panasonic: {
+      td_id_fltdata_present_position_latitude: '40.1234',
+      td_id_fltdata_present_position_longitude: '-98.5678',
+      td_id_fltdata_altitude: '37000',
+      td_id_fltdata_ground_speed: '495',
+      td_id_fltdata_true_heading: '87',
+    },
+  };
+
+  const parsed = parseUnitedInflightPayload(sample, Date.parse('2026-12-20T18:00:00Z'));
+  assert.equal(parsed.source, 'UNITED_WIFI');
+  assert.equal(parsed.flightCode, 'UA1947');
+  assert.equal(parsed.originIata, 'SFO');
+  assert.equal(parsed.destIata, 'EWR');
+  assert.equal(parsed.timeRemainingMin, 150);
+
+  const minsOnly = parseUnitedInflightPayload({ flifo: { timeRemainingToDestination: '45m' } });
+  assert.equal(minsOnly.timeRemainingMin, 45);
+
+  // Untrusted XSS in flight/IATA fields rejected cleanly (payload with only invalid fields returns null; with valid position sanitizes flight/IATA to null)
+  const maliciousNoPos = parseUnitedInflightPayload({
+    flifo: {
+      flightNumber: '<img src=x onerror=alert(1)>',
+      originAirportCode: '<script>',
+      destinationAirportCode: 'EWR',
+    },
+  });
+  assert.equal(maliciousNoPos, null);
+
+  const maliciousWithPos = parseUnitedInflightPayload({
+    lat: 39.5,
+    lon: -101.2,
+    flifo: {
+      flightNumber: '<img src=x onerror=alert(1)>',
+      originAirportCode: '<script>',
+      destinationAirportCode: 'EWR',
+    },
+  });
+  assert.equal(maliciousWithPos.flightCode, null);
+  assert.equal(maliciousWithPos.originIata, null);
+  assert.equal(maliciousWithPos.destIata, 'EWR');
+
+  const hash = encodeInflightHashPayload(parsed);
+  assert.ok(hash.startsWith('#inflight='));
+  const decoded = decodeInflightHashPayload(hash);
+  assert.equal(decoded.flightCode, 'UA1947');
+  assert.equal(decodeInflightHashPayload('#other=1'), null);
+  assert.equal(decodeInflightHashPayload('#inflight=%%%BAD%%%'), null);
+
+  // Safe bookmarklet encoding & invalid scheme neutralization (strips javascript: origin)
+  const bm = buildUnitedBookmarklet('https://skyline.pages.dev');
+  assert.ok(bm.startsWith('javascript:'));
+  assert.ok(bm.includes('/portal/r/getAllSessionData'));
+  assert.ok(bm.includes('https://skyline.pages.dev/#inflight='));
+  const badBm = buildUnitedBookmarklet('javascript:alert(1)');
+  assert.equal(badBm.includes('alert(1)'), false);
+  assert.ok(badBm.includes('"/#inflight="'));
+});
+
+test('flightProgressEstimator & presenter: enforces 4-tier priority chain, stale fallthroughs, and United telemetry isolation', () => {
+  const sfo = findAirportByCode('SFO');
+  const ewr = findAirportByCode('EWR');
+  const hnd = findAirportByCode('HND');
+  const nowMs = Date.parse('2026-12-20T18:00:00Z');
+  const uaFlight = {
+    id: 'flt_UA1947_2026-12-20',
+    flightCode: 'UA1947',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: '2026-12-20',
+    origin: sfo,
+    destination: ewr,
+    departureIso: '2026-12-20T16:00:00Z',
+    arrivalIso: '2026-12-20T21:00:00Z',
+  };
+
+  // Priority 1: Fresh United Wi-Fi overrides ADS-B & GPS
+  const p1 = resolveFlightPosition(
+    uaFlight,
+    {
+      united: { lat: 40.0, lon: -100.0, altFt: 37000, groundSpeedKt: 500, capturedAt: '2026-12-20T17:58:00Z' },
+      adsb: { lat: 39.8, lon: -100.5, altFt: 36500, groundSpeedKt: 490, updatedAt: '2026-12-20T17:59:30Z' },
+      gps: { lat: 39.5, lon: -101.0, altFt: 36000, groundSpeedKt: 480, updatedAt: '2026-12-20T17:59:00Z' },
+    },
+    nowMs
+  );
+  assert.equal(p1.source, 'UNITED_WIFI');
+
+  // Priority 1 with undefined lat/lon (Round 1 P0 regression) falls through cleanly to Priority 2 LIVE_ADSB!
+  const p2Fallback = resolveFlightPosition(
+    uaFlight,
+    {
+      united: { altFt: 37000, capturedAt: '2026-12-20T17:59:00Z' }, // lat/lon undefined!
+      adsb: { lat: 39.8, lon: -100.5, altFt: 36500, groundSpeedKt: 490, updatedAt: '2026-12-20T17:59:30Z' },
+    },
+    nowMs
+  );
+  assert.equal(p2Fallback.source, 'LIVE_ADSB');
+  assert.equal(p2Fallback.altFt, 36500);
+
+  // Stale ADS-B (> 5 min) falls through to Priority 3 IPHONE_GPS
+  const p3 = resolveFlightPosition(
+    uaFlight,
+    {
+      adsb: { lat: 39.8, lon: -100.5, altFt: 36500, updatedAt: '2026-12-20T17:50:00Z' },
+      gps: { lat: 39.5, lon: -101.0, altFt: 36000, groundSpeedKt: 480, updatedAt: '2026-12-20T17:59:00Z' },
+    },
+    nowMs
+  );
+  assert.equal(p3.source, 'IPHONE_GPS');
+
+  // Stale United Wi-Fi (> 10 min) falls through to Priority 2 LIVE_ADSB
+  const staleUnited = resolveFlightPosition(
+    uaFlight,
+    {
+      united: { lat: 40.0, lon: -100.0, altFt: 37000, capturedAt: '2026-12-20T17:40:00Z' },
+      adsb: { lat: 39.8, lon: -100.5, altFt: 36500, groundSpeedKt: 490, updatedAt: '2026-12-20T17:59:30Z' },
+    },
+    nowMs
+  );
+  assert.equal(staleUnited.source, 'LIVE_ADSB');
+
+  // Stale GPS (> 10 min) falls through to Priority 4 ESTIMATED
+  const staleGps = resolveFlightPosition(
+    uaFlight,
+    { gps: { lat: 39.5, lon: -101.0, updatedAt: '2026-12-20T17:40:00Z' } },
+    nowMs
+  );
+  assert.equal(staleGps.source, 'ESTIMATED');
+  assert.equal(staleGps.progressPct, 40);
+
+  // ESTIMATED boundaries: before departure (0%) and after arrival (100%)
+  assert.equal(resolveFlightPosition(uaFlight, {}, Date.parse('2026-12-20T15:00:00Z')).progressPct, 0);
+  assert.equal(resolveFlightPosition(uaFlight, {}, Date.parse('2026-12-20T22:00:00Z')).progressPct, 100);
+
+  // Presenter: lastUnitedTelemetry MUST NOT leak onto non-United (JL1) OR a DIFFERENT United flight (UA893)!
+  const otherUaFlight = {
+    ...uaFlight,
+    id: 'flt_UA893_2026-12-20',
+    flightCode: 'UA893',
+    destination: hnd,
+  };
+  const otherUaVm = buildFlightDetailViewModel(
+    otherUaFlight,
+    {
+      lastUnitedTelemetry: {
+        flightCode: 'UA1947',
+        lat: 40.0,
+        lon: -100.0,
+        altFt: 37000,
+        capturedAt: '2026-12-20T17:59:00Z',
+      },
+    },
+    nowMs
+  );
+  assert.equal(otherUaVm.position.source, 'ESTIMATED', 'UA1947 Wi-Fi fix must never leak onto UA893');
+
+  const jlFlight = {
+    id: 'flt_JL1_2026-12-20',
+    flightCode: 'JL1',
+    airlineName: 'Japan Airlines',
+    isUnited: false,
+    date: '2026-12-20',
+    origin: sfo,
+    destination: hnd,
+    departureIso: '2026-12-20T16:00:00Z',
+    arrivalIso: '2026-12-21T03:00:00Z',
+  };
+  const jlVm = buildFlightDetailViewModel(
+    jlFlight,
+    {
+      lastUnitedTelemetry: {
+        flightCode: 'UA1947',
+        lat: 40.0,
+        lon: -100.0,
+        altFt: 37000,
+        capturedAt: '2026-12-20T17:59:00Z',
+      },
+    },
+    nowMs
+  );
+  assert.equal(jlVm.position.source, 'ESTIMATED', 'United Wi-Fi fix must never leak onto JL1');
+  assert.equal(jlVm.route.departureIso, '2026-12-20T16:00:00Z');
+  assert.equal(jlVm.route.arrivalIso, '2026-12-21T03:00:00Z');
+
+  // Airport ViewModel rows & chips contract
+  const activity = classifyAirportAircraft(
+    [
+      { hex: 'a1', flight: 'UAL1947 ', lat: 37.638, lon: -122.361, alt_baro: 1450, baro_rate: 2250, gs: 185, track: 15, t: 'B739' },
+      { hex: 'a2', flight: 'DAL1421 ', lat: 37.6095, lon: -122.377, alt_baro: 'ground', baro_rate: 0, gs: 8, track: 14, t: 'B738', category: 'A3' },
+    ],
+    sfo
+  );
+  const airportVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: activity,
+    activityFilter: 'queue_dep',
+    watchedFlightCode: 'UA1947',
+    selectedStripCallsign: 'UA1947',
+  });
+  assert.equal(airportVm.schema, 'uibuilder.v1');
+  assert.equal(airportVm.screen, 'airport_radar');
+  assert.deepEqual(
+    airportVm.summaryChips.map((c) => c.filter),
+    ['queue_dep', 'queue_arr', 'ground']
+  );
+  assert.deepEqual(
+    airportVm.summaryChips.map((c) => c.iconPhase),
+    ['taking_off', 'approaching', 'ground']
+  );
+  assert.equal(airportVm.rows.length, 2);
+  assert.equal(airportVm.rows[0].isWatched, true);
+  assert.equal(airportVm.rows[0].isSelected, true);
+});
+
+test('aircraftClusterer (D1): clusters nearby aircraft at z10 and dissolves when zoomed to z13+', () => {
+  const sample = [
+    { hex: 'g1', callsign: 'UAL10', phase: 'ground', lat: 37.6213, lon: -122.379 },
+    { hex: 'g2', callsign: 'DAL20', phase: 'ground', lat: 37.6225, lon: -122.377 },
+    { hex: 't1', callsign: 'UA1947', phase: 'taking_off', lat: 37.625, lon: -122.382 },
+    { hex: 'a1', callsign: 'JAL1', phase: 'approaching', lat: 37.45, lon: -122.15 },
+  ];
+
+  const z10 = clusterAircraftByProximity(sample, 10);
+  assert.equal(z10.length, 2);
+  const sfoCluster = z10.find((c) => c.isCluster);
+  assert.ok(sfoCluster);
+  assert.equal(sfoCluster.count, 3);
+  assert.equal(sfoCluster.hasTakeoff, true);
+  assert.equal(sfoCluster.dominantPhase, 'taking_off');
+
+  assert.ok(clusterRadiusForZoom(14) < clusterRadiusForZoom(10));
+  assert.equal(clusterRadiusForZoom(15), 0);
+
+  const z10Pinned = clusterAircraftByProximity(sample, 10, undefined, {
+    excludeKeys: new Set(['t1']),
+  });
+  assert.ok(z10Pinned.find((c) => !c.isCluster && c.items[0].hex === 't1'));
+
+  const tightQueue = [
+    { hex: 'q1', callsign: 'UA1947', phase: 'taxiing', lat: 37.611, lon: -122.376 },
+    { hex: 'q2', callsign: 'DL1421', phase: 'taxiing', lat: 37.6113, lon: -122.3758 },
+    { hex: 'far', callsign: 'JL1', phase: 'approaching', lat: 37.54, lon: -122.24 },
+  ];
+  assert.equal(computeUnclusteredZoomForAircraft(tightQueue[2], tightQueue, { minZoom: 13, maxZoom: 16 }), 13);
+  assert.ok(computeUnclusteredZoomForAircraft(tightQueue[0], tightQueue, { minZoom: 13, maxZoom: 16 }) >= 15);
+});
+
+test('radarUpdatePolicy: polls airborne every 5s when zoomed in and throttles ground updates to 30s', () => {
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true }), 5000);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 8, activeTab: 'airport', isVisible: true, isOnline: true }), 9000);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'flights', isVisible: true, isOnline: true }), null);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: false, isOnline: true }), null);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: false }), null);
+
+  const prev = {
+    airport: { iata: 'SFO' },
+    takingOff: [{ hex: 't1', callsign: 'UAL10', altFt: 1200 }],
+    approaching: [],
+    overflight: [],
+    ground: [
+      { hex: 'g1', callsign: 'DAL20', altFt: 0 },
+      { hex: 'g2', callsign: 'JAL1', altFt: 0 },
+    ],
+  };
+  const fresh = {
+    airport: { iata: 'SFO' },
+    takingOff: [
+      { hex: 't1', callsign: 'UAL10', altFt: 2100 },
+      { hex: 'g2', callsign: 'JAL1', altFt: 600 },
+    ],
+    approaching: [{ hex: 'a1', callsign: 'ASA5', altFt: 3000 }],
+    overflight: [],
+    ground: [{ hex: 'g9', callsign: 'NEW1', altFt: 0 }],
+  };
+
+  const fast = mergeAirportActivity(prev, fresh, { nowMs: 105000, lastGroundSyncMs: 100000 });
+  assert.equal(fast.groundUpdated, false);
+  assert.equal(fast.activity.takingOff.length, 2);
+  assert.deepEqual(fast.activity.ground.map((a) => a.hex), ['g1']);
+
+  const full = mergeAirportActivity(prev, fresh, { nowMs: 131000, lastGroundSyncMs: 100000 });
+  assert.equal(full.groundUpdated, true);
+  assert.deepEqual(full.activity.ground.map((a) => a.hex), ['g9']);
+
+  // Cold start (prev === null) and airport change force immediate ground update
+  assert.equal(mergeAirportActivity(null, fresh, { nowMs: 101000, lastGroundSyncMs: 100000 }).groundUpdated, true);
+  const switched = mergeAirportActivity(
+    { ...prev, airport: { iata: 'LAX' } },
+    fresh,
+    { nowMs: 101000, lastGroundSyncMs: 100000 }
+  );
+  assert.equal(switched.groundUpdated, true);
+});
+
+test('airlineIcon & aircraft popup: renders logos, avoids false ICAO attribution, and escapes XSS safely', () => {
+  assert.equal(BUNDLED_AIRLINE_LOGOS.size, 42);
+  assert.ok(renderAirlineIconSvg('UAL1947', 'United Airlines').includes('src="/icons/airlines/UA.png"'));
+  assert.ok(renderAirlineIconSvg('JAL1', 'Japan Airlines').includes('src="/icons/airlines/JL.png"'));
+  assert.ok(renderAirlineIconSvg('SKW5508', 'SkyWest Airlines').includes('src="/icons/airlines/OO.png"'));
+  assert.ok(renderAirlineIconSvg('IBE6250', 'Iberia').includes('https://pics.avs.io/al_square/64/64/IB.png'));
+
+  // Round 1 P1 regression: unknown 3-letter ICAO callsign BAX123 must NOT misattribute to BA (British Airways)
+  const unknownIcao = renderAirlineIconSvg('BAX123', 'Unknown Cargo');
+  assert.equal(unknownIcao.includes('/icons/airlines/BA.png'), false);
+  assert.ok(unknownIcao.includes('<svg'));
+
+  // No inline onerror handler and XSS quotes/angles are escaped
+  const xssIcon = renderAirlineIconSvg('ZZ999', `Bad"'><img src=x>`);
+  assert.equal(xssIcon.includes('onerror='), false);
+  assert.equal(xssIcon.includes('<img'), false);
+  assert.ok(xssIcon.includes('&#39;'));
+
+  const takeoffPopup = createAircraftPopupHtml({
+    iataCode: 'UA1947',
+    icaoCode: 'UAL1947',
+    airlineName: 'United Airlines',
+    phase: 'taking_off',
+    runwayId: '01R',
+    onGround: false,
+    altFt: 2400,
+    verticalRateFpm: 2200,
+    groundSpeedKt: 195,
+    aircraftType: 'B739',
+    distanceNm: 2.3,
+  });
+  assert.ok(takeoffPopup.includes('f3-micro-card'));
+  assert.ok(takeoffPopup.includes('data-phase-icon="takeoff"'));
+  assert.ok(takeoffPopup.includes('RWY 01R'));
+
+  // Round 1 P0 XSS regression in mapController popup template
+  const xssPopup = createAircraftPopupHtml({
+    iataCode: '<script>alert(1)</script>',
+    airlineName: '<img src=x onerror=alert(2)>',
+    phase: 'taxiing',
+    runwayId: '01R"<b>',
+    queueLabel: '<svg/onload=1>',
+    aircraftType: 'B738<x>',
+    onGround: true,
+    groundSpeedKt: 12,
+  });
+  assert.equal(xssPopup.includes('<script>'), false);
+  assert.equal(xssPopup.includes('<img src=x'), false);
+  assert.equal(xssPopup.includes('<svg/onload'), false);
+  assert.ok(xssPopup.includes('&lt;script&gt;'));
+
+  assert.equal(computeFocusOffsetPx(268), 32);
+  assert.equal(computeFocusOffsetPx(120), 20);
+
+  // Exercise all 5 phaseIcon.js branches (taking_off, taxiing, approaching, ground, airborne/default)
+  for (const [phase, iconKey, label] of [
+    ['taking_off', 'takeoff', 'TAKING OFF'],
+    ['taxiing', 'taxi', 'TAXIING'],
+    ['approaching', 'landing', 'APPROACHING'],
+    ['ground', 'parked', 'PARKED'],
+    ['overflight', 'airborne', 'AIRBORNE'],
+  ]) {
+    const meta = getPhaseBadgeMeta(phase);
+    assert.equal(meta.iconKey, iconKey);
+    assert.equal(meta.label, label);
+    assert.ok(renderPhaseIconSvg(phase, 16).includes(`data-phase-icon="${iconKey}"`));
+  }
+
+  const svg = createFlatPlaneSvg('#D9531E', 295, 20);
+  assert.ok(svg.startsWith('<svg'));
+  assert.ok(svg.includes('rotate(295deg)'));
+  assert.equal(svg.includes('✈'), false);
+});
+
+test('routeValidator: validates enroute corridor, rejects stale PHL->ATL for SFO takeoff, and prefers live schedule', () => {
+  const phl = findAirportByCode('PHL');
+  const atl = findAirportByCode('ATL');
+  const sfo = findAirportByCode('SFO');
+  const lax = findAirportByCode('LAX');
+  const ewr = findAirportByCode('EWR');
+
+  const liveClimbingSfo = { lat: 37.388, lon: -122.365, altFt: 13400, verticalRateFpm: 2750, onGround: false };
+
+  assert.equal(isRouteConsistentWithPosition(phl, atl, liveClimbingSfo, { airportIata: 'SFO', phase: 'taking_off' }), false);
+  assert.equal(isRouteConsistentWithPosition(sfo, lax, liveClimbingSfo, { airportIata: 'SFO', phase: 'taking_off' }), true);
+
+  // Enroute consistency: Kansas mid-flight is consistent with SFO->EWR, NOT consistent with SFO->LAX
+  const midUS = { lat: 39.2, lon: -99.0, altFt: 36000, verticalRateFpm: 0, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(sfo, ewr, midUS, {}), true);
+  assert.equal(isRouteConsistentWithPosition(sfo, lax, midUS, {}), false);
+
+  const resolvedKeyless = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: phl, destination: atl },
+    schedule: null,
+    liveAdsb: liveClimbingSfo,
+    context: { airportIata: 'SFO', phase: 'taking_off' },
+  });
+  assert.equal(resolvedKeyless.routeStatus, 'stale_rejected');
+  assert.equal(resolvedKeyless.origin.iata, 'SFO');
+  assert.equal(resolvedKeyless.destination, null);
+
+  const resolvedWithAirlabs = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: phl, destination: atl },
+    schedule: { provider: 'airlabs', originIata: 'SFO', destIata: 'LAX' },
+    liveAdsb: liveClimbingSfo,
+    context: { airportIata: 'SFO', phase: 'taking_off' },
+  });
+  assert.equal(resolvedWithAirlabs.routeStatus, 'live_schedule');
+  assert.equal(resolvedWithAirlabs.origin.iata, 'SFO');
+  assert.equal(resolvedWithAirlabs.destination.iata, 'LAX');
+
+  // Approaching context rejects stale route and infers destination as SFO
+  const liveApproachingSfo = { lat: 37.58, lon: -122.28, altFt: 1600, verticalRateFpm: -750, onGround: false };
+  const resolvedApproaching = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: phl, destination: atl },
+    schedule: null,
+    liveAdsb: liveApproachingSfo,
+    context: { airportIata: 'SFO', phase: 'approaching' },
+  });
+  assert.equal(resolvedApproaching.routeStatus, 'stale_rejected');
+  assert.equal(resolvedApproaching.origin, null);
+  assert.equal(resolvedApproaching.destination.iata, 'SFO');
+
+  // Unverified static route without live ADS-B and unknown route when nothing matches
+  const unverified = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: sfo, destination: ewr },
+    schedule: null,
+    liveAdsb: null,
+    context: {},
+  });
+  assert.equal(unverified.routeStatus, 'verified_static');
+  assert.equal(unverified.origin.iata, 'SFO');
+  assert.equal(unverified.destination.iata, 'EWR');
+
+  const unknown = resolveAuthoritativeRoute({ staticRoute: null, schedule: null, liveAdsb: null, context: {} });
+  assert.equal(unknown.routeStatus, 'unknown');
+  assert.equal(unknown.origin, null);
+
+  // Presenter additional branches: empty flight detail, queue_arr, ground, runway filter
+  assert.equal(buildFlightDetailViewModel(null, {}).screen, 'flight_detail_empty');
+  const fullActivity = classifyAirportAircraft(
+    [
+      { hex: 'd1', flight: 'UAL1947 ', lat: 37.638, lon: -122.361, alt_baro: 1450, baro_rate: 2250, gs: 185, track: 15, t: 'B739' },
+      { hex: 'a1', flight: 'JAL1    ', lat: 37.595, lon: -122.305, alt_baro: 1300, baro_rate: -750, gs: 148, track: 284, t: 'B77W' },
+      { hex: 'g1', flight: 'UAL2818 ', lat: 37.616, lon: -122.386, alt_baro: 'ground', baro_rate: 0, gs: 0, track: 90, t: 'B38M', category: 'A3' },
+    ],
+    sfo
+  );
+  const arrVm = buildAirportViewModel({ primaryAirport: sfo, airportActivity: fullActivity, activityFilter: 'queue_arr' });
+  assert.equal(arrVm.rows.length, 1);
+  assert.equal(arrVm.rows[0].callsign, 'JL1');
+  const gndVm = buildAirportViewModel({ primaryAirport: sfo, airportActivity: fullActivity, activityFilter: 'ground' });
+  assert.equal(gndVm.rows.length, 1);
+  assert.equal(gndVm.rows[0].callsign, 'UA2818');
+  const rwyVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: fullActivity,
+    activityFilter: 'queue_dep',
+    selectedRunway: '01R',
+  });
+  assert.equal(rwyVm.runwaySummary.selectedRunway, '01R');
+});
+
+test('runwayQueueManager: assigns SFO runways and synthesizes virtual runways for unmapped airports', () => {
+  const sfo = findAirportByCode('SFO');
+  const classified = classifyAirportAircraft(
+    [
+      { hex: 'd1', flight: 'UAL1947 ', lat: 37.638, lon: -122.361, alt_baro: 1200, baro_rate: 2200, gs: 175, track: 15, t: 'B739' },
+      { hex: 't1', flight: 'DAL1421 ', lat: 37.6095, lon: -122.377, alt_baro: 'ground', baro_rate: 0, gs: 6, track: 14, t: 'B738', category: 'A3' },
+      { hex: 't2', flight: 'ASA312  ', lat: 37.615, lon: -122.384, alt_baro: 'ground', baro_rate: 0, gs: 14, track: 150, t: 'B39M', category: 'A3' },
+      { hex: 'a1', flight: 'UAL837  ', lat: 37.595, lon: -122.305, alt_baro: 1100, baro_rate: -700, gs: 145, track: 284, t: 'B77W' },
+      { hex: 'a2', flight: 'JAL1    ', lat: 37.565, lon: -122.230, alt_baro: 2600, baro_rate: -800, gs: 170, track: 284, t: 'B77W' },
+    ],
+    sfo
+  );
+
+  const q = buildRunwayQueues(classified, sfo);
+  assert.ok(q.activeRunways.departures.includes('01R'));
+  assert.equal(q.departureQueue[0].iataCode, 'UA1947');
+  assert.equal(q.departureQueue[0].queueLabel, 'AIRBORNE');
+  assert.equal(q.departureQueue[1].iataCode, 'DL1421');
+  assert.equal(q.departureQueue[1].queueLabel, 'NEXT #1');
+  assert.equal(q.arrivalQueue[0].iataCode, 'UA837');
+  assert.ok(q.arrivalQueue[0].estEtaMin >= 1);
+
+  // Airport without explicit runway table (e.g. AUS) still assigns virtual runway from track heading
+  const aus = findAirportByCode('AUS');
+  const ausClassified = classifyAirportAircraft(
+    [{ hex: 'x1', flight: 'SWA100  ', lat: aus.lat + 0.01, lon: aus.lon, alt_baro: 1100, baro_rate: 2000, gs: 170, track: 175 }],
+    aus
+  );
+  const ausQ = buildRunwayQueues(ausClassified, aus);
+  assert.equal(ausQ.departureQueue.length, 1);
+  assert.match(ausQ.departureQueue[0].runwayId, /^\d{2}$/);
+});
+
+test('stripMotion & towerHandoffTracker: detects diffs and prevents altitude jitter re-insertion', () => {
+  const entry = computeStripDiff(null, { index: 2, phase: 'taxiing', queueLabel: '#3 QUEUE', altText: '11 kt', vrateText: '~6m wait' });
+  assert.equal(entry.isNew, true);
+
+  const promoted = computeStripDiff(
+    { index: 2, phase: 'taxiing', queueLabel: '#3 QUEUE', altText: '11 kt', vrateText: '~6m wait' },
+    { index: 1, phase: 'taxiing', queueLabel: '#2 QUEUE', altText: '14 kt', vrateText: '~4m wait' }
+  );
+  assert.equal(promoted.promoted, true);
+  assert.equal(promoted.rankChanged, true);
+  assert.equal(promoted.metricChanged, true);
+  assert.equal(P2B_MOTION_SPEC.unlatchMs, 360);
+
+  const seen = new Map();
+  const justLiftedOff = { hex: 'a1', callsign: 'UAL1947', altFt: 900, distanceNm: 1.1 };
+  const climbedPastTower = { hex: 'a2', callsign: 'JAL1', altFt: 2800, distanceNm: 2.2 };
+
+  assert.equal(isHandedOffFromTower(justLiftedOff), false);
+  assert.equal(isHandedOffFromTower(climbedPastTower), true);
+
+  const t0 = filterTowerAirborneAircraft([justLiftedOff, climbedPastTower], seen, 100000);
+  assert.equal(t0.kept.length, 1);
+  assert.equal(t0.kept[0].hex, 'a1');
+
+  // Round 1 P1 regression: once a2 is handed off at 2800 ft, baro jitter back to 2400 ft MUST NOT re-insert it!
+  const jittered = { ...climbedPastTower, altFt: 2400, distanceNm: 2.3 };
+  const t2 = filterTowerAirborneAircraft([jittered], seen, 102000);
+  assert.equal(t2.kept.length, 0, 'Handed-off flight must stay expired despite altitude jitter');
+
+  // Exceeding 10s window dequeues cleanly
+  const t11 = filterTowerAirborneAircraft([justLiftedOff], seen, 110100);
+  assert.equal(t11.kept.length, 0);
+});
+
+test('sheetCurtain (M3 3-state) & selection policy: pure math, detents, and Route tab enablement', () => {
+  const stageH = 700;
+  const vpH = 800;
+  const bounds = computeCurtainBounds(stageH, vpH);
+  assert.equal(bounds.minMapH, M3_CURTAIN_SPEC.minMapHeightPx);
+  assert.equal(bounds.defaultMapH, 312);
+  assert.equal(bounds.maxMapH, stageH - M3_CURTAIN_SPEC.maxDockHeightPx);
+
+  assert.equal(computeCurtainMetrics(0, stageH, vpH).state, 'default');
+  assert.equal(computeCurtainMetrics(1, stageH, vpH).state, 'min');
+  assert.equal(computeCurtainMetrics(-1, stageH, vpH).state, 'max');
+  assert.equal(computeCurtainMetrics(-2.5, stageH, vpH).pos, -1);
+  assert.equal(computeCurtainMetrics(2.5, stageH, vpH).pos, 1);
+
+  assert.equal(resolveCurtainSnapTarget({ pos: 0.4, startPos: 0, velocityPxPerMs: 0 }), 1);
+  assert.equal(resolveCurtainSnapTarget({ pos: -0.4, startPos: 0, velocityPxPerMs: 0 }), -1);
+  assert.equal(resolveCurtainSnapTarget({ pos: 0.15, startPos: 0, velocityPxPerMs: 0.5 }), 1);
+  assert.equal(resolveCurtainSnapTarget({ pos: -0.15, startPos: 0, velocityPxPerMs: -0.5 }), -1);
+  assert.equal(resolveCurtainSnapTarget({ pos: -0.5, startPos: -1, velocityPxPerMs: 0 }), 0);
+  assert.equal(resolveCurtainSnapTarget({ pos: 0.5, startPos: 1, velocityPxPerMs: 0 }), 0);
+
+  const sfo = findAirportByCode('SFO');
+  const classified = classifyAirportAircraft(
+    [
+      { hex: 'a1', flight: 'UAL1947 ', lat: 37.65, lon: -122.42, alt_baro: 2400, baro_rate: 2200, gs: 195, track: 290, t: 'B739' },
+      { hex: 'a2b10d', flight: 'UAL2818 ', lat: 37.6068, lon: -122.3808, alt_baro: 'ground', baro_rate: 0, gs: 0, track: null, t: 'B38M', category: 'A3' },
+    ],
+    sfo
+  );
+
+  const visible = getVisibleRadarAircraft(classified, {
+    includeParked: false,
+    selectedCodes: ['UA2818', 'UAL2818'],
+    selectedRunway: '01R',
+  });
+  assert.equal(visible.some((a) => a.hex === 'a2b10d'), true);
+  assert.equal(resolveSelectedAirportAircraft(classified, 'UA2818')?.hex, 'a2b10d');
+  assert.equal(resolveSelectedAirportAircraft(classified, 'DL9999'), null);
+
+  assert.equal(isRouteTabEnabled({ trips: [], selectedStripCallsign: '', previewFlight: null }), false);
+  assert.equal(isRouteTabEnabled({ trips: [], selectedStripCallsign: 'UA2818', previewFlight: null }), true);
+  assert.equal(isRouteTabEnabled({ trips: [{ id: 'flt_UA1947_2026-12-24' }], selectedStripCallsign: '', previewFlight: null }), true);
+});
+
+test('airportTimezone (T1-A) & pilotChronograph (D2): dual-clock edge cases (+1D, -1D, half-hour) and dial clamping', () => {
+  const sfo = findAirportByCode('SFO');
+  const lax = findAirportByCode('LAX');
+  const ewr = findAirportByCode('EWR');
+  const hnd = findAirportByCode('HND');
+  const del = findAirportByCode('DEL');
+
+  assert.equal(resolveAirportTimeZone(sfo), 'America/Los_Angeles');
+  assert.equal(resolveAirportTimeZone(hnd), 'Asia/Tokyo');
+  assert.equal(resolveAirportTimeZone(del), 'Asia/Kolkata');
+
+  const fixedMs = Date.parse('2026-12-24T22:07:00Z'); // 14:07 PST
+
+  const sameTz = buildDualClockViewModel({ destAirport: lax, localTimeZone: 'America/Los_Angeles', nowMs: fixedMs });
+  assert.equal(sameTz.showDualClock, false);
+
+  const ewrTz = buildDualClockViewModel({ destAirport: ewr, localTimeZone: 'America/Los_Angeles', nowMs: fixedMs });
+  assert.equal(ewrTz.showDualClock, true);
+  assert.equal(ewrTz.offsetLabel, '+3h');
+  assert.equal(ewrTz.dayDeltaLabel, '');
+
+  const hndTz = buildDualClockViewModel({ destAirport: hnd, localTimeZone: 'America/Los_Angeles', nowMs: fixedMs });
+  assert.equal(hndTz.offsetLabel, '+17h');
+  assert.equal(hndTz.dayDeltaLabel, '+1D');
+
+  // Reverse direction HND -> SFO yields -17h and -1D
+  const backTz = buildDualClockViewModel({ destAirport: sfo, localTimeZone: 'Asia/Tokyo', nowMs: fixedMs });
+  assert.equal(backTz.offsetLabel, '-17h');
+  assert.equal(backTz.dayDeltaLabel, '-1D');
+
+  // Summer DST check: July PDT (UTC-7) -> Tokyo JST (UTC+9) = +16h
+  const summerTz = buildDualClockViewModel({
+    destAirport: hnd,
+    localTimeZone: 'America/Los_Angeles',
+    nowMs: Date.parse('2026-07-15T20:00:00Z'),
+  });
+  assert.equal(summerTz.offsetLabel, '+16h');
+  assert.equal(summerTz.dayDeltaLabel, '+1D');
+
+  // Half-hour timezone offset (SFO PST -8 -> DEL IST +5:30 = +13.5h)
+  const delTz = buildDualClockViewModel({ destAirport: del, localTimeZone: 'America/Los_Angeles', nowMs: fixedMs });
+  assert.equal(delTz.offsetLabel, '+13.5h');
+
+  // formatClockInTimeZone returns 24h HH:MM string or empty on bad input
+  assert.equal(formatClockInTimeZone('2026-12-24T16:00:00Z', 'America/Los_Angeles'), '08:00');
+  assert.equal(formatClockInTimeZone('not-a-date', 'America/Los_Angeles'), '');
+
+  // D2 Bi-Compax Chronograph: empty string/null must NOT render as 0; negative clamps cleanly
+  assert.deepEqual(computeDialAngles('', ''), {
+    altAngleDeg: -135,
+    spdAngleDeg: -130,
+    hasAlt: false,
+    hasSpd: false,
+  });
+  assert.deepEqual(computeDialAngles(null, -10), {
+    altAngleDeg: -135,
+    spdAngleDeg: -130,
+    hasAlt: false,
+    hasSpd: true,
+  });
+  assert.deepEqual(computeDialAngles(45000, 600), {
+    altAngleDeg: 135,
+    spdAngleDeg: 130,
+    hasAlt: true,
+    hasSpd: true,
+  });
+
+  const svg = renderBiCompaxChronographSvg({ altFt: 36000, groundSpeedKt: 492, verticalRateFpm: 2200 });
+  assert.ok(svg.includes('data-testid="d2-pilot-chronograph"'));
+  assert.ok(svg.includes('>36.0k<'));
+  assert.ok(svg.includes('>492<'));
+  assert.ok(svg.includes('ALT · +2,200'));
+});

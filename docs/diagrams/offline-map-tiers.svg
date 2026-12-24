@@ -1,0 +1,45 @@
+<svg viewBox="0 0 800 290" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Smart Offline Map Cache: High Detail at Origin and Destination, Zoomed Out Only in Between">
+  <rect width="800" height="290" fill="#F6F3ED"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#181715" font-size="16" font-weight="700" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">Smart Offline Map Cache</text>
+  <text x="772" y="34" text-anchor="end" fill="#69665F" font-size="13" font-weight="500" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">Auto-cleans 6h after landing</text>
+
+  <!-- Dedicated Sky Arc Track (zero overlap with cards) -->
+  <rect x="28" y="50" width="744" height="66" rx="12" fill="#ECE7DD"/>
+  <path d="M 130 98 Q 400 44 670 98" fill="none" stroke="#D9531E" stroke-width="3.5" stroke-dasharray="8 7" stroke-linecap="round"/>
+  <circle cx="130" cy="98" r="7" fill="#D9531E"/>
+  <circle cx="670" cy="98" r="7" fill="#2E6F5E"/>
+  <text x="78" y="103" fill="#181715" font-size="15" font-weight="800" font-family="ui-monospace, SF Mono, Menlo, monospace">SFO</text>
+  <text x="688" y="103" fill="#181715" font-size="15" font-weight="800" font-family="ui-monospace, SF Mono, Menlo, monospace">HND</text>
+
+  <!-- Aircraft silhouette flying left -> right (SFO -> HND), optically centered inside r=15 circle -->
+  <g transform="translate(400, 71)">
+    <circle r="15" fill="#181715"/>
+    <path transform="translate(1.6, 0)" d="M9.8 0 L2.2 -1.6 L-2.4 -7.6 L-4.6 -7.6 L-2.1 -1.5 L-6.6 -1.2 L-8.4 -3.8 L-10.0 -3.8 L-8.8 0 L-10.0 3.8 L-8.4 3.8 L-6.6 1.2 L-2.1 1.5 L-4.6 7.6 L-2.4 7.6 L2.2 1.6 Z" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Card 1: Origin -->
+  <rect x="28" y="132" width="232" height="132" rx="12" fill="#FFFFFF" stroke="#D8D2C7" stroke-width="1.5"/>
+  <rect x="28" y="132" width="232" height="6" rx="3" fill="#D9531E"/>
+  <text x="46" y="164" fill="#B83F10" font-size="13" font-weight="700" font-family="ui-monospace, SF Mono, Menlo, monospace">ORIGIN AIRPORT</text>
+  <text x="46" y="192" fill="#181715" font-size="18" font-weight="700" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">High Detail</text>
+  <text x="46" y="216" fill="#524F49" font-size="14" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">Runways, gates &amp; climb-out</text>
+  <text x="46" y="244" fill="#69665F" font-size="12" font-family="ui-monospace, SF Mono, Menlo, monospace">Zoom z10–13 · 16 km radius</text>
+
+  <!-- Card 2: Middle Corridor -->
+  <rect x="284" y="132" width="232" height="132" rx="12" fill="#FFFFFF" stroke="#D8D2C7" stroke-width="1.5"/>
+  <rect x="284" y="132" width="232" height="6" rx="3" fill="#69665F"/>
+  <text x="302" y="164" fill="#524F49" font-size="13" font-weight="700" font-family="ui-monospace, SF Mono, Menlo, monospace">IN BETWEEN</text>
+  <text x="302" y="192" fill="#181715" font-size="18" font-weight="700" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">Zoomed Out Only</text>
+  <text x="302" y="216" fill="#524F49" font-size="14" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">Skips unused ocean detail</text>
+  <text x="302" y="244" fill="#69665F" font-size="12" font-family="ui-monospace, SF Mono, Menlo, monospace">Zoom z3–6 · Lightweight path</text>
+
+  <!-- Card 3: Destination -->
+  <rect x="540" y="132" width="232" height="132" rx="12" fill="#FFFFFF" stroke="#D8D2C7" stroke-width="1.5"/>
+  <rect x="540" y="132" width="232" height="6" rx="3" fill="#2E6F5E"/>
+  <text x="558" y="164" fill="#1F5748" font-size="13" font-weight="700" font-family="ui-monospace, SF Mono, Menlo, monospace">DESTINATION</text>
+  <text x="558" y="192" fill="#181715" font-size="18" font-weight="700" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">High Detail</text>
+  <text x="558" y="216" fill="#524F49" font-size="14" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">Approach, bay &amp; terminal</text>
+  <text x="558" y="244" fill="#69665F" font-size="12" font-family="ui-monospace, SF Mono, Menlo, monospace">Zoom z10–13 · 16 km radius</text>
+</svg>

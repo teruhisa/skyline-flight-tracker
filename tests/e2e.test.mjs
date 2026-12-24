@@ -1,0 +1,266 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createAppServer } from '../server/dev.mjs';
+import { clearAdsbCache } from '../functions/api/_shared/adsbClient.js';
+import { createMockFetch } from './helpers/mockFetch.mjs';
+import { launchHeadlessChrome } from './helpers/cdpClient.mjs';
+
+test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states with zero runtime errors', async () => {
+  clearAdsbCache();
+  const server = createAppServer({
+    env: {
+      GOOGLE_CLIENT_ID: '',
+      AVIATIONSTACK_KEY: '',
+      AIRLABS_KEY: 'TEST_KEY',
+      FETCH_FN: createMockFetch(),
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  let browser = null;
+
+  try {
+    browser = await launchHeadlessChrome({ baseUrl });
+
+    // 1. Cold boot at SFO: Airport tab active, strips populated, Route tab DISABLED until user selects or saves a flight
+    await browser.navigate(baseUrl);
+    await browser.waitFor(`document.querySelectorAll('.atc-strip').length >= 3`, {
+      label: 'initial SFO ATC strips',
+    });
+    const airportTitle = await browser.evalJs(`document.querySelector('#airport-title').textContent.trim()`);
+    assert.ok(airportTitle.includes('SFO'), `Expected SFO primary airport, got: ${airportTitle}`);
+    assert.equal(
+      await browser.evalJs(`document.querySelector('[data-testid="nav-route-tab"]').disabled`),
+      true,
+      'Route tab must be disabled on cold boot with no selected or saved flight'
+    );
+
+    // 2. Commercial-only filter toggle hides GA tail N172SP
+    const beforeCommercial = await browser.evalJs(
+      `Array.from(document.querySelectorAll('.atc-callsign')).map((n) => n.textContent.trim())`
+    );
+    assert.ok(beforeCommercial.includes('N172SP'), `Expected N172SP before filter: ${beforeCommercial}`);
+
+    await browser.click('#toggle-commercial-only');
+    await browser.waitFor(
+      `!Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'N172SP')`,
+      { label: 'commercial-only hides N172SP' }
+    );
+
+    // 3. Phase chips (DEP -> ARR -> Parked -> DEP) AND Runway filter pills (RWY 01R -> All RWY)
+    await browser.click('.chip[data-filter="queue_arr"]');
+    await browser.waitFor(
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'JL1')`,
+      { label: 'ARR chip shows JL1' }
+    );
+    await browser.click('.chip[data-filter="ground"]');
+    await browser.waitFor(
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'UA2818')`,
+      { label: 'Parked chip shows UA2818' }
+    );
+    await browser.click('.chip[data-filter="queue_dep"]');
+    await browser.waitFor(
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'UA1947')`,
+      { label: 'DEP chip shows UA1947' }
+    );
+
+    await browser.click('.rwy-pill[data-rwy="01R"]');
+    await browser.waitFor(
+      `document.querySelector('.rwy-pill[data-rwy="01R"]').classList.contains('active')`,
+      { label: 'RWY 01R filter pill activates' }
+    );
+    await browser.click('.rwy-pill[data-rwy="ALL"]');
+    await browser.waitFor(
+      `document.querySelector('.rwy-pill[data-rwy="ALL"]').classList.contains('active')`,
+      { label: 'All RWY filter pill activates' }
+    );
+
+    // 4. Quick Watch form highlights UA1947 in banner and marks YOU pill
+    await browser.fill('#quick-watch-input', 'UA1947');
+    await browser.evalJs(`document.querySelector('#quick-watch-form').requestSubmit()`);
+    await browser.waitFor(
+      `!document.querySelector('#watched-flight-banner').classList.contains('hidden') && document.querySelector('#watched-flight-banner').textContent.includes('UA1947')`,
+      { label: 'quick watch banner for UA1947' }
+    );
+
+    // 5. Real Leaflet popupclose regression: Click UA1947 strip -> F3 micro-card opens & Route tab unlocks ->
+    //    switch to Route tab -> wait for hydrated R2 schedule times (08:00 & 16:15) -> switch back to Airport -> UA1947 stays selected!
+    await browser.click('.atc-strip[data-callsign="UA1947"]');
+    await browser.waitFor(`Boolean(document.querySelector('.atc-strip.selected[data-callsign="UA1947"]'))`, {
+      label: 'UA1947 strip selected',
+    });
+    await browser.waitFor(`Boolean(document.querySelector('.f3-micro-card'))`, {
+      label: 'F3 focused flight micro-card opens on map',
+    });
+    assert.equal(
+      await browser.evalJs(`document.querySelector('[data-testid="nav-route-tab"]').disabled`),
+      false,
+      'Selecting UA1947 must unlock the Route tab'
+    );
+
+    await browser.click('[data-testid="nav-route-tab"]');
+    await browser.waitFor(`document.querySelector('#panel-flights').classList.contains('active')`, {
+      label: 'Route tab becomes active',
+    });
+    await browser.waitFor(
+      `(() => {
+        const t = document.querySelector('#active-flight-card')?.textContent || '';
+        return t.includes('UA1947') && t.includes('08:00') && t.includes('16:15');
+      })()`,
+      { label: 'R2 ledger renders UA1947 with hydrated 08:00 / 16:15 schedule times' }
+    );
+    assert.equal(
+      await browser.evalJs(`Boolean(document.querySelector('[data-testid="save-preview-btn"]'))`),
+      true,
+      'Temporary preview must show Track button'
+    );
+
+    // Switch back to Airport tab -> real Leaflet teardown must NOT have wiped UA1947 selection!
+    await browser.click('.nav-btn[data-tab="airport"]');
+    await browser.waitFor(`document.querySelector('#panel-airport').classList.contains('active')`, {
+      label: 'Airport tab active again',
+    });
+    await browser.waitFor(`Boolean(document.querySelector('.atc-strip.selected[data-callsign="UA1947"]'))`, {
+      label: 'UA1947 remains selected after Airport -> Route -> Airport',
+    });
+
+    // 6. Switch to Route tab and explicitly save UA1947 via Track button
+    await browser.click('[data-testid="nav-route-tab"]');
+    await browser.waitFor(`Boolean(document.querySelector('[data-testid="save-preview-btn"]'))`, {
+      label: 'Track button ready',
+    });
+    await browser.click('[data-testid="save-preview-btn"]');
+    await browser.waitFor(
+      `document.querySelector('#active-flight-card').textContent.includes('SAVED')`,
+      { label: 'UA1947 transitions to SAVED badge' }
+    );
+
+    // 7. Manual flight entry: Add JL01 -> verifies T1-A dual clock (+17h, +1D at frozen 2026-12-24T22:07Z) + D2 Bi-Compax Chronograph SVG
+    await browser.evalJs(`document.querySelector('#add-flight-drawer').open = true`);
+    await browser.fill('#input-flight-code', 'JL01');
+    await browser.fill('#input-flight-date', '2026-12-24');
+    await browser.evalJs(`document.querySelector('#manual-flight-form').requestSubmit()`);
+    await browser.waitFor(
+      `document.querySelector('[data-testid="r2-flight-ledger"]')?.textContent.includes('JL1')`,
+      { label: 'R2 ledger switches to JL1' }
+    );
+    const dualClockText = await browser.evalJs(
+      `document.querySelector('[data-testid="t1a-dual-clock"]')?.textContent || ''`
+    );
+    assert.ok(dualClockText.includes('+17h'), `Expected +17h in T1-A dual clock, got: ${dualClockText}`);
+    assert.ok(dualClockText.includes('+1D'), `Expected +1D in T1-A dual clock, got: ${dualClockText}`);
+    assert.equal(
+      await browser.evalJs(`Boolean(document.querySelector('[data-testid="d2-pilot-chronograph"]'))`),
+      true,
+      'D2 Bi-Compax Chronograph SVG must render'
+    );
+
+    // 8. Offline Map Caching button caches tiles cleanly using intercepted CORS 1x1 PNG tiles
+    await browser.click('#btn-cache-flight-map');
+    await browser.waitFor(
+      `document.querySelector('#active-flight-card').textContent.includes('Cached ✓')`,
+      { timeoutMs: 20000, label: 'offline map pack finishes caching' }
+    );
+
+    // 9. Calendar Import Modal: open, extract 3rd flight via paste, verify modal closes AND 3rd trip appears in saved list
+    await browser.click('[data-testid="gcal-sync-btn"]');
+    await browser.waitFor(`!document.querySelector('#calendar-modal').classList.contains('hidden')`, {
+      label: 'Calendar import modal opens',
+    });
+    await browser.fill('#cal-paste-input', 'United UA1947 SFO -> EWR on 2026-12-26');
+    await browser.click('#btn-import-paste');
+    await browser.waitFor(
+      `document.querySelector('#calendar-modal').classList.contains('hidden') && document.querySelector('#saved-flights-list').textContent.includes('2026-12-26')`,
+      { label: 'Calendar modal closes and adds 2026-12-26 trip to saved list' }
+    );
+
+    // 10. United Free Wi-Fi Demo Fix: select UA1947 and verify strict 'United Free Wi-Fi' source on active flight card
+    await browser.evalJs(`(() => {
+      const btn = Array.from(document.querySelectorAll('#saved-flights-list .trip-card')).find((el) => el.textContent.includes('UA1947'));
+      if (btn) btn.click();
+    })()`);
+    await browser.waitFor(
+      `document.querySelector('[data-testid="r2-flight-ledger"]')?.textContent.includes('UA1947')`,
+      { label: 'switched active flight to UA1947 for United Wi-Fi bridge' }
+    );
+    await browser.evalJs(`document.querySelector('#united-wifi-drawer').open = true`);
+    await browser.click('#btn-demo-united');
+    await browser.waitFor(
+      `document.querySelector('#active-flight-card').textContent.includes('United Free Wi-Fi')`,
+      { label: 'United Free Wi-Fi telemetry strictly reflected in active flight card' }
+    );
+
+    // 11. Settings Modal: open, save a custom ICS URL, verify modal closes AND persists in localStorage
+    await browser.click('[data-testid="flat-settings-icon"]');
+    await browser.waitFor(`!document.querySelector('#settings-modal').classList.contains('hidden')`, {
+      label: 'Settings modal opens',
+    });
+    const testIcsUrl = 'https://calendar.google.com/calendar/ical/test/basic.ics';
+    await browser.fill('#setting-google-ics-url', testIcsUrl);
+    await browser.click('#btn-save-settings');
+    await browser.waitFor(`document.querySelector('#settings-modal').classList.contains('hidden')`, {
+      label: 'Settings modal closes after save',
+    });
+    const savedIcs = await browser.evalJs(
+      `JSON.parse(localStorage.getItem('skyline_flight_tracker_v1') || '{}').settings?.googleIcsUrl`
+    );
+    assert.equal(savedIcs, testIcsUrl, 'Settings save must persist googleIcsUrl');
+
+    // 12. Airport Switcher (SFO -> HND), wait for HND strips, AND exact M3 Curtain transition (default -> min)
+    await browser.click('.nav-btn[data-tab="airport"]');
+    await browser.waitFor(`document.querySelector('#panel-airport').classList.contains('active')`, {
+      label: 'back on Airport tab',
+    });
+    await browser.click('#btn-switch-airport');
+    await browser.fill('#airport-search-input', 'HND');
+    await browser.waitFor(`document.querySelectorAll('#airport-search-results .search-item').length >= 1`, {
+      label: 'HND search result renders',
+    });
+    await browser.click('#airport-search-results .search-item');
+    await browser.waitFor(
+      `document.querySelector('#airport-title').textContent.includes('HND') && document.querySelector('#activity-list').textContent.includes('NH851')`,
+      { label: 'Airport switches to HND and loads HND traffic (NH851)' }
+    );
+
+    assert.equal(
+      await browser.evalJs(`document.querySelector('#sheet-curtain').dataset.curtainState`),
+      'default'
+    );
+    await browser.click('[data-testid="curtain-handle"]');
+    await browser.waitFor(
+      `document.querySelector('#sheet-curtain').dataset.curtainState === 'min'`,
+      { label: 'M3 sheet curtain transitions strictly from default -> min' }
+    );
+
+    // Reload and verify UI hydrates persisted HND primary airport and all 3 saved trips!
+    await browser.navigate(baseUrl);
+    await browser.waitFor(
+      `document.querySelector('#airport-title').textContent.includes('HND') && document.querySelector('#activity-list').textContent.includes('NH851')`,
+      { label: 'post-reload hydrates persisted HND airport & live strips' }
+    );
+    await browser.click('[data-testid="nav-route-tab"]');
+    await browser.waitFor(
+      `document.querySelectorAll('#saved-flights-list .trip-card').length >= 3`,
+      { label: 'post-reload hydrates all 3 saved trips in Route tab UI' }
+    );
+
+    // Strict zero-error & zero-network-leakage assertions
+    assert.deepEqual(browser.pageErrors, [], `Unexpected uncaught page errors: ${browser.pageErrors.join('\n')}`);
+    assert.deepEqual(browser.consoleErrors, [], `Unexpected console.error calls: ${browser.consoleErrors.join('\n')}`);
+    assert.deepEqual(
+      browser.unexpectedExternalRequests,
+      [],
+      `Unexpected external network requests leaked: ${browser.unexpectedExternalRequests.join(', ')}`
+    );
+  } catch (err) {
+    if (browser) await browser.captureFailureDiagnostics('e2e-failure');
+    throw err;
+  } finally {
+    if (browser) await browser.close();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

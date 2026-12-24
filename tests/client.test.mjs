@@ -1,0 +1,739 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+import { loadPersistedState, savePersistedState } from '../public/js/client/stateStore.js';
+import {
+  fetchAirportActivity,
+  fetchFlightsFromIcsUrl,
+  fetchRuntimeConfig,
+  lookupFlight,
+} from '../public/js/client/apiClient.js';
+import {
+  cacheFlightMapPack,
+  clearAllFlightCaches,
+  deleteFlightMapPack,
+  pruneExpiredFlightCaches,
+} from '../public/js/client/tileCacheManager.js';
+import { getCurrentLocationOnce, GpsWatcher } from '../public/js/client/gpsTracker.js';
+import { syncFlightsFromGoogleCalendar } from '../public/js/client/googleCalendarClient.js';
+import { renderFlightDetailCard } from '../public/js/client/sduiRenderer.js';
+import { SheetCurtainController } from '../public/js/client/sheetCurtain.js';
+import { buildFlightDetailViewModel } from '../public/js/domain/presenter.js';
+import { findAirportByCode } from '../public/js/domain/airportLocator.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+
+function createFakeLocalStorage(options = {}) {
+  const store = new Map();
+  return {
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      if (options.throwOnSet) {
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      store.set(k, String(v));
+    },
+    clear() {
+      store.clear();
+    },
+  };
+}
+
+function createFakeCaches(options = {}) {
+  const buckets = new Map();
+  return {
+    _buckets: buckets,
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const map = buckets.get(name);
+      return {
+        async match(req) {
+          const key = typeof req === 'string' ? req : req.url;
+          return map.get(key) || undefined;
+        },
+        async put(req, res) {
+          if (options.quotaAfter !== undefined && map.size >= options.quotaAfter) {
+            const err = new Error('Quota exceeded');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+          const key = typeof req === 'string' ? req : req.url;
+          map.set(key, res);
+        },
+        async addAll(urls) {
+          for (const u of urls) {
+            map.set(u, new Response('cached-shell', { status: 200 }));
+          }
+        },
+      };
+    },
+    async match(req) {
+      const key = typeof req === 'string' ? req : req.url;
+      for (const map of buckets.values()) {
+        if (map.has(key)) return map.get(key);
+      }
+      return undefined;
+    },
+    async keys() {
+      return Array.from(buckets.keys());
+    },
+    async delete(name) {
+      return buckets.delete(name);
+    },
+  };
+}
+
+test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededError cleanly', () => {
+  const prevStorage = globalThis.localStorage;
+  try {
+    globalThis.localStorage = createFakeLocalStorage();
+
+    // Empty storage returns clean defaults
+    const empty = loadPersistedState();
+    assert.deepEqual(empty.trips, []);
+    assert.equal(empty.settings.commercialOnly, false);
+
+    // Corrupt JSON recovers without throwing
+    globalThis.localStorage.setItem('skyline_flight_tracker_v1', '{broken-json');
+    assert.deepEqual(loadPersistedState().trips, []);
+
+    // Wrong schema types (arrays instead of objects, non-array trips) sanitized safely
+    globalThis.localStorage.setItem(
+      'skyline_flight_tracker_v1',
+      JSON.stringify({
+        primaryAirport: ['not', 'an', 'object'],
+        trips: 'not-an-array',
+        activeFlightId: 12345,
+        watchedFlightCode: 999,
+        cachedPacks: ['bad'],
+        settings: 'bad',
+      })
+    );
+    const sanitized = loadPersistedState();
+    assert.equal(sanitized.primaryAirport, null);
+    assert.deepEqual(sanitized.trips, []);
+    assert.equal(sanitized.activeFlightId, null);
+    assert.equal(sanitized.watchedFlightCode, '');
+    assert.deepEqual(sanitized.cachedPacks, {});
+    assert.equal(sanitized.settings.commercialOnly, false);
+
+    // Valid round-trip save
+    const ok = savePersistedState({
+      primaryAirport: { iata: 'SFO' },
+      trips: [{ id: 'flt_UA1947_2026-12-24' }],
+      activeFlightId: 'flt_UA1947_2026-12-24',
+      watchedFlightCode: 'UA1947',
+      settings: { commercialOnly: true, airlabsKey: 'k' },
+    });
+    assert.equal(ok, true);
+    const loaded = loadPersistedState();
+    assert.equal(loaded.primaryAirport.iata, 'SFO');
+    assert.equal(loaded.trips.length, 1);
+    assert.equal(loaded.settings.commercialOnly, true);
+
+    // QuotaExceededError returns false instead of crashing
+    globalThis.localStorage = createFakeLocalStorage({ throwOnSet: true });
+    assert.equal(savePersistedState({ trips: [] }), false);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('apiClient: handles non-JSON 502/503 gateway errors, query params, and optional headers safely', async () => {
+  const prevFetch = globalThis.fetch;
+  try {
+    const captured = [];
+    globalThis.fetch = async (url, init) => {
+      captured.push({ url, init });
+      if (url === '/api/config') {
+        return new Response('<html>Bad Gateway</html>', { status: 502 });
+      }
+      if (url.startsWith('/api/airport-activity')) {
+        return new Response('<html>503 Service Unavailable</html>', { status: 503 });
+      }
+      if (url.startsWith('/api/flight-lookup')) {
+        return new Response(JSON.stringify({ ok: true, flight: { flightCode: 'UA1947' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/calendar-ics')) {
+        return new Response(JSON.stringify({ flights: [{ flightCode: 'JL1' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('', { status: 200 });
+    };
+
+    // fetchRuntimeConfig degrades gracefully on 502, and parses 200 JSON cleanly
+    const cfg502 = await fetchRuntimeConfig();
+    assert.equal(cfg502.keylessMode, true);
+
+    globalThis.fetch = async (url, init) => {
+      captured.push({ url, init });
+      if (url === '/api/config') {
+        return new Response(JSON.stringify({ keylessMode: false, hasServerScheduleKeys: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/airport-activity?radiusNm=15&lat=37.62')) {
+        return new Response(JSON.stringify({ ok: true, counts: { total: 1 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/airport-activity')) {
+        return new Response('<html>503 Service Unavailable</html>', { status: 503 });
+      }
+      if (url.includes('code=BAD')) {
+        return new Response(JSON.stringify({ error: 'Invalid flight code' }), { status: 400 });
+      }
+      if (url.startsWith('/api/flight-lookup')) {
+        return new Response(JSON.stringify({ ok: true, flight: { flightCode: 'UA1947' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('bad.ics')) {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+      if (url.startsWith('/api/calendar-ics')) {
+        return new Response(JSON.stringify({ flights: [{ flightCode: 'JL1' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('', { status: 200 });
+    };
+
+    const cfg200 = await fetchRuntimeConfig();
+    assert.equal(cfg200.hasServerScheduleKeys, true);
+
+    const coordAct = await fetchAirportActivity({ lat: 37.62, lon: -122.38 }, 15);
+    assert.equal(coordAct.counts.total, 1);
+
+    // HTML 503 throws clean message with HTTP status instead of SyntaxError
+    await assert.rejects(
+      () => fetchAirportActivity({ iata: 'SFO' }, 25),
+      /Failed to load airport activity \(HTTP 503\)/
+    );
+
+    // lookupFlight error & happy paths
+    await assert.rejects(() => lookupFlight('BAD', '2026-12-24'), /Invalid flight code/);
+    const flightRes = await lookupFlight(
+      'UA1947',
+      '2026-12-24',
+      { airlabsKey: ' key1 ', aviationstackKey: ' key2 ' },
+      { airportIata: 'SFO', phase: 'taking_off' }
+    );
+    assert.equal(flightRes.flight.flightCode, 'UA1947');
+    const lookupCall = captured.find((c) => c.url.includes('code=UA1947'));
+    assert.ok(lookupCall.url.includes('airport=SFO'));
+    assert.ok(lookupCall.url.includes('phase=taking_off'));
+    assert.equal(lookupCall.init.headers['X-Airlabs-Key'], 'key1');
+    assert.equal(lookupCall.init.headers['X-Aviationstack-Key'], 'key2');
+
+    // fetchFlightsFromIcsUrl happy & error paths
+    const flights = await fetchFlightsFromIcsUrl('https://calendar.google.com/calendar/ical/x/basic.ics', true);
+    assert.equal(flights.length, 1);
+    assert.equal(flights[0].flightCode, 'JL1');
+    await assert.rejects(() => fetchFlightsFromIcsUrl('https://calendar.google.com/bad.ics'), /HTTP 502/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('tileCacheManager: reports accurate completion, aborts on QuotaExceededError, and prunes expired packs', async () => {
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+  const sfo = findAirportByCode('SFO');
+  const lax = findAirportByCode('LAX');
+  const flight = {
+    id: 'flt_UA100_2026-12-24',
+    origin: sfo,
+    destination: lax,
+    arrivalIso: '2026-12-24T20:00:00Z',
+  };
+
+  try {
+    // 1. Happy path -> completed: true, failedTiles: 0
+    globalThis.caches = createFakeCaches();
+    globalThis.fetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200 });
+    const progressEvents = [];
+    const okMeta = await cacheFlightMapPack(flight, (p) => progressEvents.push(p));
+    assert.equal(okMeta.completed, true);
+    assert.equal(okMeta.failedTiles, 0);
+    assert.equal(okMeta.cachedTiles, okMeta.totalTiles);
+    assert.ok(progressEvents.length > 0);
+    assert.equal(progressEvents[progressEvents.length - 1].pct, 100);
+
+    // 2. Total fetch outage (all 503) -> completed MUST be false (Round 1 P0 regression!)
+    globalThis.caches = createFakeCaches();
+    globalThis.fetch = async () => new Response('down', { status: 503 });
+    const failedMeta = await cacheFlightMapPack(flight);
+    assert.equal(failedMeta.completed, false);
+    assert.equal(failedMeta.cachedTiles, 0);
+    assert.equal(failedMeta.failedTiles, failedMeta.totalTiles);
+
+    // 3. QuotaExceededError aborts early & sets quotaExceeded: true, completed: false
+    globalThis.caches = createFakeCaches({ quotaAfter: 3 });
+    globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    const quotaMeta = await cacheFlightMapPack(flight);
+    assert.equal(quotaMeta.quotaExceeded, true);
+    assert.equal(quotaMeta.completed, false);
+
+    // 4. Prune expired packs & clear all caches
+    globalThis.caches = createFakeCaches();
+    await globalThis.caches.open('flight-tiles-old');
+    await globalThis.caches.open('flight-tiles-fresh');
+    await globalThis.caches.open('skyline-tiles-runtime-v3');
+    await globalThis.caches.open('skyline-shell-v28');
+
+    const pruned = await pruneExpiredFlightCaches(
+      {
+        old: { expiresAt: '2026-12-20T00:00:00Z' },
+        fresh: { expiresAt: '2026-12-30T00:00:00Z' },
+      },
+      Date.parse('2026-12-24T00:00:00Z')
+    );
+    assert.equal(pruned.removedCount, 1);
+    assert.equal(Boolean(pruned.updatedPacks.old), false);
+    assert.equal(Boolean(pruned.updatedPacks.fresh), true);
+    assert.equal((await globalThis.caches.keys()).includes('flight-tiles-old'), false);
+
+    const clearedCount = await clearAllFlightCaches();
+    assert.equal(clearedCount, 2); // flight-tiles-fresh + skyline-tiles-runtime-v3
+    assert.deepEqual(await globalThis.caches.keys(), ['skyline-shell-v28']);
+
+    // Delete individual pack
+    await globalThis.caches.open('flight-tiles-x');
+    assert.equal(await deleteFlightMapPack('x'), true);
+  } finally {
+    globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('gpsTracker: converts meters/m/s to feet/knots, clamps negative speed/heading, and handles missing API', async () => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    let watchCb = null;
+    let clearedId = null;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        geolocation: {
+          getCurrentPosition(ok) {
+            ok({ coords: { latitude: 37.62, longitude: -122.38, accuracy: 12 } });
+          },
+          watchPosition(ok) {
+            watchCb = ok;
+            return 42;
+          },
+          clearWatch(id) {
+            clearedId = id;
+          },
+        },
+      },
+    });
+
+    const once = await getCurrentLocationOnce();
+    assert.equal(once.lat, 37.62);
+    assert.equal(once.accuracyM, 12);
+
+    const watcher = new GpsWatcher();
+    const fixes = [];
+    assert.equal(watcher.start((f) => fixes.push(f)), true);
+    assert.equal(watcher.active, true);
+
+    watchCb({
+      coords: { latitude: 40.1, longitude: -100.2, altitude: 10000, speed: 250, heading: 92, accuracy: 15 },
+      timestamp: Date.parse('2026-12-24T18:00:00Z'),
+    });
+    assert.equal(fixes[0].altFt, 32808);
+    assert.equal(fixes[0].groundSpeedKt, 486);
+    assert.equal(fixes[0].headingDeg, 92);
+
+    // Negative speed/heading (iOS unknown) become null
+    watchCb({
+      coords: { latitude: 40.2, longitude: -100.0, altitude: null, speed: -1, heading: -1, accuracy: 20 },
+      timestamp: Date.parse('2026-12-24T18:01:00Z'),
+    });
+    assert.equal(fixes[1].altFt, null);
+    assert.equal(fixes[1].groundSpeedKt, null);
+    assert.equal(fixes[1].headingDeg, null);
+
+    watcher.stop();
+    assert.equal(clearedId, 42);
+    assert.equal(watcher.active, false);
+
+    // Error callback & missing geolocation API paths
+    let watchErrCb = null;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        geolocation: {
+          getCurrentPosition(_ok, err) {
+            err({ message: 'User denied geolocation' });
+          },
+          watchPosition(_ok, err) {
+            watchErrCb = err;
+            return 99;
+          },
+          clearWatch() {},
+        },
+      },
+    });
+    await assert.rejects(() => getCurrentLocationOnce(), /User denied geolocation/);
+    let watchErr = null;
+    watcher.start(() => {}, (e) => {
+      watchErr = e;
+    });
+    watchErrCb({ message: 'Signal lost' });
+    assert.match(watchErr?.message || '', /Signal lost/);
+    watcher.stop();
+
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    await assert.rejects(() => getCurrentLocationOnce(), /not supported/i);
+    let missingErr = null;
+    assert.equal(watcher.start(() => {}, (e) => { missingErr = e; }), false);
+    assert.match(missingErr?.message || '', /unavailable/i);
+  } finally {
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  }
+});
+
+test('googleCalendarClient: validates clientId, fetches readonly events, and reports API errors cleanly', async () => {
+  await assert.rejects(() => syncFlightsFromGoogleCalendar(''), /Google OAuth Client ID/);
+
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.window = {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient({ callback }) {
+              return {
+                requestAccessToken() {
+                  callback({ access_token: 'tok-123' });
+                },
+              };
+            },
+          },
+        },
+      },
+    };
+    globalThis.fetch = async (url, init) => {
+      assert.ok(url.includes('/calendar/v3/calendars/primary/events'));
+      assert.equal(init.headers.Authorization, 'Bearer tok-123');
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'e1',
+              summary: 'Flight UA1947 SFO -> EWR',
+              start: { dateTime: '2026-12-24T16:00:00Z' },
+              end: { dateTime: '2026-12-24T21:15:00Z' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const flights = await syncFlightsFromGoogleCalendar('client-id-123');
+    assert.equal(flights.length, 1);
+    assert.equal(flights[0].flightCode, 'UA1947');
+
+    // API error path
+    globalThis.fetch = async () => new Response('Quota exceeded', { status: 403 });
+    await assert.rejects(() => syncFlightsFromGoogleCalendar('client-id-123'), /Google Calendar API error \(403\)/);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime & route.departureIso and escapes XSS', () => {
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const flight = {
+    id: 'flt_JL1_2026-12-24',
+    flightCode: 'JL1',
+    icaoCode: 'JAL1',
+    airlineName: 'Japan Airlines',
+    isUnited: false,
+    date: '2026-12-24',
+    origin: sfo,
+    destination: hnd,
+    departureIso: '2026-12-24T20:40:00Z',
+    arrivalIso: '2026-12-25T08:15:00Z',
+    schedule: {
+      provider: 'airlabs',
+      status: 'en-route',
+      departureTime: '2026-12-24T20:40:00Z', // Exact AirLabs field name! (Round 1 P0 regression)
+      arrivalTime: '2026-12-25T08:15:00Z',
+      depTerminal: 'I',
+      depGate: 'A4',
+      arrTerminal: '3',
+      arrGate: '112',
+    },
+  };
+
+  const vmModel = buildFlightDetailViewModel(
+    flight,
+    { localTimeZone: 'America/Los_Angeles' },
+    Date.parse('2026-12-24T22:07:00Z')
+  );
+
+  const listeners = new Map();
+  const container = {
+    innerHTML: '',
+    classList: {
+      hidden: false,
+      add() {
+        this.hidden = true;
+      },
+      remove() {
+        this.hidden = false;
+      },
+    },
+    querySelector(sel) {
+      return {
+        addEventListener(evt, fn) {
+          listeners.set(`${sel}:${evt}`, fn);
+        },
+      };
+    },
+  };
+
+  let gpsClicked = false;
+  renderFlightDetailCard(vmModel, container, {
+    onToggleGps: () => {
+      gpsClicked = true;
+    },
+  });
+
+  // 20:40Z in SFO PST (-8) = 12:40; 08:15Z in HND JST (+9) = 17:15
+  assert.ok(container.innerHTML.includes('>12:40<'), 'Expected SFO departure time 12:40 in R2 ledger');
+  assert.ok(container.innerHTML.includes('>17:15<'), 'Expected HND arrival time 17:15 in R2 ledger');
+  assert.ok(container.innerHTML.includes('T3 · Gate 112'));
+  assert.ok(container.innerHTML.includes('data-testid="t1a-dual-clock"'));
+  assert.ok(container.innerHTML.includes('data-testid="d2-pilot-chronograph"'));
+
+  listeners.get('#btn-gps-toggle:click')?.();
+  assert.equal(gpsClicked, true);
+
+  // Separate route.departureIso fallback (schedule: null) AND strict XSS escaping test!
+  const fallbackXssVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_XSS',
+      flightCode: 'UA<script>1</script>',
+      airlineName: `Evil"'><img src=x onerror=alert(1)>`,
+      date: '2026-12-24',
+      origin: { ...sfo, city: '<b>San Francisco</b>' },
+      destination: { ...hnd, city: 'Tokyo<svg/onload=1>' },
+      departureIso: '2026-12-24T17:30:00Z', // 09:30 PST
+      arrivalIso: '2026-12-25T05:00:00Z',   // 14:00 JST
+      schedule: null,
+    },
+    { localTimeZone: 'America/Los_Angeles' },
+    Date.parse('2026-12-24T22:07:00Z')
+  );
+  renderFlightDetailCard(fallbackXssVm, container, {});
+  assert.ok(container.innerHTML.includes('>09:30<'), 'route.departureIso fallback must render 09:30 without schedule');
+  assert.ok(container.innerHTML.includes('>14:00<'), 'route.arrivalIso fallback must render 14:00 without schedule');
+  assert.equal(container.innerHTML.includes('<script>'), false);
+  assert.equal(container.innerHTML.includes('<img src=x'), false);
+  assert.equal(container.innerHTML.includes('<b>San Francisco</b>'), false);
+  assert.equal(container.innerHTML.includes('<svg/onload=1>'), false);
+  assert.ok(container.innerHTML.includes('&lt;script&gt;'));
+});
+
+test('SheetCurtainController: programmatic expand lock & async wheel timer cancellation', async () => {
+  const scrollListeners = [];
+  let scrolledToOpts = null;
+  const fakeSheetScroll = {
+    scrollTop: 220,
+    scrollTo(opts) {
+      scrolledToOpts = opts;
+    },
+    addEventListener(evt, fn) {
+      if (evt === 'scroll') scrollListeners.push(fn);
+    },
+  };
+  const fakeCurtain = { style: {}, dataset: {}, addEventListener() {} };
+  const ctrl = new SheetCurtainController({
+    stageEl: { getBoundingClientRect: () => ({ height: 700 }) },
+    sheetCurtainEl: fakeCurtain,
+    sheetScrollEl: fakeSheetScroll,
+  });
+  ctrl.recomputeGeometry();
+  ctrl._bindEvents();
+
+  ctrl.collapse(false);
+  assert.equal(ctrl.getState(), 'min');
+
+  // Set a fake pending wheel snap timer and verify toDefault() cancels it cleanly
+  let timerFired = false;
+  ctrl.wheelSnapTimer = setTimeout(() => {
+    timerFired = true;
+  }, 5);
+  ctrl.toDefault(true);
+  assert.equal(ctrl.wheelSnapTimer, null);
+  assert.equal(ctrl.getState(), 'default');
+  assert.deepEqual(scrolledToOpts, { top: 0, behavior: 'smooth' });
+
+  fakeSheetScroll.scrollTop = 180;
+  scrollListeners.forEach((fn) => fn());
+  assert.equal(ctrl.getState(), 'default');
+
+  fakeSheetScroll.scrollTop = 0;
+  scrollListeners.forEach((fn) => fn());
+  assert.equal(ctrl.programmaticExpandUntil, 0);
+
+  ctrl.toFullMap(true);
+  assert.equal(ctrl.getState(), 'max');
+  ctrl.toggle(true);
+  assert.equal(ctrl.getState(), 'default');
+  // Await past the 5ms timer window to prove clearTimeout truly prevented firing
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(timerFired, false);
+});
+
+test('Service Worker (public/sw.js): behavioral install, activate, offline API 503, offline tile PNG, and logo fallback', async () => {
+  const swCode = await fs.readFile(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
+  const fakeCaches = createFakeCaches();
+  const listeners = new Map();
+  let skipWaitingCalled = false;
+  let claimCalled = false;
+
+  // Pre-seed an obsolete shell cache + an active flight tile cache that activate MUST preserve!
+  await fakeCaches.open('skyline-shell-v1');
+  await fakeCaches.open('flight-tiles-flt_UA1947');
+
+  const sandbox = {
+    URL,
+    Response,
+    Request,
+    Uint8Array,
+    caches: fakeCaches,
+    fetch: async () => {
+      throw new Error('Network offline');
+    },
+    self: {
+      location: { origin: 'https://skyline.example' },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      skipWaiting() {
+        skipWaitingCalled = true;
+      },
+      clients: {
+        claim() {
+          claimCalled = true;
+        },
+      },
+    },
+  };
+  vm.runInNewContext(swCode, sandbox, { filename: 'public/sw.js' });
+
+  // 1. install caches SHELL_ASSETS and calls skipWaiting
+  let installPromise;
+  listeners.get('install')({
+    waitUntil(p) {
+      installPromise = p;
+    },
+  });
+  await installPromise;
+  assert.equal(skipWaitingCalled, true);
+  assert.ok((await fakeCaches.keys()).some((k) => k.startsWith('skyline-shell-v')));
+
+  // 2. activate deletes old skyline-shell-v1 while PRESERVING flight-tiles-*
+  let activatePromise;
+  listeners.get('activate')({
+    waitUntil(p) {
+      activatePromise = p;
+    },
+  });
+  await activatePromise;
+  assert.equal(claimCalled, true);
+  const keysAfterActivate = await fakeCaches.keys();
+  assert.equal(keysAfterActivate.includes('skyline-shell-v1'), false);
+  assert.equal(keysAfterActivate.includes('flight-tiles-flt_UA1947'), true);
+
+  async function dispatchFetch(url) {
+    let responsePromise = null;
+    listeners.get('fetch')({
+      request: new Request(url, { method: 'GET' }),
+      respondWith(p) {
+        responsePromise = p;
+      },
+    });
+    return responsePromise;
+  }
+
+  // 3. Offline /api/* returns structured 503 JSON
+  const apiRes = await dispatchFetch('https://skyline.example/api/airport-activity?iata=SFO');
+  assert.equal(apiRes.status, 503);
+  const apiJson = await apiRes.json();
+  assert.equal(apiJson.offline, true);
+
+  // 4. Offline uncached Esri tile returns valid 1x1 transparent PNG
+  const tileRes = await dispatchFetch(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/5/10/12'
+  );
+  assert.equal(tileRes.status, 200);
+  assert.equal(tileRes.headers.get('content-type'), 'image/png');
+  const tileBytes = new Uint8Array(await tileRes.arrayBuffer());
+  assert.equal(tileBytes[0], 0x89);
+  assert.equal(tileBytes[1], 0x50);
+
+  // 5. Offline uncached airline logo returns safe 404 (no unhandled rejection)
+  const logoRes = await dispatchFetch('https://skyline.example/icons/airlines/ZZ.png');
+  assert.equal(logoRes.status, 404);
+
+  // 6. Offline uncached same-origin page returns safe 503 (no unhandled rejection)
+  const missingShellRes = await dispatchFetch('https://skyline.example/not-cached.html');
+  assert.equal(missingShellRes.status, 503);
+
+  // 7. Cached flight tile pack serves cache-hit directly even while offline
+  const flightCache = await fakeCaches.open('flight-tiles-flt_UA1947');
+  const cachedTileUrl =
+    'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/10/163/396';
+  await flightCache.put(cachedTileUrl, new Response('PRE_CACHED_TILE', { status: 200 }));
+  const hitTileRes = await dispatchFetch(cachedTileUrl);
+  assert.equal(await hitTileRes.text(), 'PRE_CACHED_TILE');
+
+  // 8. Non-GET request is ignored by fetch handler (never calls respondWith)
+  let postResponded = false;
+  listeners.get('fetch')({
+    request: new Request('https://skyline.example/api/health', { method: 'POST' }),
+    respondWith() {
+      postResponded = true;
+    },
+  });
+  assert.equal(postResponded, false);
+
+  // 9. Online tile fetch stores response in runtime tile cache
+  sandbox.fetch = async () => new Response('LIVE_TILE', { status: 200, headers: { 'Content-Type': 'image/png' } });
+  const freshTileUrl =
+    'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/6/10/24';
+  const liveTileRes = await dispatchFetch(freshTileUrl);
+  assert.equal(await liveTileRes.text(), 'LIVE_TILE');
+  const runtimeCache = await fakeCaches.open('skyline-tiles-runtime-v3');
+  assert.ok(await runtimeCache.match(new Request(freshTileUrl)));
+});

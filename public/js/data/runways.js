@@ -1,0 +1,87 @@
+/**
+ * Real-world runway threshold & true heading geometry for major commercial airports.
+ * Used to assign live aircraft to specific takeoff/landing runways and compute
+ * queue positions relative to each runway threshold.
+ * For airports not listed here, runwayQueueManager falls back cleanly to heading-derived runway IDs.
+ */
+export const AIRPORT_RUNWAYS = Object.freeze({
+  SFO: [
+    { id: '28R', headingDeg: 284, threshLat: 37.6135, threshLon: -122.3571, endLat: 37.6288, endLon: -122.3934, role: 'both' },
+    { id: '10L', headingDeg: 104, threshLat: 37.6288, threshLon: -122.3934, endLat: 37.6135, endLon: -122.3571, role: 'both' },
+    { id: '28L', headingDeg: 284, threshLat: 37.6116, threshLon: -122.3583, endLat: 37.6266, endLon: -122.3938, role: 'both' },
+    { id: '10R', headingDeg: 104, threshLat: 37.6266, threshLon: -122.3938, endLat: 37.6116, endLon: -122.3583, role: 'both' },
+    { id: '01R', headingDeg: 14, threshLat: 37.6097, threshLon: -122.3765, endLat: 37.6311, endLon: -122.3646, role: 'departure' },
+    { id: '19L', headingDeg: 194, threshLat: 37.6311, threshLon: -122.3646, endLat: 37.6097, endLon: -122.3765, role: 'both' },
+    { id: '01L', headingDeg: 14, threshLat: 37.6122, threshLon: -122.3788, endLat: 37.6312, endLon: -122.3682, role: 'departure' },
+    { id: '19R', headingDeg: 194, threshLat: 37.6312, threshLon: -122.3682, endLat: 37.6122, endLon: -122.3788, role: 'both' },
+  ],
+  SJC: [
+    { id: '30L', headingDeg: 306, threshLat: 37.3515, threshLon: -121.9154, endLat: 37.3729, endLon: -121.9410, role: 'both' },
+    { id: '12R', headingDeg: 126, threshLat: 37.3729, threshLon: -121.9410, endLat: 37.3515, endLon: -121.9154, role: 'both' },
+    { id: '30R', headingDeg: 306, threshLat: 37.3531, threshLon: -121.9136, endLat: 37.3746, endLon: -121.9392, role: 'both' },
+    { id: '12L', headingDeg: 126, threshLat: 37.3746, threshLon: -121.9392, endLat: 37.3531, endLon: -121.9136, role: 'both' },
+  ],
+  OAK: [
+    { id: '30', headingDeg: 298, threshLat: 37.7037, threshLon: -122.2121, endLat: 37.7212, endLon: -122.2442, role: 'both' },
+    { id: '12', headingDeg: 118, threshLat: 37.7212, threshLon: -122.2442, endLat: 37.7037, endLon: -122.2121, role: 'both' },
+    { id: '28R', headingDeg: 280, threshLat: 37.7286, threshLon: -122.2039, endLat: 37.7347, endLon: -122.2248, role: 'both' },
+    { id: '28L', headingDeg: 280, threshLat: 37.7254, threshLon: -122.2055, endLat: 37.7310, endLon: -122.2245, role: 'both' },
+  ],
+  LAX: [
+    { id: '24R', headingDeg: 251, threshLat: 33.9521, threshLon: -118.4018, endLat: 33.9467, endLon: -118.4312, role: 'arrival' },
+    { id: '24L', headingDeg: 251, threshLat: 33.9502, threshLon: -118.3976, endLat: 33.9445, endLon: -118.4310, role: 'departure' },
+    { id: '25R', headingDeg: 251, threshLat: 33.9373, threshLon: -118.3827, endLat: 33.9306, endLon: -118.4227, role: 'departure' },
+    { id: '25L', headingDeg: 251, threshLat: 33.9351, threshLon: -118.3829, endLat: 33.9287, endLon: -118.4193, role: 'arrival' },
+    { id: '06L', headingDeg: 71, threshLat: 33.9467, threshLon: -118.4312, endLat: 33.9521, endLon: -118.4018, role: 'both' },
+    { id: '07R', headingDeg: 71, threshLat: 33.9287, threshLon: -118.4193, endLat: 33.9351, endLon: -118.3829, role: 'both' },
+  ],
+  EWR: [
+    { id: '22R', headingDeg: 208, threshLat: 40.7061, threshLon: -74.1670, endLat: 40.6776, endLon: -74.1795, role: 'arrival' },
+    { id: '22L', headingDeg: 208, threshLat: 40.7042, threshLon: -74.1642, endLat: 40.6770, endLon: -74.1763, role: 'departure' },
+    { id: '04L', headingDeg: 28, threshLat: 40.6776, threshLon: -74.1795, endLat: 40.7061, endLon: -74.1670, role: 'departure' },
+    { id: '04R', headingDeg: 28, threshLat: 40.6770, threshLon: -74.1763, endLat: 40.7042, endLon: -74.1642, role: 'arrival' },
+    { id: '29', headingDeg: 277, threshLat: 40.6927, threshLon: -74.1563, endLat: 40.6952, endLon: -74.1806, role: 'both' },
+  ],
+  JFK: [
+    { id: '31L', headingDeg: 301, threshLat: 40.6253, threshLon: -73.7623, endLat: 40.6499, endLon: -73.8065, role: 'departure' },
+    { id: '31R', headingDeg: 301, threshLat: 40.6388, threshLon: -73.7536, endLat: 40.6562, endLon: -73.7848, role: 'arrival' },
+    { id: '22L', headingDeg: 211, threshLat: 40.6512, threshLon: -73.7592, endLat: 40.6290, endLon: -73.7773, role: 'arrival' },
+    { id: '22R', headingDeg: 211, threshLat: 40.6596, threshLon: -73.7738, endLat: 40.6305, endLon: -73.7975, role: 'departure' },
+    { id: '04L', headingDeg: 31, threshLat: 40.6305, threshLon: -73.7975, endLat: 40.6596, endLon: -73.7738, role: 'departure' },
+    { id: '04R', headingDeg: 31, threshLat: 40.6290, threshLon: -73.7773, endLat: 40.6512, endLon: -73.7592, role: 'arrival' },
+  ],
+  ORD: [
+    { id: '28R', headingDeg: 271, threshLat: 41.9690, threshLon: -87.8783, endLat: 41.9691, endLon: -87.9261, role: 'departure' },
+    { id: '28C', headingDeg: 271, threshLat: 41.9660, threshLon: -87.8820, endLat: 41.9661, endLon: -87.9218, role: 'arrival' },
+    { id: '27R', headingDeg: 271, threshLat: 42.0029, threshLon: -87.8935, endLat: 42.0029, endLon: -87.9212, role: 'arrival' },
+    { id: '27L', headingDeg: 271, threshLat: 41.9840, threshLon: -87.8878, endLat: 41.9840, endLon: -87.9154, role: 'both' },
+    { id: '10L', headingDeg: 91, threshLat: 41.9691, threshLon: -87.9261, endLat: 41.9690, endLon: -87.8783, role: 'departure' },
+    { id: '10C', headingDeg: 91, threshLat: 41.9661, threshLon: -87.9218, endLat: 41.9660, endLon: -87.8820, role: 'arrival' },
+  ],
+  SEA: [
+    { id: '16L', headingDeg: 180, threshLat: 47.4638, threshLon: -122.3078, endLat: 47.4311, endLon: -122.3078, role: 'departure' },
+    { id: '16C', headingDeg: 180, threshLat: 47.4638, threshLon: -122.3111, endLat: 47.4380, endLon: -122.3111, role: 'both' },
+    { id: '16R', headingDeg: 180, threshLat: 47.4638, threshLon: -122.3177, endLat: 47.4404, endLon: -122.3177, role: 'arrival' },
+    { id: '34R', headingDeg: 0, threshLat: 47.4311, threshLon: -122.3078, endLat: 47.4638, endLon: -122.3078, role: 'departure' },
+    { id: '34L', headingDeg: 0, threshLat: 47.4404, threshLon: -122.3177, endLat: 47.4638, endLon: -122.3177, role: 'arrival' },
+  ],
+  HND: [
+    { id: '34L', headingDeg: 337, threshLat: 35.5349, threshLon: 139.7767, endLat: 35.5600, endLon: 139.7664, role: 'arrival' },
+    { id: '34R', headingDeg: 337, threshLat: 35.5459, threshLon: 139.7966, endLat: 35.5736, endLon: 139.7848, role: 'both' },
+    { id: '05', headingDeg: 47, threshLat: 35.5180, threshLon: 139.7798, endLat: 35.5332, endLon: 139.8002, role: 'departure' },
+    { id: '16R', headingDeg: 157, threshLat: 35.5600, threshLon: 139.7664, endLat: 35.5349, endLon: 139.7767, role: 'departure' },
+    { id: '16L', headingDeg: 157, threshLat: 35.5736, threshLon: 139.7848, endLat: 35.5459, endLon: 139.7966, role: 'arrival' },
+    { id: '22', headingDeg: 227, threshLat: 35.5529, threshLon: 139.7800, endLat: 35.5378, endLon: 139.7595, role: 'arrival' },
+  ],
+  NRT: [
+    { id: '34L', headingDeg: 336, threshLat: 35.7540, threshLon: 140.3886, endLat: 35.7873, endLon: 140.3712, role: 'both' },
+    { id: '34R', headingDeg: 336, threshLat: 35.7745, threshLon: 140.4090, endLat: 35.7950, endLon: 140.3982, role: 'both' },
+    { id: '16R', headingDeg: 156, threshLat: 35.7873, threshLon: 140.3712, endLat: 35.7540, endLon: 140.3886, role: 'both' },
+    { id: '16L', headingDeg: 156, threshLat: 35.7950, threshLon: 140.3982, endLat: 35.7745, endLon: 140.4090, role: 'both' },
+  ],
+});
+
+export function getAirportRunways(iata) {
+  if (!iata) return [];
+  return AIRPORT_RUNWAYS[String(iata).trim().toUpperCase()] || [];
+}

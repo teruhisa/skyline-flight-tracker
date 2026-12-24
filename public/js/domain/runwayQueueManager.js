@@ -1,0 +1,232 @@
+import { getAirportRunways } from '../data/runways.js';
+import { angularDiffDeg, haversineNm, initialBearingDeg, toRadians } from './geoMath.js';
+
+/**
+ * Pure ATC runway assignment & takeoff/landing queue management engine.
+ * Assigns live aircraft to specific runways using heading + extended centerline proximity,
+ * detects active airport runway configuration, and computes ordered departure/arrival queues.
+ */
+
+function headingToVirtualRunwayId(headingDeg) {
+  if (!Number.isFinite(headingDeg)) return 'RWY';
+  const rounded = Math.round((((headingDeg % 360) + 360) % 360) / 10);
+  const num = rounded === 0 ? 36 : rounded;
+  return String(num).padStart(2, '0');
+}
+
+/**
+ * Computes signed along-track and perpendicular cross-track distance (NM) from a runway threshold.
+ */
+function runwayRelativeNm(lat, lon, runway) {
+  const distNm = haversineNm(runway.threshLat, runway.threshLon, lat, lon);
+  const bearingFromThresh = initialBearingDeg(runway.threshLat, runway.threshLon, lat, lon);
+  const relAngle = toRadians(bearingFromThresh - runway.headingDeg);
+  const alongNm = distNm * Math.cos(relAngle);
+  const crossNm = Math.abs(distNm * Math.sin(relAngle));
+  return { distNm, alongNm, crossNm };
+}
+
+function scoreRunwayForAirborne(ac, runway, isApproach) {
+  const rel = runwayRelativeNm(ac.lat, ac.lon, runway);
+  const hdgDiff =
+    ac.headingDeg !== null ? angularDiffDeg(ac.headingDeg, runway.headingDeg) : 45;
+
+  // Reject opposing direction runways cleanly
+  if (hdgDiff > 65) return Number.POSITIVE_INFINITY;
+
+  // For approaches, aircraft should be behind threshold (alongNm < 1.5); for departures, ahead of threshold (alongNm > -1.5)
+  const sidePenalty = isApproach
+    ? rel.alongNm > 1.5
+      ? 12
+      : 0
+    : rel.alongNm < -1.5
+      ? 12
+      : 0;
+
+  const roleBonus =
+    (isApproach && runway.role === 'arrival') || (!isApproach && runway.role === 'departure')
+      ? -0.35
+      : 0;
+
+  return rel.crossNm * 2.2 + (hdgDiff / 15) + sidePenalty + roleBonus;
+}
+
+export function assignRunwayForAircraft(ac, airport, runways = [], activeDepIds = []) {
+  if (!ac || !airport) return { runwayId: null, distToThreshNm: null };
+
+  if (!runways.length) {
+    return {
+      runwayId: headingToVirtualRunwayId(ac.headingDeg),
+      distToThreshNm: ac.distanceNm ?? null,
+    };
+  }
+
+  if (ac.phase === 'taking_off' || ac.phase === 'approaching') {
+    const isApproach = ac.phase === 'approaching';
+    let best = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const rwy of runways) {
+      const score = scoreRunwayForAirborne(ac, rwy, isApproach);
+      if (score < bestScore) {
+        bestScore = score;
+        best = rwy;
+      }
+    }
+    if (best && Number.isFinite(bestScore)) {
+      return {
+        runwayId: best.id,
+        distToThreshNm: Math.round(haversineNm(ac.lat, ac.lon, best.threshLat, best.threshLon) * 10) / 10,
+      };
+    }
+  }
+
+  // For taxiing aircraft: prefer active departure runways (detected from live takeoffs), else departure-role runways
+  const candidatePool = activeDepIds.length
+    ? runways.filter((r) => activeDepIds.includes(r.id))
+    : runways.filter((r) => r.role === 'departure' || r.role === 'both');
+  const pool = candidatePool.length ? candidatePool : runways;
+
+  let best = pool[0];
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const rwy of pool) {
+    const distToThresh = haversineNm(ac.lat, ac.lon, rwy.threshLat, rwy.threshLon);
+    const bearingToThresh = initialBearingDeg(ac.lat, ac.lon, rwy.threshLat, rwy.threshLon);
+    const alignBonus =
+      ac.headingDeg !== null ? angularDiffDeg(ac.headingDeg, bearingToThresh) / 90 : 0.5;
+    const score = distToThresh * 2.5 + alignBonus * 0.4;
+    if (score < bestScore) {
+      bestScore = score;
+      best = rwy;
+    }
+  }
+
+  return {
+    runwayId: best?.id || null,
+    distToThreshNm: best
+      ? Math.round(haversineNm(ac.lat, ac.lon, best.threshLat, best.threshLon) * 100) / 100
+      : null,
+  };
+}
+
+/**
+ * Enriches classified airport activity with runway assignments, active runway configuration,
+ * and ordered ATC takeoff & landing queues.
+ */
+export function buildRunwayQueues(classifiedActivity, airport) {
+  if (!classifiedActivity || !airport) {
+    return {
+      activeRunways: { departures: [], arrivals: [] },
+      departureQueue: [],
+      arrivalQueue: [],
+      byRunway: {},
+      runways: [],
+    };
+  }
+
+  const runways = getAirportRunways(airport.iata);
+
+  // 1. Assign runways to airborne departures & arrivals first so we detect the active airfield flow
+  const depCounts = new Map();
+  const arrCounts = new Map();
+
+  const takingOff = (classifiedActivity.takingOff || []).map((ac) => {
+    const { runwayId, distToThreshNm } = assignRunwayForAircraft(ac, airport, runways);
+    if (runwayId) depCounts.set(runwayId, (depCounts.get(runwayId) || 0) + 1);
+    return { ...ac, runwayId, distToThreshNm };
+  });
+
+  const approaching = (classifiedActivity.approaching || []).map((ac) => {
+    const { runwayId, distToThreshNm } = assignRunwayForAircraft(ac, airport, runways);
+    if (runwayId) arrCounts.set(runwayId, (arrCounts.get(runwayId) || 0) + 1);
+    return { ...ac, runwayId, distToThreshNm };
+  });
+
+  const activeDepIds = Array.from(depCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([id]) => id);
+
+  const activeArrIds = Array.from(arrCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([id]) => id);
+
+  // 2. Assign taxiing aircraft to active departure runways & classify holding short vs taxiing
+  const taxiing = (classifiedActivity.taxiing || []).map((ac) => {
+    const { runwayId, distToThreshNm } = assignRunwayForAircraft(ac, airport, runways, activeDepIds);
+    const holdingShort = distToThreshNm !== null && distToThreshNm <= 0.45;
+    return { ...ac, runwayId, distToThreshNm, holdingShort };
+  });
+
+  // 3. Build ordered Takeoff Queue per runway (airborne roll/initial climb -> holding short -> taxiing by threshold distance)
+  const runwayDepRank = new Map();
+  const orderedTaxi = [...taxiing].sort(
+    (a, b) => (a.distToThreshNm ?? 99) - (b.distToThreshNm ?? 99) || (b.groundSpeedKt ?? 0) - (a.groundSpeedKt ?? 0)
+  );
+
+  const rankedTaxiing = orderedTaxi.map((ac) => {
+    const key = ac.runwayId || 'ALL';
+    const nextRank = (runwayDepRank.get(key) || 0) + 1;
+    runwayDepRank.set(key, nextRank);
+    return {
+      ...ac,
+      queuePosition: nextRank,
+      queueLabel: ac.holdingShort && nextRank === 1 ? 'NEXT #1' : `#${nextRank} QUEUE`,
+      estWaitMin: Math.max(1, nextRank * 2),
+    };
+  });
+
+  const rankedTakingOff = takingOff.map((ac) => ({
+    ...ac,
+    queuePosition: 0,
+    queueLabel: 'AIRBORNE',
+    estWaitMin: 0,
+  }));
+
+  const departureQueue = [...rankedTakingOff, ...rankedTaxiing];
+
+  // 4. Build ordered Landing Queue per runway (closest on final = #1)
+  const runwayArrRank = new Map();
+  const orderedApproaching = [...approaching].sort(
+    (a, b) => (a.distToThreshNm ?? a.distanceNm ?? 99) - (b.distToThreshNm ?? b.distanceNm ?? 99)
+  );
+
+  const arrivalQueue = orderedApproaching.map((ac) => {
+    const key = ac.runwayId || 'ALL';
+    const nextRank = (runwayArrRank.get(key) || 0) + 1;
+    runwayArrRank.set(key, nextRank);
+    const dist = ac.distToThreshNm ?? ac.distanceNm ?? 0;
+    const spd = Math.max(115, ac.groundSpeedKt || 150);
+    const etaMin = Math.max(1, Math.round((dist / spd) * 60));
+    return {
+      ...ac,
+      queuePosition: nextRank,
+      queueLabel: nextRank === 1 && dist <= 5 ? 'FINAL #1' : `#${nextRank} ARR`,
+      estEtaMin: etaMin,
+    };
+  });
+
+  // 5. Group by runway for runway-filter pills & ATC strip bays
+  const byRunway = {};
+  const ensureRwy = (id) => {
+    const key = id || 'UNASSIGNED';
+    if (!byRunway[key]) byRunway[key] = { runwayId: key, departures: [], arrivals: [] };
+    return byRunway[key];
+  };
+  for (const ac of departureQueue) ensureRwy(ac.runwayId).departures.push(ac);
+  for (const ac of arrivalQueue) ensureRwy(ac.runwayId).arrivals.push(ac);
+
+  return {
+    activeRunways: {
+      departures: activeDepIds.length ? activeDepIds : runways.filter((r) => r.role === 'departure').map((r) => r.id).slice(0, 2),
+      arrivals: activeArrIds.length ? activeArrIds : runways.filter((r) => r.role === 'arrival').map((r) => r.id).slice(0, 2),
+    },
+    departureQueue,
+    arrivalQueue,
+    byRunway,
+    runways,
+    enrichedTakingOff: rankedTakingOff,
+    enrichedTaxiing: rankedTaxiing,
+    enrichedApproaching: arrivalQueue,
+  };
+}

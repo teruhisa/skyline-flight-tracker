@@ -1,0 +1,318 @@
+import { planFlightTileCache } from './tileCachePlanner.js';
+import { resolveFlightPosition } from './flightProgressEstimator.js';
+import { filterAirportActivity } from './airportActivityClassifier.js';
+import { buildRunwayQueues } from './runwayQueueManager.js';
+import { filterTowerAirborneAircraft } from './towerHandoffTracker.js';
+import { buildDualClockViewModel, resolveAirportTimeZone } from './airportTimezone.js';
+
+/**
+ * Determines whether the Route tab should be enabled:
+ * enabled only when a flight is currently selected in Airport (temporary preview)
+ * or the user has explicitly saved/tracked at least one flight.
+ */
+export function isRouteTabEnabled(state) {
+  if (!state) return false;
+  if (Array.isArray(state.trips) && state.trips.length > 0) return true;
+  if (state.previewFlight) return true;
+  if (typeof state.selectedStripCallsign === 'string' && state.selectedStripCallsign.trim()) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves whether the previously selected Airport flight is still present in the active
+ * Airport queue/activity. Returns the matching aircraft if present, or null (unselected) if gone.
+ */
+export function resolveSelectedAirportAircraft(activity, selectedCode) {
+  const clean = String(selectedCode || '').trim().toUpperCase();
+  if (!clean || !activity) return null;
+  const pool = [
+    ...(activity.takingOff || []),
+    ...(activity.taxiing || []),
+    ...(activity.approaching || []),
+    ...(activity.ground || []),
+  ];
+  return (
+    pool.find(
+      (ac) =>
+        (ac.iataCode || '').toUpperCase() === clean ||
+        (ac.icaoCode || '').toUpperCase() === clean ||
+        (ac.callsign || '').toUpperCase() === clean ||
+        (ac.hex || '').toUpperCase() === clean
+    ) || null
+  );
+}
+
+/**
+ * Pure declarative SDUI presenter (`uibuilder.v1` schema).
+ * Transforms application domain state into serializable UI component trees
+ * cleanly decoupled from DOM manipulation.
+ */
+export function buildAirportViewModel(state, nowMs = Date.now()) {
+  const airport = state.primaryAirport;
+  const commercialOnly = Boolean(state.settings?.commercialOnly);
+  const filteredActivity = filterAirportActivity(state.airportActivity, { commercialOnly });
+  const queues = buildRunwayQueues(filteredActivity, airport);
+  const selectedRunway = state.selectedRunway || 'ALL';
+
+  // Apply 10s / Airport Tower ATC handoff window to airborne departures in the DEP Queue bay
+  const towerWindow = state.airborneSeenMap
+    ? filterTowerAirborneAircraft(queues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
+    : { kept: queues.enrichedTakingOff || [], nextExpiryMs: null };
+
+  const activeDepartureQueue = [
+    ...towerWindow.kept,
+    ...(queues.enrichedTaxiing || []),
+  ];
+
+  const enrichedActivity = filteredActivity
+    ? {
+        ...filteredActivity,
+        takingOff: towerWindow.kept,
+        taxiing: queues.enrichedTaxiing,
+        approaching: queues.enrichedApproaching,
+      }
+    : null;
+
+  const activeFilter = state.activityFilter || 'queue_dep';
+  const rawItems =
+    activeFilter === 'queue_dep'
+      ? activeDepartureQueue
+      : activeFilter === 'queue_arr'
+        ? queues.arrivalQueue
+        : enrichedActivity?.[activeFilter] || [];
+
+  const items =
+    selectedRunway === 'ALL'
+      ? rawItems
+      : rawItems.filter((ac) => ac.runwayId === selectedRunway);
+
+  const availableRunways = Array.from(
+    new Set([
+      ...(queues.activeRunways?.departures || []),
+      ...(queues.activeRunways?.arrivals || []),
+      ...Object.keys(queues.byRunway || {}).filter((k) => k !== 'UNASSIGNED'),
+    ])
+  );
+
+  const summaryChips = [
+    {
+      id: 'chip_queue_dep',
+      filter: 'queue_dep',
+      iconPhase: 'taking_off',
+      label: 'DEP',
+      ariaLabel: 'Departures queue',
+      count: activeDepartureQueue.length,
+      tone: 'accent',
+      active: activeFilter === 'queue_dep',
+    },
+    {
+      id: 'chip_queue_arr',
+      filter: 'queue_arr',
+      iconPhase: 'approaching',
+      label: 'ARR',
+      ariaLabel: 'Arrivals queue',
+      count: queues.arrivalQueue?.length ?? 0,
+      tone: 'success',
+      active: activeFilter === 'queue_arr',
+    },
+    {
+      id: 'chip_ground',
+      filter: 'ground',
+      iconPhase: 'ground',
+      label: 'Parked',
+      ariaLabel: 'Parked aircraft',
+      count: enrichedActivity?.counts?.ground ?? 0,
+      tone: 'neutral',
+      active: activeFilter === 'ground',
+    },
+  ];
+
+  const watchedNormalized = (state.watchedFlightCode || '').trim().toUpperCase();
+  const selectedNormalized = (state.selectedStripCallsign || '').trim().toUpperCase();
+  const rows = items.slice(0, 40).map((ac) => {
+    const code = ac.iataCode || ac.callsign;
+    const isWatched = Boolean(
+      watchedNormalized &&
+        (code === watchedNormalized ||
+          ac.icaoCode === watchedNormalized ||
+          ac.callsign === watchedNormalized)
+    );
+    const isSelected = Boolean(
+      selectedNormalized &&
+        (code === selectedNormalized ||
+          ac.icaoCode === selectedNormalized ||
+          ac.callsign === selectedNormalized)
+    );
+    const phaseLabel =
+      ac.phase === 'taking_off'
+        ? 'T/O'
+        : ac.phase === 'taxiing'
+          ? ac.holdingShort
+            ? 'HOLD SHORT'
+            : 'TAXIING'
+          : ac.phase === 'approaching'
+            ? ac.queuePosition === 1
+              ? 'FINAL'
+              : 'APPROACH'
+            : 'PARKED';
+
+    return {
+      type: 'atc_strip',
+      id: ac.hex || ac.callsign,
+      callsign: code,
+      icaoCode: ac.icaoCode || ac.callsign,
+      airlineName: ac.airlineName || 'Flight',
+      aircraftType: ac.aircraftType || '',
+      routeLabel: ac.routeLabel || null,
+      isUnited: Boolean(ac.isUnited),
+      isWatched,
+      isSelected,
+      phaseLabel,
+      runwayId: ac.runwayId || null,
+      queueLabel: ac.queueLabel || null,
+      etaText:
+        ac.estWaitMin > 0
+          ? `~${ac.estWaitMin}m wait`
+          : ac.estEtaMin > 0
+            ? `~${ac.estEtaMin}m ETA`
+            : null,
+      altText:
+        ac.phase === 'taxiing'
+          ? `${ac.groundSpeedKt ?? 0} kt`
+          : ac.onGround
+            ? 'PARKED'
+            : ac.altFt !== null
+              ? `${ac.altFt.toLocaleString()} ft`
+              : '—',
+      vrateText:
+        ac.phase === 'taxiing'
+          ? ac.estWaitMin > 0
+            ? `~${ac.estWaitMin}m wait`
+            : 'Moving'
+          : ac.phase === 'approaching' && ac.estEtaMin > 0
+            ? `~${ac.estEtaMin}m · ${ac.distanceNm} nm`
+            : ac.verticalRateFpm > 100
+              ? `+${ac.verticalRateFpm} fpm`
+              : ac.verticalRateFpm < -100
+                ? `${ac.verticalRateFpm} fpm`
+                : `${ac.groundSpeedKt ?? '—'} kt`,
+      speedText: ac.groundSpeedKt !== null ? `${ac.groundSpeedKt} kt` : '—',
+      distanceText: `${ac.distanceNm} nm`,
+      phase: ac.phase,
+      action: { command: 'TRACK_AIRCRAFT', callsign: code },
+    };
+  });
+
+  return {
+    schema: 'uibuilder.v1',
+    screen: 'airport_radar',
+    header: {
+      title: airport ? `${airport.iata} · ${airport.city}` : 'Locate Primary Airport',
+      subtitle: airport
+        ? `${airport.name}${airport.distanceKm !== undefined ? ` (${airport.distanceKm} km away)` : ''}`
+        : 'Enable location or choose an airport',
+      updatedAt: state.airportUpdatedAt || null,
+      provider: state.airportProvider || null,
+      liveCadenceLabel: state.liveCadenceLabel || null,
+    },
+    runwaySummary: {
+      departures: queues.activeRunways?.departures || [],
+      arrivals: queues.activeRunways?.arrivals || [],
+      availableRunways,
+      selectedRunway,
+    },
+    enrichedActivity,
+    queues,
+    nextTowerHandoffMs: towerWindow.nextExpiryMs,
+    summaryChips,
+    commercialOnly,
+    rows,
+    emptyMessage: airport
+      ? commercialOnly
+        ? 'No commercial flights detected in this phase right now. Turn off "Commercial only" to include private/GA traffic.'
+        : 'No live aircraft detected in this phase right now. Tap Refresh to poll ADS-B.'
+      : 'Tap Locate Me or pick an airport to view live takeoffs.',
+  };
+}
+
+export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
+  if (!flight) {
+    return {
+      schema: 'uibuilder.v1',
+      screen: 'flight_detail_empty',
+      message: 'Select a flight in Route or enter a flight code (e.g. UA1947, JL01).',
+    };
+  }
+
+  const globalUnited =
+    flight.isUnited &&
+    state.lastUnitedTelemetry &&
+    (!state.lastUnitedTelemetry.flightCode ||
+      state.lastUnitedTelemetry.flightCode === flight.flightCode)
+      ? state.lastUnitedTelemetry
+      : null;
+
+  const telemetry = {
+    united: state.unitedTelemetryByFlight?.[flight.id] || globalUnited || null,
+    adsb: flight.liveAdsb || null,
+    gps: state.gpsFix || null,
+  };
+  const position = resolveFlightPosition(flight, telemetry, nowMs);
+  const tilePlan =
+    flight.origin && flight.destination
+      ? planFlightTileCache(flight.origin, flight.destination, {
+          arrivalIso: flight.arrivalIso,
+          nowMs,
+        })
+      : null;
+
+  const cachePack = state.cachedPacks?.[flight.id] || null;
+  const dualClock = buildDualClockViewModel({
+    destAirport: flight.destination || (flight.destIata ? { iata: flight.destIata } : null),
+    localTimeZone: state.localTimeZone,
+    nowMs,
+  });
+
+  return {
+    schema: 'uibuilder.v1',
+    screen: 'flight_detail',
+    flightId: flight.id,
+    flightCode: flight.flightCode,
+    icaoCode: flight.icaoCode || flight.flightCode,
+    airlineName: flight.airlineName || '',
+    aircraftType: flight.liveAdsb?.aircraftType || flight.aircraftType || null,
+    verticalRateFpm: flight.liveAdsb?.verticalRateFpm ?? null,
+    date: flight.date,
+    isUnited: Boolean(flight.isUnited),
+    isTemporaryPreview: Boolean(flight.isTemporaryPreview),
+    dualClock,
+    route: {
+      originIata: flight.origin?.iata || flight.originIata || 'TBD',
+      originCity: flight.origin?.city || '',
+      originTimeZone: resolveAirportTimeZone(flight.origin || (flight.originIata ? { iata: flight.originIata } : null)),
+      destIata: flight.destination?.iata || flight.destIata || 'TBD',
+      destCity: flight.destination?.city || '',
+      destTimeZone: resolveAirportTimeZone(flight.destination || (flight.destIata ? { iata: flight.destIata } : null)),
+      departureIso: flight.departureIso || flight.schedule?.departureTime || null,
+      arrivalIso: flight.arrivalIso || flight.schedule?.arrivalTime || null,
+      distanceKm: tilePlan?.summary?.distanceKm ?? null,
+      routeStatus: flight.routeStatus || null,
+      routeNote: flight.routeNote || null,
+    },
+    schedule: flight.schedule || null,
+    position,
+    offlineMap: {
+      isCached: Boolean(cachePack && cachePack.completed),
+      cachedTiles: cachePack?.cachedTiles ?? 0,
+      expiresAt: cachePack?.expiresAt ?? tilePlan?.expiresAt ?? null,
+      planSummary: tilePlan?.summary ?? null,
+    },
+    inflightTools: {
+      gpsActive: Boolean(state.gpsWatchActive),
+      showUnitedBridge: Boolean(flight.isUnited || state.showUnitedAlways),
+      unitedLastSync: telemetry.united?.capturedAt || null,
+    },
+  };
+}

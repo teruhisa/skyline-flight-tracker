@@ -1,0 +1,21 @@
+{
+  "name": "skyline-flight-tracker",
+  "version": "1.0.0",
+  "description": "Free iPhone-first PWA flight tracker with offline tiered map caching, airport takeoff radar, Google Calendar OAuth import, and United inflight telemetry bridge.",
+  "type": "module",
+  "scripts": {
+    "dev": "node server/dev.mjs",
+    "lint:syntax": "node scripts/lint-syntax.mjs",
+    "test:unit": "node --test tests/domain.test.mjs",
+    "test:client": "node --test tests/client.test.mjs",
+    "test:contract": "node --test tests/contract.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=75 --test-coverage-branches=65 --test-coverage-functions=75 --test-coverage-include='public/js/domain/**' --test-coverage-include='public/js/client/stateStore.js' --test-coverage-include='public/js/client/apiClient.js' --test-coverage-include='public/js/client/tileCacheManager.js' --test-coverage-include='public/js/client/gpsTracker.js' --test-coverage-include='public/js/client/googleCalendarClient.js' --test-coverage-include='public/js/client/sduiRenderer.js' --test-coverage-include='functions/api/**' --test-coverage-include='server/**' --test-coverage-exclude='tests/**' --test-coverage-exclude='public/vendor/**' tests/domain.test.mjs tests/client.test.mjs tests/contract.test.mjs",
+    "test:e2e": "node --test --test-timeout=60000 tests/e2e.test.mjs",
+    "test": "node --test tests/domain.test.mjs tests/client.test.mjs tests/contract.test.mjs",
+    "test:ci": "npm run lint:syntax && npm run test:coverage && npm run test:e2e",
+    "deploy:cf": "npx wrangler pages deploy public --project-name=skyline-flight-tracker"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

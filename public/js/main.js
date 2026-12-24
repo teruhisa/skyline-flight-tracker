@@ -1,0 +1,1245 @@
+import { findAirportByCode, findPrimaryAirport, searchAirports } from './domain/airportLocator.js';
+import { normalizeFlightDate, parseFlightCode } from './domain/flightCodeParser.js';
+import {
+  buildUnitedBookmarklet,
+  decodeInflightHashPayload,
+  parseUnitedInflightPayload,
+} from './domain/unitedInflightParser.js';
+import {
+  buildAirportViewModel,
+  buildFlightDetailViewModel,
+  isRouteTabEnabled,
+  resolveSelectedAirportAircraft,
+} from './domain/presenter.js';
+import { filterAirportActivity } from './domain/airportActivityClassifier.js';
+import { getAirbornePollIntervalMs, mergeAirportActivity } from './domain/radarUpdatePolicy.js';
+import { renderAirlineIconSvg } from './domain/airlineIcon.js';
+
+import { loadPersistedState, savePersistedState } from './client/stateStore.js';
+import {
+  fetchAirportActivity,
+  fetchFlightsFromIcsUrl,
+  fetchRuntimeConfig,
+  lookupFlight,
+} from './client/apiClient.js';
+import { extractFlightsFromIcs, extractFlightsFromPastedText } from './domain/icsCalendarParser.js';
+import { getPhaseBadgeMeta, MapController } from './client/mapController.js';
+import {
+  cacheFlightMapPack,
+  clearAllFlightCaches,
+  deleteFlightMapPack,
+  pruneExpiredFlightCaches,
+} from './client/tileCacheManager.js';
+import { getCurrentLocationOnce, GpsWatcher } from './client/gpsTracker.js';
+import { syncFlightsFromGoogleCalendar } from './client/googleCalendarClient.js';
+import {
+  renderAirportView,
+  renderFlightDetailCard,
+} from './client/sduiRenderer.js';
+import { SheetCurtainController } from './client/sheetCurtain.js';
+
+const persisted = loadPersistedState();
+
+const state = {
+  ...persisted,
+  activeTab: 'airport',
+  activityFilter: 'queue_dep',
+  selectedRunway: 'ALL',
+  selectedStripCallsign: '',
+  previewFlight: null,
+  previewRequestSeq: 0,
+  routeViewMode: 'saved',
+  airportActivity: null,
+  airportUpdatedAt: null,
+  airportProvider: null,
+  liveCadenceLabel: null,
+  lastGroundSyncMs: 0,
+  radarPollTimer: null,
+  radarPollInFlight: false,
+  routeClockTimer: null,
+  airborneSeenMap: new Map(),
+  handoffExpiryTimer: null,
+  watchedFlightCode: persisted.watchedFlightCode || '',
+  gpsFix: null,
+  gpsWatchActive: false,
+  lastUnitedTelemetry: null,
+  cacheDownloadProgress: null,
+  runtimeConfig: { keylessMode: true, googleClientId: '', hasServerScheduleKeys: false },
+};
+
+const mapCtrl = new MapController('map');
+const gpsWatcher = new GpsWatcher();
+const sheetCurtain = new SheetCurtainController({
+  stageEl: document.getElementById('workspace-stage'),
+  mapSectionEl: document.getElementById('map-section'),
+  mapParallaxEl: document.getElementById('map-parallax-wrap'),
+  mapFabsEl: document.getElementById('map-fabs'),
+  sheetCurtainEl: document.getElementById('sheet-curtain'),
+  sheetScrollEl: document.getElementById('sheet-scroll'),
+  handleEl: document.getElementById('curtain-handle'),
+  onStateChange: () => {
+    if (state.activeTab !== 'airport') {
+      mapCtrl.fitLastBounds();
+    }
+  },
+});
+
+const els = {
+  networkDot: document.getElementById('network-dot'),
+  networkStatus: document.getElementById('network-status'),
+  primaryAirportPill: document.getElementById('primary-airport-pill'),
+  mapModeLabel: document.getElementById('map-mode-label'),
+  airportTitle: document.getElementById('airport-title'),
+  airportSubtitle: document.getElementById('airport-subtitle'),
+  airportPicker: document.getElementById('airport-picker'),
+  airportSearchInput: document.getElementById('airport-search-input'),
+  airportSearchResults: document.getElementById('airport-search-results'),
+  activityChips: document.getElementById('activity-chips'),
+  runwayBar: document.getElementById('runway-bar'),
+  activityMeta: document.getElementById('activity-meta'),
+  activityList: document.getElementById('activity-list'),
+  toggleCommercialOnly: document.getElementById('toggle-commercial-only'),
+  quickWatchForm: document.getElementById('quick-watch-form'),
+  quickWatchInput: document.getElementById('quick-watch-input'),
+  watchedFlightBanner: document.getElementById('watched-flight-banner'),
+  manualForm: document.getElementById('manual-flight-form'),
+  inputFlightCode: document.getElementById('input-flight-code'),
+  inputFlightDate: document.getElementById('input-flight-date'),
+  lookupFeedback: document.getElementById('flight-lookup-feedback'),
+  activeFlightCard: document.getElementById('active-flight-card'),
+  savedTripsSection: document.getElementById('saved-trips-section'),
+  savedFlightsList: document.getElementById('saved-flights-list'),
+  addFlightDrawer: document.getElementById('add-flight-drawer'),
+  navRouteTab: document.querySelector('[data-testid="nav-route-tab"]'),
+  unitedJsonInput: document.getElementById('united-json-input'),
+  settingsModal: document.getElementById('settings-modal'),
+  settingGoogleIcsUrl: document.getElementById('setting-google-ics-url'),
+  settingGoogleClientId: document.getElementById('setting-google-client-id'),
+  settingAirlabsKey: document.getElementById('setting-airlabs-key'),
+  settingAviationstackKey: document.getElementById('setting-aviationstack-key'),
+  cacheStorageSummary: document.getElementById('cache-storage-summary'),
+  calendarModal: document.getElementById('calendar-modal'),
+  calIcsUrlInput: document.getElementById('cal-ics-url-input'),
+  calIcsFileInput: document.getElementById('cal-ics-file-input'),
+  calPasteInput: document.getElementById('cal-paste-input'),
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showFeedback(message, isError = false) {
+  els.lookupFeedback.textContent = message;
+  els.lookupFeedback.classList.remove('hidden', 'error');
+  if (isError) els.lookupFeedback.classList.add('error');
+}
+
+function getActiveFlight() {
+  if (state.routeViewMode === 'preview' && state.previewFlight) {
+    return state.previewFlight;
+  }
+  const saved = state.trips.find((t) => t.id === state.activeFlightId) || state.trips[0] || null;
+  return saved || state.previewFlight || null;
+}
+
+function updateRouteTabState() {
+  const enabled = isRouteTabEnabled(state);
+  if (els.navRouteTab) {
+    els.navRouteTab.disabled = !enabled;
+    els.navRouteTab.classList.toggle('disabled', !enabled);
+    els.navRouteTab.setAttribute('aria-disabled', String(!enabled));
+  }
+  if (!enabled && state.activeTab === 'flights') {
+    state.activeTab = 'airport';
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.classList.toggle('active', p.dataset.panel === 'airport');
+    });
+    document.querySelectorAll('.nav-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === 'airport');
+    });
+  }
+}
+
+function expandCodeCandidates(codeRaw, ac = null) {
+  const parsed = codeRaw ? parseFlightCode(codeRaw) : null;
+  return Array.from(
+    new Set(
+      [
+        codeRaw ? String(codeRaw).trim().toUpperCase() : null,
+        parsed?.iataCode,
+        parsed?.icaoCode,
+        ...(parsed?.callsignCandidates || []),
+        ac?.iataCode,
+        ac?.icaoCode,
+        ac?.callsign,
+        ac?.hex,
+      ].filter(Boolean)
+    )
+  );
+}
+
+function persist() {
+  savePersistedState(state);
+}
+
+function updateNetworkBadge() {
+  const online = navigator.onLine;
+  const airlabsActive = Boolean(
+    state.settings.airlabsKey || state.runtimeConfig.hasServerScheduleKeys
+  );
+  els.networkDot.classList.toggle('offline', !online);
+  els.networkStatus.textContent = online
+    ? airlabsActive
+      ? 'Online · AirLabs Active'
+      : 'Online · Free Tier'
+    : 'Offline · Cached Map Mode';
+}
+
+function switchTab(tabName) {
+  if (tabName === 'flights' && !isRouteTabEnabled(state)) {
+    return;
+  }
+  state.activeTab = tabName;
+  if (tabName === 'flights') {
+    if (state.selectedStripCallsign && state.previewFlight) {
+      state.routeViewMode = 'preview';
+    } else if (state.trips.length) {
+      state.routeViewMode = 'saved';
+    }
+  }
+  document.querySelectorAll('.tab-panel').forEach((p) => {
+    p.classList.toggle('active', p.dataset.panel === tabName);
+  });
+  document.querySelectorAll('.nav-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabName);
+  });
+  sheetCurtain.expand(true);
+  renderAll();
+  scheduleLiveRadarPoll();
+  syncRouteClockTimer();
+}
+
+function syncRouteClockTimer() {
+  if (state.routeClockTimer) {
+    clearInterval(state.routeClockTimer);
+    state.routeClockTimer = null;
+  }
+  if (state.activeTab === 'flights') {
+    state.routeClockTimer = setInterval(() => {
+      if (state.activeTab === 'flights' && !document.hidden) {
+        renderAll();
+      }
+    }, 30000);
+  }
+}
+
+function renderSavedTripsList() {
+  if (els.savedTripsSection) {
+    els.savedTripsSection.classList.toggle('hidden', state.trips.length === 0);
+  }
+  if (!state.trips.length) {
+    els.savedFlightsList.innerHTML = '';
+    return;
+  }
+
+  els.savedFlightsList.innerHTML = state.trips
+    .map((t) => {
+      const selected = state.routeViewMode !== 'preview' && t.id === state.activeFlightId;
+      const cached = Boolean(state.cachedPacks?.[t.id]?.completed);
+      const routeText =
+        (t.origin?.iata || t.originIata) && (t.destination?.iata || t.destIata)
+          ? `${t.origin?.iata || t.originIata} → ${t.destination?.iata || t.destIata}`
+          : 'Route pending';
+      const iconSvg = renderAirlineIconSvg(t.icaoCode || t.flightCode, t.airlineName, 26);
+      return `
+      <div class="trip-card ${selected ? 'selected' : ''}" data-flight-id="${escapeHtml(t.id)}">
+        <div class="aircraft-card-left">
+          ${iconSvg}
+          <div>
+            <div class="callsign-row">
+              <span>${escapeHtml(t.flightCode)}</span>
+              ${cached ? '<span class="badge emerald">OFFLINE READY</span>' : ''}
+            </div>
+            <div class="muted small mono">${escapeHtml(routeText)} · ${escapeHtml(t.date)}</div>
+          </div>
+        </div>
+        <div class="metrics-col">
+          <div class="muted small">${t.source === 'google_calendar' ? 'Calendar' : 'Manual'}</div>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  els.savedFlightsList.querySelectorAll('.trip-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      state.activeFlightId = card.dataset.flightId;
+      state.routeViewMode = 'saved';
+      sheetCurtain.expand(true);
+      persist();
+      renderAll();
+    });
+  });
+}
+
+function findWatchedAircraftInActivity(activity, codeRaw) {
+  if (!activity || !codeRaw) return null;
+  const parsed = parseFlightCode(codeRaw);
+  const candidates = new Set(
+    [codeRaw.trim().toUpperCase(), parsed?.iataCode, parsed?.icaoCode, ...(parsed?.callsignCandidates || [])]
+      .filter(Boolean)
+      .map((c) => c.toUpperCase())
+  );
+  const all = [
+    ...(activity.takingOff || []),
+    ...(activity.taxiing || []),
+    ...(activity.approaching || []),
+    ...(activity.ground || []),
+    ...(activity.overflight || []),
+  ];
+  return (
+    all.find(
+      (a) =>
+        candidates.has((a.iataCode || '').toUpperCase()) ||
+        candidates.has((a.icaoCode || '').toUpperCase()) ||
+        candidates.has((a.callsign || '').toUpperCase())
+    ) || null
+  );
+}
+
+function renderWatchedFlightBanner(watchedAc) {
+  if (!els.watchedFlightBanner) return;
+  if (!state.watchedFlightCode) {
+    els.watchedFlightBanner.classList.add('hidden');
+    els.watchedFlightBanner.innerHTML = '';
+    return;
+  }
+
+  els.watchedFlightBanner.classList.remove('hidden');
+  const parsed = parseFlightCode(state.watchedFlightCode);
+  const displayCode = parsed?.iataCode || state.watchedFlightCode.toUpperCase();
+  const iconSvg = renderAirlineIconSvg(parsed?.icaoCode || displayCode, parsed?.airlineName, 22);
+
+  if (watchedAc) {
+    const badge = getPhaseBadgeMeta(watchedAc.phase);
+    const rwyMeta = watchedAc.runwayId
+      ? `RWY ${watchedAc.runwayId}${watchedAc.queueLabel ? ` · ${watchedAc.queueLabel}` : ''}${watchedAc.estWaitMin > 0 ? ` (~${watchedAc.estWaitMin}m)` : ''} · `
+      : '';
+    const detail =
+      watchedAc.phase === 'taxiing'
+        ? `${rwyMeta}${watchedAc.groundSpeedKt ?? 0} kt`
+        : watchedAc.onGround
+          ? 'At Gate · Waiting for pushback/taxi'
+          : `${rwyMeta}${watchedAc.altFt?.toLocaleString() ?? '?'} ft · ${watchedAc.groundSpeedKt ?? '?'} kt`;
+    els.watchedFlightBanner.innerHTML = `
+      <div class="aircraft-card-left">
+        ${iconSvg}
+        <div>
+          <div class="callsign-row" style="font-size:13px;">
+            <span>${escapeHtml(displayCode)}</span>
+            <span class="popup-phase-badge" style="background:${badge.bg};color:${badge.color};">${escapeHtml(badge.label)}</span>
+          </div>
+          <div class="muted small mono">${escapeHtml(detail)}</div>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:0;gap:5px;">
+        <button id="btn-focus-watched" class="pill-btn small-btn" style="min-height:28px;padding:0 8px;">Locate</button>
+        <button id="btn-clear-watched" class="pill-btn small-btn" style="min-height:28px;padding:0 8px;">✕</button>
+      </div>`;
+    els.watchedFlightBanner.querySelector('#btn-focus-watched')?.addEventListener('click', () => {
+      state.selectedStripCallsign = displayCode;
+      sheetCurtain.expand(true);
+      renderAll();
+      mapCtrl.focusAircraft(watchedAc);
+    });
+  } else {
+    els.watchedFlightBanner.innerHTML = `
+      <div class="aircraft-card-left">
+        ${iconSvg}
+        <div>
+          <div class="callsign-row" style="font-size:13px;">
+            <span>${escapeHtml(displayCode)}</span>
+            <span class="badge">WATCHING</span>
+          </div>
+          <div class="muted small">Waiting for transponder / taxi activity near ${escapeHtml(state.primaryAirport?.iata || 'airport')}…</div>
+        </div>
+      </div>
+      <button id="btn-clear-watched" class="pill-btn small-btn" style="min-height:28px;padding:0 8px;">✕</button>`;
+  }
+
+  els.watchedFlightBanner.querySelector('#btn-clear-watched')?.addEventListener('click', () => {
+    state.watchedFlightCode = '';
+    if (els.quickWatchInput) els.quickWatchInput.value = '';
+    persist();
+    renderAll();
+  });
+}
+
+function scheduleTowerHandoffTimer(nextMs) {
+  if (state.handoffExpiryTimer) {
+    clearTimeout(state.handoffExpiryTimer);
+    state.handoffExpiryTimer = null;
+  }
+  if (nextMs === null || nextMs === undefined || state.activeTab !== 'airport') return;
+  state.handoffExpiryTimer = setTimeout(() => {
+    state.handoffExpiryTimer = null;
+    renderAll();
+  }, Math.max(120, nextMs + 60));
+}
+
+async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAircraft = null) {
+  const parsed = parseFlightCode(callsign);
+  const date = normalizeFlightDate(dateRaw);
+  const displayCode = parsed?.iataCode || String(callsign || '').trim().toUpperCase();
+  if (!displayCode) return;
+
+  // Monotonic sequence immediately invalidates any prior flight's in-flight lookup
+  state.previewRequestSeq += 1;
+  const reqSeq = state.previewRequestSeq;
+  const inferredOrigin =
+    context.phase === 'taking_off' || context.phase === 'taxiing'
+      ? state.primaryAirport || null
+      : null;
+  const inferredDest = context.phase === 'approaching' ? state.primaryAirport || null : null;
+
+  // Drop previous temporary preview immediately and replace with the newly selected flight (never persisted)
+  state.previewFlight = {
+    id: `preview_${displayCode}_${date}`,
+    isTemporaryPreview: true,
+    source: 'airport_preview',
+    flightCode: displayCode,
+    icaoCode: parsed?.icaoCode || liveAircraft?.icaoCode || displayCode,
+    airlineName: parsed?.airlineName || liveAircraft?.airlineName || 'Flight',
+    isUnited: Boolean(parsed?.isUnited || liveAircraft?.isUnited),
+    date,
+    origin: inferredOrigin,
+    destination: inferredDest,
+    liveAdsb: liveAircraft || null,
+  };
+  state.routeViewMode = 'preview';
+  updateRouteTabState();
+
+  if (!parsed) return;
+  try {
+    const res = await lookupFlight(parsed.iataCode, date, state.settings, context);
+    // Drop stale response if user switched to a different flight or cleared selection
+    if (state.previewRequestSeq !== reqSeq || !state.selectedStripCallsign) return;
+    state.previewFlight = {
+      ...res.flight,
+      id: `preview_${res.flight.flightCode}_${date}`,
+      isTemporaryPreview: true,
+      source: 'airport_preview',
+    };
+    renderAll();
+  } catch {
+    // Keep immediate transient preview if lookup fails
+  }
+}
+
+function handleSavePreviewFlight() {
+  const preview = state.previewFlight;
+  if (!preview) return;
+  const { isTemporaryPreview: _ignored, ...rest } = preview;
+  const savedTrip = {
+    ...rest,
+    id: `flt_${preview.flightCode}_${normalizeFlightDate(preview.date)}`,
+    source: 'manual',
+  };
+  state.previewFlight = null;
+  state.routeViewMode = 'saved';
+  upsertTrip(savedTrip);
+  showFeedback(`Saved ${savedTrip.flightCode} to Route.`);
+  renderAll();
+}
+
+function handleToggleGps() {
+  if (gpsWatcher.active) {
+    gpsWatcher.stop();
+    state.gpsWatchActive = false;
+    renderAll();
+  } else {
+    const ok = gpsWatcher.start(
+      (fix) => {
+        state.gpsFix = fix;
+        state.gpsWatchActive = true;
+        renderAll();
+      },
+      (err) => {
+        showFeedback(err.message, true);
+      }
+    );
+    state.gpsWatchActive = ok;
+    renderAll();
+  }
+}
+
+function renderAll() {
+  els.primaryAirportPill.textContent = state.primaryAirport?.iata || 'Locate';
+
+  // Reconcile previously selected Airport flight against live Airport activity ONLY while on Airport tab:
+  // reselect if still present, or fall back cleanly to unselected state if it left the queue.
+  // Never clear an active Route preview mid-view while the user is inspecting the Route tab!
+  const preAirportVm = buildAirportViewModel(state);
+  const preEnriched = preAirportVm.enrichedActivity || state.airportActivity;
+  let selectedAirportAc = null;
+  if (state.selectedStripCallsign && preEnriched) {
+    selectedAirportAc = resolveSelectedAirportAircraft(preEnriched, state.selectedStripCallsign);
+    if (!selectedAirportAc && state.activeTab === 'airport') {
+      state.selectedStripCallsign = '';
+      state.previewFlight = null;
+      state.previewRequestSeq += 1;
+    }
+  }
+
+  const airportVm = selectedAirportAc ? preAirportVm : buildAirportViewModel(state);
+  scheduleTowerHandoffTimer(airportVm.nextTowerHandoffMs);
+  renderAirportView(airportVm, els, {
+    onFilterChange: (filter) => {
+      state.activityFilter = filter;
+      renderAll();
+    },
+    onRunwayChange: (rwy) => {
+      state.selectedRunway = rwy || 'ALL';
+      renderAll();
+    },
+    onTrackCallsign: async (callsign, phase) => {
+      // Drop any previous flight's temporary preview immediately when selecting a different flight
+      const prevCode = state.selectedStripCallsign;
+      if (prevCode && prevCode.toUpperCase() !== String(callsign || '').trim().toUpperCase()) {
+        state.previewFlight = null;
+        state.previewRequestSeq += 1;
+      }
+      state.selectedStripCallsign = callsign;
+      sheetCurtain.toDefault(true);
+      const enriched = airportVm.enrichedActivity || state.airportActivity;
+      const found =
+        resolveSelectedAirportAircraft(enriched, callsign) ||
+        findWatchedAircraftInActivity(enriched, callsign) ||
+        findWatchedAircraftInActivity(state.airportActivity, callsign);
+      els.inputFlightCode.value = callsign;
+      renderAll();
+      if (found) {
+        mapCtrl.focusAircraft(found);
+      }
+      await loadTransientRoutePreview(
+        callsign,
+        normalizeFlightDate(els.inputFlightDate.value),
+        {
+          airportIata: state.primaryAirport?.iata || null,
+          phase: found?.phase || phase || null,
+        },
+        found
+      );
+    },
+  });
+
+  updateRouteTabState();
+
+  const activeFlight = getActiveFlight();
+  const flightVm = buildFlightDetailViewModel(activeFlight, state);
+
+  renderFlightDetailCard(
+    flightVm,
+    els.activeFlightCard,
+    {
+      onCacheMap: () => handleCacheFlightMap(activeFlight),
+      onDeleteCache: () => handleDeleteFlightCache(activeFlight),
+      onToggleGps: () => handleToggleGps(),
+      onRemoveFlight: () => handleRemoveFlight(activeFlight),
+      onSavePreview: () => handleSavePreviewFlight(),
+    },
+    state.cacheDownloadProgress
+  );
+
+  renderSavedTripsList();
+
+  if (els.toggleCommercialOnly) {
+    els.toggleCommercialOnly.checked = Boolean(state.settings.commercialOnly);
+  }
+
+  // Sync map with current tab context
+  if (state.activeTab === 'airport' && state.primaryAirport) {
+    const enriched = airportVm.enrichedActivity || state.airportActivity;
+    const watchedAc = findWatchedAircraftInActivity(enriched, state.watchedFlightCode);
+    renderWatchedFlightBanner(watchedAc);
+
+    const watchedCodes = expandCodeCandidates(state.watchedFlightCode, watchedAc);
+    const selectedCodes = expandCodeCandidates(state.selectedStripCallsign, selectedAirportAc);
+
+    const rwyTag = state.selectedRunway !== 'ALL' ? ` · RWY ${state.selectedRunway}` : '';
+    els.mapModeLabel.textContent = state.settings.commercialOnly
+      ? `${state.primaryAirport.iata}${rwyTag} · Commercial`
+      : `${state.primaryAirport.iata}${rwyTag} Runways`;
+
+    mapCtrl.renderAirportRadar(
+      state.primaryAirport,
+      enriched,
+      (ac) => {
+        const code = ac.iataCode || ac.callsign;
+        if (
+          state.selectedStripCallsign &&
+          state.selectedStripCallsign.toUpperCase() !== String(code || '').trim().toUpperCase()
+        ) {
+          state.previewFlight = null;
+          state.previewRequestSeq += 1;
+        }
+        state.selectedStripCallsign = code;
+        els.inputFlightCode.value = code;
+        loadTransientRoutePreview(
+          code,
+          normalizeFlightDate(els.inputFlightDate.value),
+          {
+            airportIata: state.primaryAirport?.iata || null,
+            phase: ac.phase || null,
+          },
+          ac
+        );
+        renderAll();
+      },
+      {
+        includeParked: state.activityFilter === 'ground',
+        watchedAircraft: watchedAc,
+        watchedCodes,
+        selectedAircraft: selectedAirportAc,
+        selectedCodes,
+        selectedRunway: state.selectedRunway,
+        activeRunways: airportVm.runwaySummary,
+        onSelectionClear: () => {
+          if (state.selectedStripCallsign || state.previewFlight) {
+            state.selectedStripCallsign = '';
+            state.previewFlight = null;
+            state.previewRequestSeq += 1;
+            renderAll();
+          }
+        },
+      }
+    );
+  } else if (activeFlight) {
+    els.mapModeLabel.textContent = `${activeFlight.flightCode} · ${flightVm.route.originIata} → ${flightVm.route.destIata}`;
+    mapCtrl.renderFlightRoute(activeFlight, flightVm.position);
+  }
+}
+
+function clearLiveRadarTimer() {
+  if (state.radarPollTimer) {
+    clearTimeout(state.radarPollTimer);
+    state.radarPollTimer = null;
+  }
+}
+
+function scheduleLiveRadarPoll() {
+  clearLiveRadarTimer();
+  const intervalMs = getAirbornePollIntervalMs({
+    zoom: mapCtrl.getZoom(),
+    activeTab: state.activeTab,
+    isVisible: typeof document !== 'undefined' ? !document.hidden : true,
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  });
+
+  if (!intervalMs || !state.primaryAirport) {
+    state.liveCadenceLabel = null;
+    return;
+  }
+
+  state.liveCadenceLabel = `Air ${Math.round(intervalMs / 1000)}s · Gnd 30s`;
+  state.radarPollTimer = setTimeout(async () => {
+    await refreshAirportActivity({ forceGround: false });
+    scheduleLiveRadarPoll();
+  }, intervalMs);
+}
+
+async function refreshAirportActivity({ forceGround = true } = {}) {
+  if (!state.primaryAirport || state.radarPollInFlight) return;
+  state.radarPollInFlight = true;
+  try {
+    const fresh = await fetchAirportActivity(state.primaryAirport, 25);
+    if (fresh.provider === 'unavailable' && state.airportActivity) {
+      // Retain last good live radar during transient upstream outage
+      state.airportProvider = 'unavailable (showing last fix)';
+      renderAll();
+      return;
+    }
+    const nowMs = Date.now();
+    const { activity, groundUpdated } = mergeAirportActivity(state.airportActivity, fresh, {
+      nowMs,
+      lastGroundSyncMs: state.lastGroundSyncMs,
+      forceGround,
+    });
+    if (groundUpdated) state.lastGroundSyncMs = nowMs;
+    state.airportActivity = activity;
+    state.airportUpdatedAt = fresh.fetchedAt;
+    state.airportProvider = fresh.provider;
+    renderAll();
+  } catch (err) {
+    state.airportProvider = err.message;
+    renderAll();
+  } finally {
+    state.radarPollInFlight = false;
+  }
+}
+
+async function locatePrimaryAirport() {
+  try {
+    els.airportSubtitle.textContent = 'Locating via iPhone GPS…';
+    const coords = await getCurrentLocationOnce();
+    const nearest = findPrimaryAirport(coords.lat, coords.lon);
+    if (nearest) {
+      state.primaryAirport = nearest;
+      persist();
+      renderAll();
+      await refreshAirportActivity();
+    }
+  } catch (err) {
+    if (!state.primaryAirport) {
+      // Fallback to SFO if location denied so user still has immediate usable radar
+      state.primaryAirport = findAirportByCode('SFO');
+      persist();
+    }
+    els.airportSubtitle.textContent = `${err.message} Using ${state.primaryAirport.iata}.`;
+    renderAll();
+    await refreshAirportActivity();
+  }
+}
+
+function renderAirportSearchResults(query) {
+  const matches = searchAirports(query, 6);
+  els.airportSearchResults.innerHTML = matches
+    .map(
+      (a) => `
+      <button class="search-item" data-iata="${escapeHtml(a.iata)}">
+        <span><strong>${escapeHtml(a.iata)}</strong> · ${escapeHtml(a.city)}</span>
+        <span class="muted small">${escapeHtml(a.name)}</span>
+      </button>`
+    )
+    .join('');
+
+  els.airportSearchResults.querySelectorAll('.search-item').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state.primaryAirport = findAirportByCode(btn.dataset.iata);
+      state.selectedRunway = 'ALL';
+      state.selectedStripCallsign = '';
+      state.previewFlight = null;
+      state.airborneSeenMap.clear();
+      els.airportPicker.classList.add('hidden');
+      persist();
+      renderAll();
+      await refreshAirportActivity();
+    });
+  });
+}
+
+function upsertTrip(newTrip) {
+  const idx = state.trips.findIndex((t) => t.id === newTrip.id);
+  if (idx >= 0) {
+    state.trips[idx] = { ...state.trips[idx], ...newTrip };
+  } else {
+    state.trips.unshift(newTrip);
+  }
+  state.activeFlightId = newTrip.id;
+  persist();
+}
+
+async function handleManualFlightAdd(codeRaw, dateRaw, context = {}) {
+  const parsed = parseFlightCode(codeRaw);
+  const date = normalizeFlightDate(dateRaw);
+  if (!parsed) {
+    showFeedback('Enter a valid flight code like UA1947 or JL01.', true);
+    return;
+  }
+
+  showFeedback(`Looking up ${parsed.iataCode} (${date}) via live radar & route feeds…`);
+  try {
+    const res = await lookupFlight(parsed.iataCode, date, state.settings, context);
+    const flight = {
+      ...res.flight,
+      source: 'manual',
+    };
+    upsertTrip(flight);
+    state.routeViewMode = 'saved';
+    if (els.addFlightDrawer) els.addFlightDrawer.open = false;
+    if (flight.routeNote) {
+      showFeedback(flight.routeNote);
+    } else {
+      const routeLabel =
+        flight.origin && flight.destination
+          ? `${flight.origin.iata} → ${flight.destination.iata}`
+          : flight.origin
+            ? `${flight.origin.iata} → TBD`
+            : 'Route not found in free DB yet';
+      showFeedback(`Added ${flight.flightCode} (${routeLabel}). Tap "Cache Map for Flight" before boarding.`);
+    }
+    renderAll();
+  } catch (err) {
+    // Allow saving offline even if network is unavailable
+    const offlineTrip = {
+      id: `flt_${parsed.iataCode}_${date}`,
+      source: 'manual',
+      flightCode: parsed.iataCode,
+      icaoCode: parsed.icaoCode,
+      airlineName: parsed.airlineName,
+      isUnited: parsed.isUnited,
+      date,
+      origin: null,
+      destination: null,
+    };
+    upsertTrip(offlineTrip);
+    showFeedback(`Saved ${parsed.iataCode} offline (${err.message}).`, true);
+    renderAll();
+  }
+}
+
+async function handleCacheFlightMap(flight) {
+  if (!flight) return;
+  try {
+    state.cacheDownloadProgress = { completed: 0, total: 1, pct: 0 };
+    renderAll();
+    let lastProgressPct = -1;
+    const pack = await cacheFlightMapPack(flight, (progress) => {
+      state.cacheDownloadProgress = progress;
+      if (progress.pct === lastProgressPct && progress.completed < progress.total) return;
+      if (progress.pct - lastProgressPct < 5 && progress.completed < progress.total) return;
+      lastProgressPct = progress.pct;
+      const bar = els.activeFlightCard?.querySelector('.r2-cache-progress .progress-fill');
+      const label = els.activeFlightCard?.querySelector('.r2-cache-progress .muted');
+      if (bar && label) {
+        bar.style.width = `${progress.pct}%`;
+        label.textContent = `Downloading ${progress.completed}/${progress.total} tiles (${progress.pct}%)…`;
+      }
+    });
+    state.cacheDownloadProgress = null;
+    state.cachedPacks[flight.id] = pack;
+    persist();
+    showFeedback(
+      `Cached ${pack.cachedTiles} tiles for ${flight.flightCode} (detailed ${flight.origin.iata}/${flight.destination.iata} + zoomed-out corridor).`
+    );
+    renderAll();
+  } catch (err) {
+    state.cacheDownloadProgress = null;
+    showFeedback(err.message, true);
+    renderAll();
+  }
+}
+
+async function handleDeleteFlightCache(flight) {
+  if (!flight) return;
+  await deleteFlightMapPack(flight.id);
+  delete state.cachedPacks[flight.id];
+  persist();
+  renderAll();
+}
+
+async function handleRemoveFlight(flight) {
+  if (!flight) return;
+  await deleteFlightMapPack(flight.id).catch(() => {});
+  delete state.cachedPacks[flight.id];
+  state.trips = state.trips.filter((t) => t.id !== flight.id);
+  state.activeFlightId = state.trips[0]?.id || null;
+  persist();
+  renderAll();
+}
+
+async function importResolvedCalendarFlights(imported, label = 'Google Calendar') {
+  if (!imported.length) {
+    showFeedback(`No upcoming flights found in ${label}.`);
+    return;
+  }
+
+  for (const item of imported) {
+    let origin = item.originIata ? findAirportByCode(item.originIata) : null;
+    let destination = item.destIata ? findAirportByCode(item.destIata) : null;
+
+    if (!origin || !destination) {
+      try {
+        const lookedUp = await lookupFlight(item.flightCode, item.date, state.settings);
+        origin = origin || lookedUp.flight.origin;
+        destination = destination || lookedUp.flight.destination;
+      } catch {
+        // Keep calendar-only metadata if route lookup fails
+      }
+    }
+
+    upsertTrip({
+      ...item,
+      origin,
+      destination,
+    });
+  }
+
+  showFeedback(`Imported ${imported.length} flight(s) from ${label}.`);
+  renderAll();
+}
+
+function openCalendarModal() {
+  els.calIcsUrlInput.value = state.settings.googleIcsUrl || '';
+  els.calendarModal.classList.remove('hidden');
+}
+
+function closeCalendarModal() {
+  els.calendarModal.classList.add('hidden');
+}
+
+async function runGoogleOAuthSync() {
+  const clientId = (state.settings.googleClientId || state.runtimeConfig.googleClientId || '').trim();
+  if (!clientId) {
+    closeCalendarModal();
+    openSettingsModal();
+    showFeedback('Optional: paste a Google OAuth Client ID under Advanced, or use the zero-key .ics link.', false);
+    return;
+  }
+
+  closeCalendarModal();
+  showFeedback('Connecting to Google Calendar (read-only)…');
+  try {
+    const imported = await syncFlightsFromGoogleCalendar(clientId);
+    await importResolvedCalendarFlights(imported, 'Google Calendar OAuth');
+  } catch (err) {
+    showFeedback(err.message, true);
+  }
+}
+
+async function handleGoogleCalendarSync() {
+  const oauthClientId = (state.settings.googleClientId || state.runtimeConfig.googleClientId || '').trim();
+  if (oauthClientId) {
+    await runGoogleOAuthSync();
+    return;
+  }
+
+  if (state.settings.googleIcsUrl) {
+    showFeedback('Syncing Google Calendar (.ics feed, zero API keys)…');
+    try {
+      const imported = await fetchFlightsFromIcsUrl(state.settings.googleIcsUrl);
+      await importResolvedCalendarFlights(imported, 'Google Calendar');
+    } catch (err) {
+      showFeedback(err.message, true);
+      openCalendarModal();
+    }
+    return;
+  }
+
+  openCalendarModal();
+}
+
+function applyUnitedTelemetry(telemetry) {
+  if (!telemetry) {
+    showFeedback('Could not recognize United/Panasonic flight telemetry JSON.', true);
+    return;
+  }
+
+  state.lastUnitedTelemetry = telemetry;
+  let active = getActiveFlight();
+
+  if (!active && telemetry.flightCode) {
+    const today = normalizeFlightDate();
+    const origin = telemetry.originIata ? findAirportByCode(telemetry.originIata) : null;
+    const destination = telemetry.destIata ? findAirportByCode(telemetry.destIata) : null;
+    active = {
+      id: `flt_${telemetry.flightCode}_${today}`,
+      source: 'united_wifi',
+      flightCode: telemetry.flightCode,
+      airlineName: 'United Airlines',
+      isUnited: true,
+      date: today,
+      origin,
+      destination,
+    };
+    upsertTrip(active);
+  }
+
+  if (active) {
+    state.unitedTelemetryByFlight[active.id] = telemetry;
+    if (!active.origin && telemetry.originIata) active.origin = findAirportByCode(telemetry.originIata);
+    if (!active.destination && telemetry.destIata) {
+      active.destination = findAirportByCode(telemetry.destIata);
+    }
+    persist();
+  }
+
+  state.routeViewMode = 'saved';
+  switchTab('flights');
+}
+
+function checkUrlHashForRuntimeKeys() {
+  if (!window.location.hash) return;
+  const match = window.location.hash.match(/airlabsKey=([A-Za-z0-9._-]+)/);
+  if (!match) return;
+  state.settings.airlabsKey = decodeURIComponent(match[1]);
+  persist();
+  history.replaceState(null, '', window.location.pathname + window.location.search);
+  showFeedback('AirLabs free-tier key loaded securely at runtime (not hard-coded).');
+}
+
+function checkUrlHashForUnitedTelemetry() {
+  if (!window.location.hash || !window.location.hash.includes('inflight=')) return;
+  const decoded = decodeInflightHashPayload(window.location.hash);
+  if (decoded) {
+    applyUnitedTelemetry(decoded);
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+}
+
+function openSettingsModal() {
+  els.settingGoogleIcsUrl.value = state.settings.googleIcsUrl || '';
+  els.settingGoogleClientId.value = state.settings.googleClientId || '';
+  els.settingAirlabsKey.value = state.settings.airlabsKey || '';
+  els.settingAviationstackKey.value = state.settings.aviationstackKey || '';
+  const packCount = Object.keys(state.cachedPacks || {}).length;
+  const totalTiles = Object.values(state.cachedPacks || {}).reduce(
+    (sum, p) => sum + (p?.cachedTiles || 0),
+    0
+  );
+  els.cacheStorageSummary.textContent = `${packCount} cached flight map pack(s) · ${totalTiles} tiles stored offline.`;
+  els.settingsModal.classList.remove('hidden');
+}
+
+function closeSettingsModal() {
+  els.settingsModal.classList.add('hidden');
+}
+
+function bindEvents() {
+  window.addEventListener('online', () => {
+    updateNetworkBadge();
+    scheduleLiveRadarPoll();
+  });
+  window.addEventListener('offline', () => {
+    updateNetworkBadge();
+    clearLiveRadarTimer();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearLiveRadarTimer();
+    else {
+      refreshAirportActivity({ forceGround: false });
+      scheduleLiveRadarPoll();
+    }
+  });
+  window.addEventListener('hashchange', checkUrlHashForUnitedTelemetry);
+
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  document.getElementById('btn-locate').addEventListener('click', () => {
+    sheetCurtain.expand(true);
+    locatePrimaryAirport();
+  });
+  document.getElementById('btn-refresh-radar').addEventListener('click', () =>
+    refreshAirportActivity({ forceGround: true })
+  );
+  document.getElementById('btn-fit-map').addEventListener('click', () => {
+    sheetCurtain.expand(true);
+    mapCtrl.fitLastBounds();
+  });
+
+  els.toggleCommercialOnly?.addEventListener('change', (e) => {
+    state.settings.commercialOnly = Boolean(e.target.checked);
+    persist();
+    renderAll();
+  });
+
+  els.quickWatchForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const raw = els.quickWatchInput.value.trim();
+    if (!raw) return;
+    const parsed = parseFlightCode(raw);
+    state.watchedFlightCode = parsed ? parsed.iataCode : raw.toUpperCase();
+    state.selectedStripCallsign = state.watchedFlightCode;
+    persist();
+    renderAll();
+    const found = findWatchedAircraftInActivity(state.airportActivity, state.watchedFlightCode);
+    if (found) {
+      mapCtrl.focusAircraft(found);
+      await loadTransientRoutePreview(
+        state.watchedFlightCode,
+        normalizeFlightDate(els.inputFlightDate.value),
+        { airportIata: state.primaryAirport?.iata || null, phase: found.phase || null },
+        found
+      );
+    } else {
+      await refreshAirportActivity({ forceGround: true });
+      const after = findWatchedAircraftInActivity(state.airportActivity, state.watchedFlightCode);
+      if (after) {
+        state.selectedStripCallsign = state.watchedFlightCode;
+        renderAll();
+        mapCtrl.focusAircraft(after);
+        await loadTransientRoutePreview(
+          state.watchedFlightCode,
+          normalizeFlightDate(els.inputFlightDate.value),
+          { airportIata: state.primaryAirport?.iata || null, phase: after.phase || null },
+          after
+        );
+      }
+    }
+  });
+
+  document.getElementById('btn-switch-airport').addEventListener('click', () => {
+    els.airportPicker.classList.toggle('hidden');
+    if (!els.airportPicker.classList.contains('hidden')) {
+      renderAirportSearchResults(els.airportSearchInput.value);
+      els.airportSearchInput.focus();
+    }
+  });
+
+  els.airportSearchInput.addEventListener('input', (e) => {
+    renderAirportSearchResults(e.target.value);
+  });
+
+  els.manualForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await handleManualFlightAdd(els.inputFlightCode.value, els.inputFlightDate.value);
+  });
+
+  document.getElementById('btn-gcal-sync').addEventListener('click', handleGoogleCalendarSync);
+
+  document.getElementById('btn-copy-bookmarklet').addEventListener('click', async () => {
+    const bm = buildUnitedBookmarklet(window.location.origin);
+    try {
+      await navigator.clipboard.writeText(bm);
+      alert(
+        'United Bookmarklet copied!\n\nOn iPhone Safari:\n1. Bookmark any page and edit its URL to paste this bookmarklet.\n2. While on United free Wi-Fi (unitedwifi.com), tap the bookmark to push live position here.'
+      );
+    } catch {
+      prompt('Copy this United Bookmarklet:', bm);
+    }
+  });
+
+  document.getElementById('btn-apply-united-json').addEventListener('click', () => {
+    const parsed = parseUnitedInflightPayload(els.unitedJsonInput.value);
+    applyUnitedTelemetry(parsed);
+  });
+
+  document.getElementById('btn-demo-united').addEventListener('click', () => {
+    const active = getActiveFlight();
+    const origin = active?.origin || findAirportByCode('SFO');
+    const dest = active?.destination || findAirportByCode('EWR');
+    const midLat = (origin.lat + dest.lat) / 2;
+    const midLon = (origin.lon + dest.lon) / 2;
+    const sample = parseUnitedInflightPayload({
+      flifo: {
+        flightNumber: active?.flightCode || 'UA1947',
+        originAirportCode: origin.iata,
+        destinationAirportCode: dest.iata,
+        timeRemainingToDestination: 142,
+      },
+      panasonic: {
+        td_id_fltdata_present_position_latitude: midLat,
+        td_id_fltdata_present_position_longitude: midLon,
+        td_id_fltdata_altitude: 37000,
+        td_id_fltdata_ground_speed: 492,
+        td_id_fltdata_true_heading: 84,
+      },
+    });
+    applyUnitedTelemetry(sample);
+  });
+
+  document.getElementById('btn-settings').addEventListener('click', openSettingsModal);
+  document.getElementById('btn-close-settings').addEventListener('click', closeSettingsModal);
+  document.getElementById('settings-backdrop').addEventListener('click', closeSettingsModal);
+
+  document.getElementById('btn-save-settings').addEventListener('click', () => {
+    state.settings.googleIcsUrl = els.settingGoogleIcsUrl.value.trim();
+    state.settings.googleClientId = els.settingGoogleClientId.value.trim();
+    state.settings.airlabsKey = els.settingAirlabsKey.value.trim();
+    state.settings.aviationstackKey = els.settingAviationstackKey.value.trim();
+    persist();
+    closeSettingsModal();
+  });
+
+  document.getElementById('btn-close-calendar').addEventListener('click', closeCalendarModal);
+  document.getElementById('calendar-backdrop').addEventListener('click', closeCalendarModal);
+  document.getElementById('btn-oauth-from-modal').addEventListener('click', runGoogleOAuthSync);
+
+  document.getElementById('btn-sync-ics-url').addEventListener('click', async () => {
+    const icsUrl = els.calIcsUrlInput.value.trim();
+    if (!icsUrl) {
+      showFeedback('Paste your Google Calendar Secret iCal (.ics) URL first.', true);
+      return;
+    }
+    state.settings.googleIcsUrl = icsUrl;
+    persist();
+    closeCalendarModal();
+    showFeedback('Syncing Google Calendar (.ics feed)…');
+    try {
+      const imported = await fetchFlightsFromIcsUrl(icsUrl);
+      await importResolvedCalendarFlights(imported, 'Google Calendar');
+    } catch (err) {
+      showFeedback(err.message, true);
+    }
+  });
+
+  els.calIcsFileInput.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const imported = extractFlightsFromIcs(text, { includePast: true });
+    closeCalendarModal();
+    await importResolvedCalendarFlights(imported, file.name);
+    els.calIcsFileInput.value = '';
+  });
+
+  document.getElementById('btn-import-paste').addEventListener('click', async () => {
+    const imported = extractFlightsFromPastedText(
+      els.calPasteInput.value,
+      normalizeFlightDate(els.inputFlightDate.value)
+    );
+    closeCalendarModal();
+    els.calPasteInput.value = '';
+    await importResolvedCalendarFlights(imported, 'pasted itinerary');
+  });
+
+  document.getElementById('btn-prune-caches').addEventListener('click', async () => {
+    const { updatedPacks, removedCount } = await pruneExpiredFlightCaches(state.cachedPacks);
+    state.cachedPacks = updatedPacks;
+    persist();
+    els.cacheStorageSummary.textContent = `Pruned ${removedCount} expired pack(s).`;
+    renderAll();
+  });
+
+  document.getElementById('btn-clear-caches').addEventListener('click', async () => {
+    await clearAllFlightCaches();
+    state.cachedPacks = {};
+    persist();
+    els.cacheStorageSummary.textContent = 'All offline map caches cleared.';
+    renderAll();
+  });
+}
+
+async function bootstrap() {
+  els.inputFlightDate.value = normalizeFlightDate();
+  updateNetworkBadge();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  // Load non-secret runtime config (e.g., Cloudflare Pages env GOOGLE_CLIENT_ID / AIRLABS_KEY)
+  state.runtimeConfig = await fetchRuntimeConfig();
+  checkUrlHashForRuntimeKeys();
+  updateNetworkBadge();
+
+  // Prune expired flight map packs automatically on launch
+  const { updatedPacks } = await pruneExpiredFlightCaches(state.cachedPacks);
+  state.cachedPacks = updatedPacks;
+  persist();
+
+  const initialAirport = state.primaryAirport || findAirportByCode('SFO');
+  sheetCurtain.init();
+  mapCtrl.setVisibleMapHeightProvider(() => sheetCurtain.getVisibleMapHeightPx());
+  mapCtrl.init(initialAirport.lat, initialAirport.lon);
+  mapCtrl.onZoomChange(() => scheduleLiveRadarPoll());
+
+  bindEvents();
+  checkUrlHashForUnitedTelemetry();
+  renderAll();
+
+  if (!state.primaryAirport) {
+    await locatePrimaryAirport();
+  } else {
+    await refreshAirportActivity({ forceGround: true });
+  }
+  scheduleLiveRadarPoll();
+}
+
+bootstrap();
