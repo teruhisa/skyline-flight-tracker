@@ -213,9 +213,10 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     screen: 'airport_radar',
     isInitialLoading,
     isRefreshing,
+    loadingAirportCode: airport ? airport.icao || airport.iata : null,
     loadingMessage: airport
-      ? `Fetching live flights near ${airport.iata}…`
-      : 'Locating nearest airport…',
+      ? `SCANNING ${airport.icao || airport.iata} · 25 NM`
+      : 'LOCATING NEAREST AIRPORT',
     header: {
       title: airport ? `${airport.iata} · ${airport.city}` : 'Locate Primary Airport',
       subtitle: airport

@@ -34,6 +34,7 @@ import { getCurrentLocationOnce, GpsWatcher } from './client/gpsTracker.js';
 import { syncFlightsFromGoogleCalendar } from './client/googleCalendarClient.js';
 import {
   renderAirportView,
+  renderAzimuthScopeSvg,
   renderFlightDetailCard,
 } from './client/sduiRenderer.js';
 import { SheetCurtainController } from './client/sheetCurtain.js';
@@ -155,7 +156,7 @@ function showFeedback(message, isError = false, options = {}) {
   if (isError) els.lookupFeedback.classList.add('error');
   if (isLoading) {
     els.lookupFeedback.classList.add('loading');
-    els.lookupFeedback.innerHTML = `<span class="braun-spinner braun-spinner-xs" aria-hidden="true"></span><span>${escapeHtml(message)}</span>`;
+    els.lookupFeedback.innerHTML = `${renderAzimuthScopeSvg('sm')}<span>${escapeHtml(message)}</span>`;
   } else {
     els.lookupFeedback.textContent = message;
   }

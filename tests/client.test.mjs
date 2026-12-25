@@ -671,8 +671,9 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
     onTrackCallsign: () => {},
   });
   assert.ok(airportEls.activityList.innerHTML.includes('data-testid="airport-loading-indicator"'));
-  assert.ok(airportEls.activityList.innerHTML.includes('Fetching live flights near SFO'));
-  assert.ok(airportEls.activityMeta.innerHTML.includes('Fetching live radar'));
+  assert.ok(airportEls.activityList.innerHTML.includes('SCANNING KSFO · 25 NM'));
+  assert.ok(airportEls.activityList.innerHTML.includes('l2-scope-svg'));
+  assert.ok(airportEls.activityMeta.innerHTML.includes('Scanning 25 NM'));
 
   const refreshingAirportVm = buildAirportViewModel({
     primaryAirport: sfo,
@@ -690,6 +691,7 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
     onTrackCallsign: () => {},
   });
   assert.ok(airportEls.activityMeta.innerHTML.includes('data-testid="radar-refresh-indicator"'));
+  assert.ok(airportEls.activityMeta.innerHTML.includes('l2-scope-svg-sm'));
 
   const loadingRouteVm = buildFlightDetailViewModel(
     flight,
@@ -699,7 +701,8 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   assert.equal(loadingRouteVm.isLoadingRoute, true);
   renderFlightDetailCard(loadingRouteVm, container, {});
   assert.ok(container.innerHTML.includes('data-testid="route-loading-indicator"'));
-  assert.ok(container.innerHTML.includes('Fetching route'));
+  assert.ok(container.innerHTML.includes('RESOLVING FLIGHT PLAN'));
+  assert.ok(container.innerHTML.includes('l2-scope-svg-sm'));
 });
 
 test('SheetCurtainController: programmatic expand lock & async wheel timer cancellation', async () => {

@@ -174,22 +174,31 @@ export async function fetchNearbyAircraft(
       name: 'adsb.lol',
       url: `https://api.adsb.lol/v2/lat/${lat.toFixed(4)}/lon/${lon.toFixed(4)}/dist/${safeRadius}`,
       extract: (d) => (Array.isArray(d?.ac) ? d.ac : []),
+      timeoutMs,
     },
     {
       name: 'adsb.fi',
       url: `https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(4)}/lon/${lon.toFixed(4)}/dist/${safeRadius}`,
       extract: (d) => (Array.isArray(d?.aircraft) ? d.aircraft : Array.isArray(d?.ac) ? d.ac : []),
+      timeoutMs,
+    },
+    {
+      name: 'adsb.fi-v3',
+      url: `https://opendata.adsb.fi/api/v3/lat/${lat.toFixed(4)}/lon/${lon.toFixed(4)}/dist/${safeRadius}`,
+      extract: (d) => (Array.isArray(d?.ac) ? d.ac : Array.isArray(d?.aircraft) ? d.aircraft : []),
+      timeoutMs: Math.min(timeoutMs, 4500),
     },
     {
       name: 'opensky-network.org',
       url: `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`,
       extract: (d) => normalizeOpenSkyStates(d?.states),
+      timeoutMs: Math.min(timeoutMs, 3500),
     },
   ];
 
   for (const p of providers) {
     if (isProviderCoolingDown(p.name)) continue;
-    const res = await fetchJsonWithTimeout(p.url, fetchFn, timeoutMs);
+    const res = await fetchJsonWithTimeout(p.url, fetchFn, p.timeoutMs);
     if (res.ok && res.data) {
       const result = {
         provider: p.name,

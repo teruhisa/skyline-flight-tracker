@@ -18,6 +18,31 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+export function renderAzimuthScopeSvg(size = 'lg') {
+  if (size === 'sm') {
+    return `<svg class="l2-scope-svg-sm" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.5" fill="none" stroke="rgba(24,23,21,0.22)" stroke-width="1.2"/>
+      <g class="l2-needle-sm">
+        <line x1="8" y1="8" x2="8" y2="2" stroke="#D9531E" stroke-width="1.6" stroke-linecap="round"/>
+      </g>
+      <circle cx="8" cy="8" r="1.3" fill="#181715"/>
+    </svg>`;
+  }
+  return `<svg class="l2-scope-svg" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+    <circle cx="18" cy="18" r="16" fill="#FFFFFF" stroke="rgba(24,23,21,0.18)" stroke-width="1.2"/>
+    <circle cx="18" cy="18" r="10" fill="none" stroke="rgba(24,23,21,0.12)" stroke-width="1" stroke-dasharray="2 2"/>
+    <line x1="18" y1="3" x2="18" y2="33" stroke="rgba(24,23,21,0.1)" stroke-width="1"/>
+    <line x1="3" y1="18" x2="33" y2="18" stroke="rgba(24,23,21,0.1)" stroke-width="1"/>
+    <circle cx="24" cy="12" r="1.8" fill="#D9531E" class="l2-blip-1"/>
+    <circle cx="12" cy="23" r="1.6" fill="#2E6F5E" class="l2-blip-2"/>
+    <g class="l2-needle">
+      <path d="M18 18 L18 3 A15 15 0 0 1 30 9 Z" fill="rgba(217,83,30,0.18)"/>
+      <line x1="18" y1="18" x2="18" y2="3.5" stroke="#D9531E" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+    <circle cx="18" cy="18" r="2" fill="#181715"/>
+  </svg>`;
+}
+
 export function renderAirportView(vm, elements, handlers) {
   elements.airportTitle.textContent = vm.header.title;
   elements.airportSubtitle.textContent = vm.header.subtitle;
@@ -60,44 +85,37 @@ export function renderAirportView(vm, elements, handlers) {
   }
 
   const updatedLabel = vm.isInitialLoading
-    ? 'Fetching live radar…'
+    ? 'Scanning 25 NM…'
     : vm.header.updatedAt
       ? `Live ${new Date(vm.header.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
       : 'Not polled yet';
   const cadenceLabel = vm.header.liveCadenceLabel || (vm.header.provider ? `Feed: ${vm.header.provider}` : '');
   const refreshingBadge =
     vm.isRefreshing && !vm.isInitialLoading
-      ? `<span class="meta-refreshing" data-testid="radar-refresh-indicator"><span class="braun-spinner braun-spinner-xs" aria-hidden="true"></span>Updating</span>`
+      ? `<span class="meta-refreshing" data-testid="radar-refresh-indicator">${renderAzimuthScopeSvg('sm')}<span>Updating</span></span>`
       : '';
   elements.activityMeta.innerHTML = `<span class="meta-left">${escapeHtml(updatedLabel)}${refreshingBadge}</span><span>${escapeHtml(cadenceLabel)}</span>`;
 
   if (vm.isInitialLoading && !vm.rows.length) {
     elements.activityList.innerHTML = `
       <div class="atc-strip-bay atc-loading-bay" data-testid="airport-loading-indicator" role="status" aria-live="polite" aria-busy="true">
-        <div class="atc-loading-header">
-          <span class="braun-spinner" aria-hidden="true"></span>
-          <span class="mono atc-loading-text">${escapeHtml(vm.loadingMessage || 'Fetching live flights…')}</span>
+        <div class="l2-scope-card">
+          ${renderAzimuthScopeSvg('lg')}
+          <div class="l2-scope-copy">
+            <div class="mono l2-scope-title">${escapeHtml(vm.loadingMessage || 'SCANNING 25 NM')}</div>
+            <div class="l2-scope-sub">Reading live ADS-B transponders…</div>
+          </div>
         </div>
-        <div class="radar-sweep-track" aria-hidden="true"><div class="radar-sweep-bar"></div></div>
-        ${[0, 1, 2]
+        ${[0, 1]
           .map(
             () => `
-          <div class="atc-skeleton-strip" aria-hidden="true">
+          <div class="atc-skeleton-strip l2-slot" aria-hidden="true">
             <div class="atc-bar"></div>
-            <div class="atc-cell">
-              <div class="skel-line skel-w-lg"></div>
-              <div class="skel-line skel-w-sm"></div>
-            </div>
+            <div class="atc-cell"><div class="skel-line skel-w-lg"></div></div>
             <div class="atc-rule"></div>
-            <div class="atc-cell">
-              <div class="skel-line skel-w-md"></div>
-              <div class="skel-line skel-w-sm"></div>
-            </div>
+            <div class="atc-cell"><div class="skel-line skel-w-md"></div></div>
             <div class="atc-rule"></div>
-            <div class="atc-cell atc-cell-metric">
-              <div class="skel-line skel-w-md skel-right"></div>
-              <div class="skel-line skel-w-sm skel-right"></div>
-            </div>
+            <div class="atc-cell atc-cell-metric"><div class="skel-line skel-w-md skel-right"></div></div>
           </div>`
           )
           .join('')}
@@ -231,12 +249,9 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
 
   const routeLoadingHtml = vm.isLoadingRoute
     ? `
-    <div class="r2-route-loading" data-testid="route-loading-indicator" role="status" aria-live="polite" aria-busy="true">
-      <div class="r2-route-loading-row">
-        <span class="braun-spinner braun-spinner-xs" aria-hidden="true"></span>
-        <span class="mono">Fetching route &amp; schedule…</span>
-      </div>
-      <div class="radar-sweep-track" aria-hidden="true"><div class="radar-sweep-bar"></div></div>
+    <div class="r2-route-loading l2-route-loading" data-testid="route-loading-indicator" role="status" aria-live="polite" aria-busy="true">
+      ${renderAzimuthScopeSvg('sm')}
+      <span class="mono l2-route-loading-text">RESOLVING FLIGHT PLAN · ${escapeHtml(vm.flightCode)}</span>
     </div>`
     : '';
 

@@ -223,7 +223,10 @@ export function createMockFetch(options = {}) {
           ],
         });
       }
-      if (pathname.startsWith('/api/v2/lat/39.8561/lon/-104.6737/dist/')) {
+      if (
+        pathname.startsWith('/api/v2/lat/39.8561/lon/-104.6737/dist/') ||
+        pathname.startsWith('/api/v3/lat/39.8561/lon/-104.6737/dist/')
+      ) {
         return new Response('Service Unavailable', { status: 503 });
       }
       if (pathname.startsWith('/api/v2/callsign/')) {
