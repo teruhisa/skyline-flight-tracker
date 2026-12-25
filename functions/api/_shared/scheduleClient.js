@@ -12,6 +12,21 @@ function sanitizeApiKey(raw) {
   return VALID_API_KEY_RE.test(trimmed) ? trimmed : '';
 }
 
+/**
+ * Normalizes AirLabs UTC datetime strings ("YYYY-MM-DD HH:mm" or "YYYY-MM-DD HH:mm:ss")
+ * into strict ISO-8601 UTC ("YYYY-MM-DDTHH:mm:ssZ") so Date.parse never treats UTC as local time.
+ */
+export function normalizeUtcTimestamp(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?$/);
+  if (m) {
+    return `${m[1]}T${m[2]}:${m[3] || '00'}Z`;
+  }
+  return trimmed;
+}
+
 async function fetchWithTimeout(url, fetchFn, timeoutMs = 6500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -43,8 +58,8 @@ export async function fetchOptionalSchedule(
             return {
               provider: 'airlabs',
               status: r.status || null,
-              departureTime: r.dep_time_utc || r.dep_time || null,
-              arrivalTime: r.arr_time_utc || r.arr_time || null,
+              departureTime: normalizeUtcTimestamp(r.dep_time_utc) || r.dep_time || null,
+              arrivalTime: normalizeUtcTimestamp(r.arr_time_utc) || r.arr_time || null,
               depTerminal: r.dep_terminal || null,
               depGate: r.dep_gate || null,
               arrTerminal: r.arr_terminal || null,

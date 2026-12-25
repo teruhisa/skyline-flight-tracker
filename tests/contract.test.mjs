@@ -11,6 +11,7 @@ import {
   fetchNearbyAircraft,
   fetchRouteByCallsigns,
 } from '../functions/api/_shared/adsbClient.js';
+import { normalizeUtcTimestamp } from '../functions/api/_shared/scheduleClient.js';
 import { BUNDLED_AIRLINE_LOGOS } from '../public/js/domain/airlineIcon.js';
 import { APP_SHELL_BUILD } from '../public/js/data/appVersion.js';
 import { createMockFetch } from './helpers/mockFetch.mjs';
@@ -210,6 +211,9 @@ test('API contract: /api/flight-lookup covers AirLabs/AviationStack, preview=1, 
   const parsed = parseDotEnv('# comment\nAIRLABS_KEY="TEST_KEY"\nGOOGLE_CLIENT_ID=abc\n');
   assert.equal(parsed.AIRLABS_KEY, 'TEST_KEY');
   assert.equal(parsed.GOOGLE_CLIENT_ID, 'abc');
+  assert.equal(normalizeUtcTimestamp('2026-12-24 16:00'), '2026-12-24T16:00:00Z');
+  assert.equal(normalizeUtcTimestamp('2026-12-24 16:00:30'), '2026-12-24T16:00:30Z');
+  assert.equal(normalizeUtcTimestamp('2026-12-24T16:00:00Z'), '2026-12-24T16:00:00Z');
 
   await withServer(
     async ({ baseUrl }) => {

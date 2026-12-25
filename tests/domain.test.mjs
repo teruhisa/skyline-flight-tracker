@@ -597,6 +597,35 @@ test('flightProgressEstimator & presenter: enforces 4-tier priority chain, stale
   assert.equal(jlVm.route.departureIso, '2026-12-20T16:00:00Z');
   assert.equal(jlVm.route.arrivalIso, '2026-12-21T03:00:00Z');
 
+  // Regression: departing flight selected from Airport radar (liveAdsb without updatedAt)
+  // MUST use its live origin-airport position instead of falling through to 'Arrived (Est.)' at destination!
+  const departingPreview = {
+    ...uaFlight,
+    id: 'preview_UA1947_2026-12-20',
+    departureIso: '2026-12-20T08:00:00Z',
+    arrivalIso: '2026-12-20T13:00:00Z', // earlier schedule window -> dead reckoning would place aircraft at EWR!
+    liveAdsb: {
+      hex: 'a19470',
+      callsign: 'UAL1947',
+      iataCode: 'UA1947',
+      phase: 'taxiing',
+      lat: 37.611,
+      lon: -122.377,
+      altFt: 0,
+      groundSpeedKt: 12,
+      headingDeg: 14,
+      // intentionally omitted updatedAt (matches raw Airport radar aircraft object)
+    },
+  };
+  const depVm = buildFlightDetailViewModel(
+    departingPreview,
+    { airportUpdatedAt: '2026-12-20T17:59:30Z' },
+    nowMs
+  );
+  assert.equal(depVm.position.source, 'LIVE_ADSB');
+  assert.ok(Math.abs(depVm.position.lat - 37.611) < 0.001, 'Departing aircraft must plot at origin SFO, not destination EWR');
+  assert.ok(depVm.position.progressPct <= 2, `Expected ~0% progress at origin, got ${depVm.position.progressPct}%`);
+
   // Airport ViewModel rows & chips contract
   const activity = classifyAirportAircraft(
     [

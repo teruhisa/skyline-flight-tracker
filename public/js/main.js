@@ -481,19 +481,27 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
       : null;
   const inferredDest = context.phase === 'approaching' ? state.primaryAirport || null : null;
 
+  const stampedLiveAircraft = liveAircraft
+    ? {
+        ...liveAircraft,
+        updatedAt: liveAircraft.updatedAt || state.airportUpdatedAt || new Date().toISOString(),
+        provider: liveAircraft.provider || state.airportProvider || 'live_radar',
+      }
+    : null;
+
   // Drop previous temporary preview immediately and replace with the newly selected flight (never persisted)
   state.previewFlight = {
     id: `preview_${displayCode}_${date}`,
     isTemporaryPreview: true,
     source: 'airport_preview',
     flightCode: displayCode,
-    icaoCode: parsed?.icaoCode || liveAircraft?.icaoCode || displayCode,
-    airlineName: parsed?.airlineName || liveAircraft?.airlineName || 'Flight',
-    isUnited: Boolean(parsed?.isUnited || liveAircraft?.isUnited),
+    icaoCode: parsed?.icaoCode || stampedLiveAircraft?.icaoCode || displayCode,
+    airlineName: parsed?.airlineName || stampedLiveAircraft?.airlineName || 'Flight',
+    isUnited: Boolean(parsed?.isUnited || stampedLiveAircraft?.isUnited),
     date,
     origin: inferredOrigin,
     destination: inferredDest,
-    liveAdsb: liveAircraft || null,
+    liveAdsb: stampedLiveAircraft,
   };
   state.routeViewMode = 'preview';
   state.routeLookupInFlight = Boolean(parsed);
@@ -512,7 +520,7 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
     if (state.previewRequestSeq !== reqSeq || !state.selectedStripCallsign) return;
     state.previewFlight = {
       ...res.flight,
-      liveAdsb: res.flight.liveAdsb || liveAircraft || null,
+      liveAdsb: res.flight.liveAdsb || stampedLiveAircraft || null,
       id: `preview_${res.flight.flightCode}_${date}`,
       isTemporaryPreview: true,
       source: 'airport_preview',

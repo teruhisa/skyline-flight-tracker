@@ -387,9 +387,26 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
       ? state.lastUnitedTelemetry
       : null;
 
+  // Prefer live airport radar match if this flight is currently visible on the airport radar,
+  // and always ensure liveAdsb carries a valid updatedAt timestamp so Tier 2 LIVE_ADSB is not skipped!
+  const matchedAirportAc =
+    state.airportActivity && flight.flightCode
+      ? resolveSelectedAirportAircraft(state.airportActivity, flight.flightCode)
+      : null;
+  const rawAdsb = matchedAirportAc || flight.liveAdsb || null;
+  const stampedAdsb = rawAdsb
+    ? {
+        ...rawAdsb,
+        updatedAt:
+          rawAdsb.updatedAt ||
+          state.airportUpdatedAt ||
+          (matchedAirportAc ? new Date(nowMs).toISOString() : null),
+      }
+    : null;
+
   const telemetry = {
     united: state.unitedTelemetryByFlight?.[flight.id] || globalUnited || null,
-    adsb: flight.liveAdsb || null,
+    adsb: stampedAdsb,
     gps: state.gpsFix || null,
   };
   const position = resolveFlightPosition(flight, telemetry, nowMs);
