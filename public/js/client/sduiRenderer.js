@@ -237,7 +237,8 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
   const arrGateText = arrGateParts.join(' · ');
 
   const statusParts = [
-    vm.schedule?.status ? vm.schedule.status : vm.isTemporaryPreview ? 'Airport Preview' : 'Tracked',
+    vm.displayStatus ||
+      (vm.schedule?.status ? vm.schedule.status : vm.isTemporaryPreview ? 'Airport Preview' : 'Tracked'),
     vm.schedule?.delayMin > 0 ? `+${vm.schedule.delayMin}m` : '',
     vm.route.distanceKm ? `${vm.route.distanceKm.toLocaleString()} km` : '',
   ].filter(Boolean);

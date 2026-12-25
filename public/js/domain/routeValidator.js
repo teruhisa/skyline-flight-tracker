@@ -5,6 +5,33 @@ const MAX_TERMINAL_MISMATCH_KM = 120;
 const MAX_CORRIDOR_DETOUR_KM = 400;
 const MAX_CORRIDOR_DETOUR_RATIO = 0.28;
 
+function isDepartingContext(liveAdsb, context = {}) {
+  return (
+    context.phase === 'taking_off' ||
+    context.phase === 'taxiing' ||
+    Boolean(
+      liveAdsb &&
+        !liveAdsb.onGround &&
+        liveAdsb.altFt !== null &&
+        liveAdsb.altFt <= 16000 &&
+        (liveAdsb.verticalRateFpm ?? 0) >= 250
+    )
+  );
+}
+
+function isApproachingContext(liveAdsb, context = {}) {
+  return (
+    context.phase === 'approaching' ||
+    Boolean(
+      liveAdsb &&
+        !liveAdsb.onGround &&
+        liveAdsb.altFt !== null &&
+        liveAdsb.altFt <= 13000 &&
+        (liveAdsb.verticalRateFpm ?? 0) <= -250
+    )
+  );
+}
+
 /**
  * Checks whether a candidate (origin -> destination) route is geographically plausible
  * given an aircraft's live ADS-B position and/or the airport radar context where it was tapped.
@@ -21,30 +48,18 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
   }
 
   const routeKm = haversineKm(origin.lat, origin.lon, destination.lat, destination.lon);
+  const departing = isDepartingContext(liveAdsb, context);
+  const approaching = isApproachingContext(liveAdsb, context);
 
   // Check against live ADS-B coordinates if available
   if (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
     const distToOrigin = haversineKm(liveAdsb.lat, liveAdsb.lon, origin.lat, origin.lon);
     const distToDest = haversineKm(liveAdsb.lat, liveAdsb.lon, destination.lat, destination.lon);
 
-    const isTakingOff =
-      context.phase === 'taking_off' ||
-      (!liveAdsb.onGround &&
-        liveAdsb.altFt !== null &&
-        liveAdsb.altFt <= 16000 &&
-        (liveAdsb.verticalRateFpm ?? 0) >= 250);
-
-    const isApproaching =
-      context.phase === 'approaching' ||
-      (!liveAdsb.onGround &&
-        liveAdsb.altFt !== null &&
-        liveAdsb.altFt <= 13000 &&
-        (liveAdsb.verticalRateFpm ?? 0) <= -250);
-
-    if (isTakingOff) {
+    if (departing) {
       return distToOrigin <= MAX_TERMINAL_MISMATCH_KM;
     }
-    if (isApproaching) {
+    if (approaching) {
       return distToDest <= MAX_TERMINAL_MISMATCH_KM;
     }
     if (liveAdsb.onGround) {
@@ -65,7 +80,9 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
     if (ctxAirport) {
       const distOrig = haversineKm(ctxAirport.lat, ctxAirport.lon, origin.lat, origin.lon);
       const distDest = haversineKm(ctxAirport.lat, ctxAirport.lon, destination.lat, destination.lon);
-      if (context.phase === 'taking_off') return distOrig <= MAX_TERMINAL_MISMATCH_KM;
+      if (context.phase === 'taking_off' || context.phase === 'taxiing') {
+        return distOrig <= MAX_TERMINAL_MISMATCH_KM;
+      }
       if (context.phase === 'approaching') return distDest <= MAX_TERMINAL_MISMATCH_KM;
     }
   }
@@ -74,10 +91,40 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
 }
 
 /**
+ * Verifies a schedule provider leg (AirLabs / AviationStack) does not represent a stale
+ * prior landed leg (e.g. inbound XXX -> SFO "landed" when DL2006 is actively departing SFO).
+ */
+export function isScheduleConsistentWithContext(
+  schedOrigin,
+  schedDest,
+  schedule,
+  liveAdsb,
+  context = {}
+) {
+  if (!schedOrigin || !schedDest) return false;
+  if (!isRouteConsistentWithPosition(schedOrigin, schedDest, liveAdsb, context)) {
+    return false;
+  }
+
+  const statusLower = String(schedule?.status || '').trim().toLowerCase();
+  const isActivelyMoving =
+    context.phase === 'taking_off' ||
+    context.phase === 'taxiing' ||
+    context.phase === 'approaching' ||
+    Boolean(liveAdsb && !liveAdsb.onGround && (liveAdsb.altFt ?? 0) >= 300);
+
+  if (statusLower === 'landed' && isActivelyMoving) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
  * Resolves the authoritative origin & destination airports for a flight:
- * 1. Live schedule provider (AirLabs / AviationStack) takes priority over static DBs.
+ * 1. Live schedule provider (AirLabs / AviationStack) takes priority ONLY if consistent with live context.
  * 2. Static adsbdb.com route is used ONLY if geographically consistent with live ADS-B / radar context.
- * 3. If the static route is stale/mismatched, discard it and anchor the known terminal (e.g. SFO on takeoff).
+ * 3. If routes are stale/mismatched (e.g. prior landed leg), discard them and anchor the known terminal.
  */
 export function resolveAuthoritativeRoute({
   staticRoute = null,
@@ -85,19 +132,55 @@ export function resolveAuthoritativeRoute({
   liveAdsb = null,
   context = {},
 }) {
-  // 1. Prefer live schedule provider route (AirLabs / AviationStack)
+  let rejectedScheduleLabel = null;
+  let scheduleValid = Boolean(schedule);
+
+  // 1. Prefer live schedule provider route (AirLabs / AviationStack) when consistent with live position/phase
   const schedOrigin = schedule?.originIata ? findAirportByCode(schedule.originIata) : null;
   const schedDest = schedule?.destIata ? findAirportByCode(schedule.destIata) : null;
   if (schedOrigin && schedDest) {
-    return {
-      origin: schedOrigin,
-      destination: schedDest,
-      routeStatus: 'live_schedule',
-      routeSource: schedule.provider,
-      routeNote: null,
-      rejectedRoute: null,
-    };
+    if (isScheduleConsistentWithContext(schedOrigin, schedDest, schedule, liveAdsb, context)) {
+      return {
+        origin: schedOrigin,
+        destination: schedDest,
+        routeStatus: 'live_schedule',
+        routeSource: schedule.provider,
+        scheduleValid: true,
+        routeNote: null,
+        rejectedRoute: null,
+      };
+    }
+    scheduleValid = false;
+    rejectedScheduleLabel = `${schedOrigin.iata || '???'} → ${schedDest.iata || '???'}`;
+  } else if (schedule) {
+    const statusLower = String(schedule.status || '').trim().toLowerCase();
+    const isActivelyMoving =
+      context.phase === 'taking_off' ||
+      context.phase === 'taxiing' ||
+      context.phase === 'approaching' ||
+      Boolean(liveAdsb && !liveAdsb.onGround && (liveAdsb.altFt ?? 0) >= 300);
+    if (statusLower === 'landed' && isActivelyMoving) {
+      scheduleValid = false;
+    }
   }
+
+  const inferLocalAirport = () => {
+    const ctxAirport = context.airportIata ? findAirportByCode(context.airportIata) : null;
+    const ctxNearLive =
+      ctxAirport &&
+      liveAdsb &&
+      Number.isFinite(liveAdsb.lat) &&
+      Number.isFinite(liveAdsb.lon) &&
+      haversineKm(ctxAirport.lat, ctxAirport.lon, liveAdsb.lat, liveAdsb.lon) <= 65;
+
+    return (
+      (ctxNearLive ? ctxAirport : null) ||
+      (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)
+        ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon)
+        : null) ||
+      ctxAirport
+    );
+  };
 
   // 2. Validate static adsbdb.com route against live aircraft position & radar context
   if (staticRoute?.origin && staticRoute?.destination) {
@@ -113,85 +196,77 @@ export function resolveAuthoritativeRoute({
         destination: staticRoute.destination,
         routeStatus: 'verified_static',
         routeSource: staticRoute.provider || 'adsbdb.com',
-        routeNote: null,
-        rejectedRoute: null,
+        scheduleValid,
+        routeNote: rejectedScheduleLabel
+          ? `Ignored prior landed schedule leg (${rejectedScheduleLabel}); using verified departure route.`
+          : null,
+        rejectedRoute: rejectedScheduleLabel,
       };
     }
 
     // Static route is stale / rotated flight number! Infer known local airport cleanly.
-    const rejectedLabel = `${staticRoute.origin.iata || '???'} → ${staticRoute.destination.iata || '???'}`;
-    const ctxAirport = context.airportIata ? findAirportByCode(context.airportIata) : null;
-    const ctxNearLive =
-      ctxAirport &&
-      liveAdsb &&
-      Number.isFinite(liveAdsb.lat) &&
-      Number.isFinite(liveAdsb.lon) &&
-      haversineKm(ctxAirport.lat, ctxAirport.lon, liveAdsb.lat, liveAdsb.lon) <= 65;
+    const rejectedLabel = rejectedScheduleLabel || `${staticRoute.origin.iata || '???'} → ${staticRoute.destination.iata || '???'}`;
+    const inferredLocal = inferLocalAirport();
+    const departing = isDepartingContext(liveAdsb, context);
+    const approaching = isApproachingContext(liveAdsb, context);
 
-    const inferredLocal =
-      (ctxNearLive ? ctxAirport : null) ||
-      (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)
-        ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon)
-        : null) ||
-      ctxAirport;
-
-    const isTakingOff =
-      context.phase === 'taking_off' ||
-      (liveAdsb && !liveAdsb.onGround && (liveAdsb.verticalRateFpm ?? 0) >= 250 && (liveAdsb.altFt ?? 99999) <= 16000);
-    const isApproaching =
-      context.phase === 'approaching' ||
-      (liveAdsb && !liveAdsb.onGround && (liveAdsb.verticalRateFpm ?? 0) <= -250 && (liveAdsb.altFt ?? 99999) <= 13000);
-
-    const origin = isTakingOff || (!isApproaching && liveAdsb?.onGround) ? inferredLocal : null;
-    const destination = isApproaching ? inferredLocal : null;
+    const origin = departing || (!approaching && liveAdsb?.onGround) ? inferredLocal : null;
+    const destination = approaching ? inferredLocal : null;
 
     return {
       origin,
       destination,
       routeStatus: 'stale_rejected',
       routeSource: null,
+      scheduleValid,
       rejectedRoute: rejectedLabel,
-      routeNote:
-        `Ignored stale free route (${rejectedLabel}) that didn't match this aircraft's live position` +
-        (inferredLocal ? ` near ${inferredLocal.iata}` : '') +
-        `. Add your free AirLabs key in Settings (⚙) for live destinations.`,
+      routeNote: rejectedScheduleLabel
+        ? `Ignored prior landed leg (${rejectedScheduleLabel}) that didn't match this live departure${inferredLocal ? ` from ${inferredLocal.iata}` : ''}.`
+        : `Ignored stale free route (${rejectedLabel}) that didn't match this aircraft's live position` +
+          (inferredLocal ? ` near ${inferredLocal.iata}` : '') +
+          `. Add your free AirLabs key in Settings (⚙) for live destinations.`,
     };
   }
 
-  // 3. No route found at all, but we can still anchor origin/dest from live takeoff/approach context
-  const localAirport =
-    (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)
-      ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon)
-      : null) ||
-    (context.airportIata ? findAirportByCode(context.airportIata) : null);
+  // 3. No valid static route found, anchor origin/dest from live takeoff/taxi/approach context
+  const localAirport = inferLocalAirport();
+  const departing = isDepartingContext(liveAdsb, context);
+  const approaching = isApproachingContext(liveAdsb, context);
 
-  if (localAirport && context.phase === 'taking_off') {
+  if (localAirport && departing) {
     return {
       origin: localAirport,
       destination: null,
-      routeStatus: 'origin_inferred',
-      routeSource: 'live_position',
-      routeNote: `Detected live departure near ${localAirport.iata}; destination unavailable in free route DB.`,
-      rejectedRoute: null,
+      routeStatus: rejectedScheduleLabel ? 'stale_rejected' : 'origin_inferred',
+      routeSource: rejectedScheduleLabel ? null : 'live_position',
+      scheduleValid,
+      routeNote: rejectedScheduleLabel
+        ? `Ignored prior landed leg (${rejectedScheduleLabel}) that didn't match this live departure from ${localAirport.iata}.`
+        : `Detected live departure near ${localAirport.iata}; destination unavailable in free route DB.`,
+      rejectedRoute: rejectedScheduleLabel,
     };
   }
-  if (localAirport && context.phase === 'approaching') {
+  if (localAirport && approaching) {
     return {
       origin: null,
       destination: localAirport,
-      routeStatus: 'dest_inferred',
-      routeSource: 'live_position',
-      routeNote: `Detected live approach into ${localAirport.iata}; origin unavailable in free route DB.`,
-      rejectedRoute: null,
+      routeStatus: rejectedScheduleLabel ? 'stale_rejected' : 'dest_inferred',
+      routeSource: rejectedScheduleLabel ? null : 'live_position',
+      scheduleValid,
+      routeNote: rejectedScheduleLabel
+        ? `Ignored prior leg (${rejectedScheduleLabel}) that didn't match this live approach into ${localAirport.iata}.`
+        : `Detected live approach into ${localAirport.iata}; origin unavailable in free route DB.`,
+      rejectedRoute: rejectedScheduleLabel,
     };
   }
 
   return {
-    origin: schedOrigin || null,
-    destination: schedDest || null,
+    origin: scheduleValid ? schedOrigin || null : null,
+    destination: scheduleValid ? schedDest || null : null,
     routeStatus: 'unknown',
     routeSource: null,
+    scheduleValid,
     routeNote: null,
-    rejectedRoute: null,
+    rejectedRoute: rejectedScheduleLabel,
   };
 }

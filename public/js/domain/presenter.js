@@ -459,6 +459,30 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     nowMs,
   });
 
+  const rawSchedStatus = flight.schedule?.status || null;
+  const livePhase = stampedAdsb?.phase || null;
+  const isLiveFlying = Boolean(
+    position?.source === 'LIVE_ADSB' &&
+      (livePhase === 'taking_off' ||
+        livePhase === 'taxiing' ||
+        livePhase === 'approaching' ||
+        (!stampedAdsb?.onGround && (stampedAdsb?.altFt ?? 0) >= 300))
+  );
+  const displayStatus =
+    rawSchedStatus && !(String(rawSchedStatus).toLowerCase() === 'landed' && isLiveFlying)
+      ? rawSchedStatus
+      : isLiveFlying
+        ? livePhase === 'taking_off'
+          ? 'Departing'
+          : livePhase === 'taxiing'
+            ? 'Taxiing'
+            : livePhase === 'approaching'
+              ? 'Approaching'
+              : 'En Route'
+        : flight.isTemporaryPreview
+          ? 'Airport Preview'
+          : 'Tracked';
+
   return {
     schema: 'uibuilder.v1',
     screen: 'flight_detail',
@@ -467,6 +491,7 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     flightCode: flight.flightCode,
     icaoCode: flight.icaoCode || flight.flightCode,
     airlineName: flight.airlineName || '',
+    displayStatus,
     aircraftType: stampedAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null,
     verticalRateFpm: stampedAdsb?.verticalRateFpm ?? null,
     date: flight.date,

@@ -795,3 +795,99 @@ test('API contract: /api/destination-weather validates IATA, normalizes Open-Met
     }
   );
 });
+
+test('API contract: /api/flight-lookup rejects stale landed inbound leg (DL2006 at SFO) and recovers outbound leg via /v9/schedules', async () => {
+  // Case 1: /v9/flight returns prior landed MSP->SFO, /v9/schedules returns active SFO->MSP
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(
+        `${baseUrl}/api/flight-lookup?code=DL2006&airport=SFO&phase=taking_off&preview=1`,
+        { headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' } }
+      );
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(json.flight.origin.iata, 'SFO');
+      assert.equal(json.flight.destination.iata, 'MSP');
+      assert.equal(json.flight.schedule.status, 'active');
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (u, _init, parsed) => {
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/flight') {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  status: 'landed',
+                  dep_iata: 'MSP',
+                  arr_iata: 'SFO',
+                  dep_time_utc: '2026-12-25 14:00',
+                  arr_time_utc: '2026-12-25 18:10',
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/schedules') {
+            assert.equal(parsed.searchParams.get('dep_iata'), 'SFO');
+            return new Response(
+              JSON.stringify({
+                response: [
+                  {
+                    status: 'active',
+                    dep_iata: 'SFO',
+                    arr_iata: 'MSP',
+                    dep_terminal: '1',
+                    dep_gate: 'B14',
+                    dep_time_utc: '2026-12-25 20:15',
+                    arr_time_utc: '2026-12-26 00:05',
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+
+  // Case 2: /v9/flight returns landed MSP->SFO and /v9/schedules has no outbound match -> strip stale schedule & anchor origin=SFO
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(
+        `${baseUrl}/api/flight-lookup?code=DL2006&airport=SFO&phase=taking_off&preview=1`,
+        { headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' } }
+      );
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(json.flight.origin.iata, 'SFO');
+      assert.equal(json.flight.destination, null);
+      assert.equal(json.flight.schedule, null);
+      assert.equal(json.flight.departureIso, null);
+      assert.equal(json.flight.arrivalIso, null);
+      assert.match(json.flight.routeNote, /prior landed leg/i);
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/flight') {
+            return new Response(
+              JSON.stringify({
+                response: { status: 'landed', dep_iata: 'MSP', arr_iata: 'SFO' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/schedules') {
+            return new Response(JSON.stringify({ response: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});

@@ -870,6 +870,49 @@ test('routeValidator: validates enroute corridor, rejects stale PHL->ATL for SFO
   assert.equal(resolvedWithAirlabs.routeStatus, 'live_schedule');
   assert.equal(resolvedWithAirlabs.origin.iata, 'SFO');
   assert.equal(resolvedWithAirlabs.destination.iata, 'LAX');
+  assert.equal(resolvedWithAirlabs.scheduleValid, true);
+
+  // Regression (DL2006 departing SFO): stale landed inbound schedule (ATL -> SFO, status: 'landed')
+  // MUST be rejected when aircraft is departing/taxiing at SFO, anchoring origin=SFO and scheduleValid=false!
+  const resolvedStaleLandedDep = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: phl, destination: atl },
+    schedule: { provider: 'airlabs', status: 'landed', originIata: 'ATL', destIata: 'SFO' },
+    liveAdsb: liveClimbingSfo,
+    context: { airportIata: 'SFO', phase: 'taking_off' },
+  });
+  assert.equal(resolvedStaleLandedDep.routeStatus, 'stale_rejected');
+  assert.equal(resolvedStaleLandedDep.scheduleValid, false);
+  assert.equal(resolvedStaleLandedDep.origin.iata, 'SFO');
+  assert.equal(resolvedStaleLandedDep.destination, null);
+  assert.match(resolvedStaleLandedDep.routeNote, /prior landed leg \(ATL → SFO\)/);
+
+  // Taxiing at SFO also rejects inbound landed leg (ATL -> SFO) instead of treating SFO as destination
+  const taxiingAtSfo = { lat: 37.618, lon: -122.38, altFt: 0, verticalRateFpm: 0, onGround: true, phase: 'taxiing' };
+  const resolvedTaxiingSfo = resolveAuthoritativeRoute({
+    staticRoute: null,
+    schedule: { provider: 'airlabs', status: 'landed', originIata: 'ATL', destIata: 'SFO' },
+    liveAdsb: taxiingAtSfo,
+    context: { airportIata: 'SFO', phase: 'taxiing' },
+  });
+  assert.equal(resolvedTaxiingSfo.scheduleValid, false);
+  assert.equal(resolvedTaxiingSfo.origin.iata, 'SFO');
+  assert.equal(resolvedTaxiingSfo.destination, null);
+
+  // Presenter never renders stale 'landed' status when live ADS-B shows departing/taxiing
+  const depVm = buildFlightDetailViewModel(
+    {
+      id: 'preview_DL2006_2026-12-25',
+      flightCode: 'DL2006',
+      date: '2026-12-25',
+      origin: sfo,
+      destination: null,
+      schedule: { status: 'landed' },
+      liveAdsb: { ...liveClimbingSfo, phase: 'taking_off', updatedAt: '2026-12-25T20:25:00Z' },
+    },
+    {},
+    Date.parse('2026-12-25T20:25:10Z')
+  );
+  assert.equal(depVm.displayStatus, 'Departing');
 
   // Approaching context rejects stale route and infers destination as SFO
   const liveApproachingSfo = { lat: 37.58, lon: -122.28, altFt: 1600, verticalRateFpm: -750, onGround: false };

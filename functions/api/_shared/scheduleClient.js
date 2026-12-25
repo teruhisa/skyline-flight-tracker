@@ -37,8 +37,44 @@ async function fetchWithTimeout(url, fetchFn, timeoutMs = 6500) {
   }
 }
 
+function mapAirlabsRecord(r) {
+  return {
+    provider: 'airlabs',
+    status: r.status || null,
+    departureTime: normalizeUtcTimestamp(r.dep_time_utc) || r.dep_time || null,
+    arrivalTime: normalizeUtcTimestamp(r.arr_time_utc) || r.arr_time || null,
+    depTerminal: r.dep_terminal || null,
+    depGate: r.dep_gate || null,
+    arrTerminal: r.arr_terminal || null,
+    arrGate: r.arr_gate || null,
+    arrBaggage: r.arr_baggage || null,
+    registration: r.reg_number || null,
+    aircraftType: r.aircraft_icao || null,
+    aircraftModel: r.model || null,
+    aircraftBuiltYear: Number.isFinite(Number(r.built)) ? Number(r.built) : null,
+    delayMin: r.delayed ?? r.arr_delayed ?? r.dep_delayed ?? null,
+    originIata: r.dep_iata || null,
+    destIata: r.arr_iata || null,
+  };
+}
+
+function matchesLiveContext(record, airportIata, phase) {
+  if (!record || !airportIata) return true;
+  const ctx = String(airportIata).trim().toUpperCase();
+  const status = String(record.status || '').trim().toLowerCase();
+  if (phase === 'taking_off' || phase === 'taxiing') {
+    if (status === 'landed') return false;
+    return !record.originIata || record.originIata.toUpperCase() === ctx;
+  }
+  if (phase === 'approaching') {
+    if (status === 'landed') return false;
+    return !record.destIata || record.destIata.toUpperCase() === ctx;
+  }
+  return true;
+}
+
 export async function fetchOptionalSchedule(
-  { iataCode, icaoCode, date, aviationstackKey, airlabsKey, timeoutMs = 6500 },
+  { iataCode, icaoCode, date, aviationstackKey, airlabsKey, airportIata = null, phase = null, timeoutMs = 6500 },
   fetchFn = fetch
 ) {
   const safeAirlabsKey = sanitizeApiKey(airlabsKey);
@@ -47,6 +83,7 @@ export async function fetchOptionalSchedule(
     if (iataCode) queries.push(`flight_iata=${encodeURIComponent(iataCode)}`);
     if (icaoCode && icaoCode !== iataCode) queries.push(`flight_icao=${encodeURIComponent(icaoCode)}`);
 
+    let mismatchedFallback = null;
     for (const q of queries) {
       try {
         const url = `https://airlabs.co/api/v9/flight?${q}&api_key=${encodeURIComponent(safeAirlabsKey)}`;
@@ -55,24 +92,12 @@ export async function fetchOptionalSchedule(
           const data = await res.json();
           const r = data?.response;
           if (r && !r.error && (r.dep_iata || r.arr_iata || r.status)) {
-            return {
-              provider: 'airlabs',
-              status: r.status || null,
-              departureTime: normalizeUtcTimestamp(r.dep_time_utc) || r.dep_time || null,
-              arrivalTime: normalizeUtcTimestamp(r.arr_time_utc) || r.arr_time || null,
-              depTerminal: r.dep_terminal || null,
-              depGate: r.dep_gate || null,
-              arrTerminal: r.arr_terminal || null,
-              arrGate: r.arr_gate || null,
-              arrBaggage: r.arr_baggage || null,
-              registration: r.reg_number || null,
-              aircraftType: r.aircraft_icao || null,
-              aircraftModel: r.model || null,
-              aircraftBuiltYear: Number.isFinite(Number(r.built)) ? Number(r.built) : null,
-              delayMin: r.delayed ?? r.arr_delayed ?? r.dep_delayed ?? null,
-              originIata: r.dep_iata || null,
-              destIata: r.arr_iata || null,
-            };
+            const mapped = mapAirlabsRecord(r);
+            if (matchesLiveContext(mapped, airportIata, phase)) {
+              return mapped;
+            }
+            mismatchedFallback = mapped;
+            break;
           }
         } else {
           await res.body?.cancel?.().catch(() => {});
@@ -80,6 +105,36 @@ export async function fetchOptionalSchedule(
       } catch {
         // Gracefully fall back to keyless stack
       }
+    }
+
+    // If /v9/flight returned a stale prior leg (e.g. inbound landed at SFO when departing SFO),
+    // query /v9/schedules filtered by dep_iata/arr_iata to recover the active outbound/inbound leg.
+    if (mismatchedFallback && airportIata && (phase === 'taking_off' || phase === 'taxiing' || phase === 'approaching')) {
+      const dirParam =
+        phase === 'approaching'
+          ? `arr_iata=${encodeURIComponent(airportIata)}`
+          : `dep_iata=${encodeURIComponent(airportIata)}`;
+      const fltParam = iataCode
+        ? `flight_iata=${encodeURIComponent(iataCode)}`
+        : `flight_icao=${encodeURIComponent(icaoCode)}`;
+      try {
+        const schedUrl = `https://airlabs.co/api/v9/schedules?${dirParam}&${fltParam}&api_key=${encodeURIComponent(safeAirlabsKey)}`;
+        const schedRes = await fetchWithTimeout(schedUrl, fetchFn, timeoutMs);
+        if (schedRes.ok) {
+          const schedData = await schedRes.json();
+          const list = Array.isArray(schedData?.response) ? schedData.response : [];
+          const activeMatch =
+            list.find((item) => item && matchesLiveContext(mapAirlabsRecord(item), airportIata, phase)) || null;
+          if (activeMatch) {
+            return mapAirlabsRecord(activeMatch);
+          }
+        } else {
+          await schedRes.body?.cancel?.().catch(() => {});
+        }
+      } catch {
+        // Ignore schedule fallback error
+      }
+      return mismatchedFallback;
     }
   }
 

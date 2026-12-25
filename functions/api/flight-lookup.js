@@ -90,6 +90,8 @@ export async function onRequestGet(context) {
             date: flightDate,
             aviationstackKey,
             airlabsKey,
+            airportIata: contextAirport,
+            phase: contextPhase,
           },
           fetchFn
         )
@@ -111,6 +113,8 @@ export async function onRequestGet(context) {
     },
   });
 
+  const effectiveSchedule = resolved.scheduleValid === false ? null : schedule;
+
   const payload = {
     ok: true,
     flight: {
@@ -125,15 +129,15 @@ export async function onRequestGet(context) {
       routeStatus: resolved.routeStatus,
       routeNote: resolved.routeNote,
       rejectedRoute: resolved.rejectedRoute,
-      departureIso: schedule?.departureTime || null,
-      arrivalIso: schedule?.arrivalTime || null,
+      departureIso: effectiveSchedule?.departureTime || null,
+      arrivalIso: effectiveSchedule?.arrivalTime || null,
       liveAdsb,
-      schedule,
+      schedule: effectiveSchedule,
     },
     sources: {
       route: resolved.routeSource,
       live: liveRaw?.provider || null,
-      schedule: schedule?.provider || null,
+      schedule: effectiveSchedule?.provider || null,
     },
   };
 
