@@ -525,7 +525,7 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     airlineName: flight.airlineName || '',
     displayStatus,
     aircraftType: resolvedAircraftType,
-    verticalRateFpm: stampedAdsb?.verticalRateFpm ?? null,
+    verticalRateFpm: position?.source === 'LIVE_ADSB' ? stampedAdsb?.verticalRateFpm ?? null : null,
     date: flight.date,
     isUnited: Boolean(flight.isUnited),
     isRegional,

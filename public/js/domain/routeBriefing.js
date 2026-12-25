@@ -377,8 +377,9 @@ export function buildRouteBriefingViewModel({
     destTimeZone
   );
 
-  // Status clock token for Row 1 (Airframe)
-  const phase = flight.liveAdsb?.phase || null;
+  // Status clock token for Row 1 (Airframe): only use liveAdsb.phase when live ADS-B fix is actually fresh!
+  const isFreshLiveAdsb = position?.source === 'LIVE_ADSB';
+  const phase = isFreshLiveAdsb ? flight.liveAdsb?.phase || null : null;
   const airframeClock =
     phase === 'taking_off'
       ? 'DEP'
@@ -388,7 +389,9 @@ export function buildRouteBriefingViewModel({
           ? 'APPR'
           : position?.progressPct > 0 && position?.progressPct < 100
             ? 'ENRT'
-            : 'ACFT';
+            : position?.progressPct === 100
+              ? 'ARR'
+              : 'ACFT';
 
   // Delay & ops badge
   const delayMin = Number.isFinite(Number(flight.schedule?.delayMin))
@@ -466,7 +469,7 @@ export function buildSimplifiedRouteViewModel({
   if (!flight) return null;
   const origin = flight.origin || null;
   const originIata = origin?.iata || flight.originIata || null;
-  const phase = flight.liveAdsb?.phase || null;
+  const phase = position?.source === 'LIVE_ADSB' ? flight.liveAdsb?.phase || null : null;
 
   const anchorLabel =
     phase === 'taxiing'

@@ -1411,4 +1411,36 @@ test('routeBriefing (D2-C): aircraft specs, arrival airport guides, arrival-hour
   assert.equal(r1Vm.simplifiedRoute.airframeModel, 'Embraer E175');
   assert.equal(r1Vm.simplifiedRoute.showKeyCta, true);
   assert.equal(buildSimplifiedRouteViewModel({ flight: null }), null);
+
+  // Stale saved taxiing liveAdsb (> 5m old) MUST NOT show 'TAXI' or 'Taxiing' once flight is en route!
+  const icn = findAirportByCode('ICN');
+  const staleTaxiKe24 = buildFlightDetailViewModel(
+    {
+      id: 'flt_KE24_2026-12-25',
+      flightCode: 'KE24',
+      icaoCode: 'KAL24',
+      date: '2026-12-25',
+      origin: sfo,
+      destination: icn,
+      departureIso: '2026-12-25T20:10:00Z',
+      arrivalIso: '2026-12-26T08:10:00Z',
+      schedule: { status: 'en-route' },
+      liveAdsb: {
+        lat: 37.618,
+        lon: -122.38,
+        altFt: 0,
+        groundSpeedKt: 9,
+        verticalRateFpm: 0,
+        phase: 'taxiing',
+        onGround: true,
+        updatedAt: '2026-12-25T19:55:00Z',
+      },
+    },
+    {},
+    Date.parse('2026-12-25T21:30:00Z')
+  );
+  assert.equal(staleTaxiKe24.position.source, 'ESTIMATED');
+  assert.equal(staleTaxiKe24.displayStatus, 'en-route');
+  assert.equal(staleTaxiKe24.briefing.airframe.clockLabel, 'ENRT');
+  assert.equal(staleTaxiKe24.verticalRateFpm, null);
 });

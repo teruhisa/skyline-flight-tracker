@@ -76,6 +76,7 @@ const state = {
   routeLookupFlightId: null,
   routeClockTimer: null,
   destinationWeatherByIata: {},
+  routeRefreshAtByFlightId: {},
   airborneSeenMap: new Map(),
   dismissedDepartureIds: new Set(),
   handoffExpiryTimer: null,
@@ -547,6 +548,44 @@ function handleToggleTempUnit() {
 }
 
 const WEATHER_TTL_MS = 10 * 60 * 1000;
+const ROUTE_LIVE_REFRESH_MS = 90 * 1000;
+
+async function ensureFreshSavedRoute(flight) {
+  if (!flight || flight.isTemporaryPreview || !flight.flightCode || !navigator.onLine) return;
+  const now = Date.now();
+  const lastAttempt = state.routeRefreshAtByFlightId[flight.id] || 0;
+  if (now - lastAttempt < ROUTE_LIVE_REFRESH_MS) return;
+
+  // Only refresh if liveAdsb is missing or stale (> 90s old) and flight date is within ±1 day
+  const adsbTs = flight.liveAdsb?.updatedAt ? Date.parse(flight.liveAdsb.updatedAt) : NaN;
+  if (Number.isFinite(adsbTs) && now - adsbTs < ROUTE_LIVE_REFRESH_MS) return;
+  const dayMs = flight.date ? Date.parse(`${flight.date}T12:00:00Z`) : NaN;
+  if (Number.isFinite(dayMs) && Math.abs(dayMs - now) > 36 * 60 * 60 * 1000) return;
+
+  state.routeRefreshAtByFlightId[flight.id] = now;
+  try {
+    const res = await lookupFlight(flight.flightCode, flight.date, state.settings, {});
+    const idx = state.trips.findIndex((t) => t.id === flight.id);
+    if (idx < 0 || !res?.flight) return;
+    const prev = state.trips[idx];
+    state.trips[idx] = {
+      ...prev,
+      origin: res.flight.origin || prev.origin,
+      destination: res.flight.destination || prev.destination,
+      departureIso: res.flight.departureIso || prev.departureIso,
+      arrivalIso: res.flight.arrivalIso || prev.arrivalIso,
+      schedule: res.flight.schedule || prev.schedule,
+      // Replace stale liveAdsb with fresh liveAdsb (or clear stale taxiing snapshot if now offshore/gone)
+      liveAdsb: res.flight.liveAdsb || null,
+    };
+    persist();
+    if (state.activeTab === 'flights') {
+      renderAll();
+    }
+  } catch {
+    // Keep existing trip offline
+  }
+}
 
 async function ensureDestinationWeather(destIata) {
   const code = String(destIata || '').trim().toUpperCase();
@@ -732,6 +771,9 @@ function renderAll() {
   const activeDestIata = activeFlight?.destination?.iata || activeFlight?.destIata || null;
   if (state.activeTab === 'flights' && activeDestIata) {
     ensureDestinationWeather(activeDestIata);
+  }
+  if (state.activeTab === 'flights' && activeFlight && !activeFlight.isTemporaryPreview) {
+    ensureFreshSavedRoute(activeFlight);
   }
   const flightVm = buildFlightDetailViewModel(activeFlight, state);
 
