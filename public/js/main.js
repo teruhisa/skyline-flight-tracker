@@ -58,6 +58,7 @@ const state = {
   previewRequestSeq: 0,
   routeViewMode: 'saved',
   airportActivity: null,
+  airportLoading: true,
   airportUpdatedAt: null,
   airportProvider: null,
   liveCadenceLabel: null,
@@ -67,6 +68,8 @@ const state = {
   radarUpstreamUnavailable: false,
   radarPollTimer: null,
   radarPollInFlight: false,
+  routeLookupInFlight: false,
+  routeLookupFlightId: null,
   routeClockTimer: null,
   airborneSeenMap: new Map(),
   handoffExpiryTimer: null,
@@ -99,7 +102,9 @@ const els = {
   networkDot: document.getElementById('network-dot'),
   networkStatus: document.getElementById('network-status'),
   primaryAirportPill: document.getElementById('primary-airport-pill'),
+  mapBadge: document.getElementById('map-badge'),
   mapModeLabel: document.getElementById('map-mode-label'),
+  btnRefreshRadar: document.getElementById('btn-refresh-radar'),
   airportTitle: document.getElementById('airport-title'),
   airportSubtitle: document.getElementById('airport-subtitle'),
   airportPicker: document.getElementById('airport-picker'),
@@ -144,10 +149,28 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function showFeedback(message, isError = false) {
-  els.lookupFeedback.textContent = message;
-  els.lookupFeedback.classList.remove('hidden', 'error');
+function showFeedback(message, isError = false, options = {}) {
+  const isLoading = Boolean(options?.loading);
+  els.lookupFeedback.classList.remove('hidden', 'error', 'loading');
   if (isError) els.lookupFeedback.classList.add('error');
+  if (isLoading) {
+    els.lookupFeedback.classList.add('loading');
+    els.lookupFeedback.innerHTML = `<span class="braun-spinner braun-spinner-xs" aria-hidden="true"></span><span>${escapeHtml(message)}</span>`;
+  } else {
+    els.lookupFeedback.textContent = message;
+  }
+}
+
+function syncLoadingChrome() {
+  const fetchingRadar = Boolean(state.radarPollInFlight || state.airportLoading);
+  const fetchingAny = Boolean(fetchingRadar || state.routeLookupInFlight);
+  if (els.btnRefreshRadar) {
+    els.btnRefreshRadar.classList.toggle('is-loading', fetchingRadar);
+    els.btnRefreshRadar.setAttribute('aria-busy', String(fetchingRadar));
+  }
+  if (els.mapBadge) {
+    els.mapBadge.classList.toggle('is-loading', fetchingAny);
+  }
 }
 
 function getActiveFlight() {
@@ -432,9 +455,13 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
     liveAdsb: liveAircraft || null,
   };
   state.routeViewMode = 'preview';
+  state.routeLookupInFlight = Boolean(parsed);
+  state.routeLookupFlightId = parsed ? state.previewFlight.id : null;
+  syncLoadingChrome();
   updateRouteTabState();
 
   if (!parsed) return;
+  renderAll();
   try {
     const res = await lookupFlight(parsed.iataCode, date, state.settings, {
       ...context,
@@ -449,9 +476,15 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
       isTemporaryPreview: true,
       source: 'airport_preview',
     };
-    renderAll();
   } catch {
     // Keep immediate transient preview if lookup fails
+  } finally {
+    if (state.previewRequestSeq === reqSeq) {
+      state.routeLookupInFlight = false;
+      state.routeLookupFlightId = null;
+      syncLoadingChrome();
+      renderAll();
+    }
   }
 }
 
@@ -680,6 +713,11 @@ function scheduleLiveRadarPoll() {
 async function refreshAirportActivity({ forceGround = true } = {}) {
   if (!state.primaryAirport || state.radarPollInFlight) return;
   state.radarPollInFlight = true;
+  if (!state.airportActivity) state.airportLoading = true;
+  syncLoadingChrome();
+  if (!state.airportActivity || forceGround) {
+    renderAll();
+  }
   try {
     const fresh = await fetchAirportActivity(state.primaryAirport, 25);
     state.lastRadarFetchMs = Date.now();
@@ -688,7 +726,6 @@ async function refreshAirportActivity({ forceGround = true } = {}) {
       if (state.airportActivity) {
         // Retain last good live radar during transient upstream outage
         state.airportProvider = 'unavailable (showing last fix)';
-        renderAll();
         return;
       }
     } else {
@@ -704,26 +741,38 @@ async function refreshAirportActivity({ forceGround = true } = {}) {
     state.airportActivity = activity;
     state.airportUpdatedAt = fresh.fetchedAt;
     state.airportProvider = fresh.provider;
-    renderAll();
   } catch (err) {
     state.radarUpstreamUnavailable = true;
     state.airportProvider = err.message;
-    renderAll();
   } finally {
     state.radarPollInFlight = false;
+    state.airportLoading = false;
+    syncLoadingChrome();
+    renderAll();
   }
 }
 
 async function locatePrimaryAirport() {
+  state.airportLoading = true;
+  syncLoadingChrome();
+  renderAll();
   try {
-    els.airportSubtitle.textContent = 'Locating via iPhone GPS…';
+    els.airportSubtitle.textContent = 'Locating nearest airport…';
     const coords = await getCurrentLocationOnce();
     const nearest = findPrimaryAirport(coords.lat, coords.lon);
     if (nearest) {
+      if (state.primaryAirport?.iata !== nearest.iata) {
+        state.airportActivity = null;
+        state.airportUpdatedAt = null;
+      }
       state.primaryAirport = nearest;
       persist();
       renderAll();
       await refreshAirportActivity();
+    } else {
+      state.airportLoading = false;
+      syncLoadingChrome();
+      renderAll();
     }
   } catch (err) {
     if (!state.primaryAirport) {
@@ -752,12 +801,20 @@ function renderAirportSearchResults(query) {
   els.airportSearchResults.querySelectorAll('.search-item').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.primaryAirport = findAirportByCode(btn.dataset.iata);
+      state.airportActivity = null;
+      state.airportUpdatedAt = null;
+      state.airportProvider = null;
+      state.airportLoading = true;
       state.selectedRunway = 'ALL';
       state.selectedStripCallsign = '';
       state.previewFlight = null;
+      state.previewRequestSeq += 1;
+      state.routeLookupInFlight = false;
+      state.routeLookupFlightId = null;
       state.airborneSeenMap.clear();
       els.airportPicker.classList.add('hidden');
       persist();
+      syncLoadingChrome();
       renderAll();
       await refreshAirportActivity();
     });
@@ -783,7 +840,12 @@ async function handleManualFlightAdd(codeRaw, dateRaw, context = {}) {
     return;
   }
 
-  showFeedback(`Looking up ${parsed.iataCode} (${date}) via live radar & route feeds…`);
+  const submitBtn = els.manualForm?.querySelector('button[type="submit"]');
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Adding…';
+  }
+  showFeedback(`Looking up ${parsed.iataCode} (${date}) via live radar & route feeds…`, false, { loading: true });
   try {
     const res = await lookupFlight(parsed.iataCode, date, state.settings, context);
     const flight = {
@@ -821,6 +883,11 @@ async function handleManualFlightAdd(codeRaw, dateRaw, context = {}) {
     upsertTrip(offlineTrip);
     showFeedback(`Saved ${parsed.iataCode} offline (${err.message}).`, true);
     renderAll();
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Add';
+    }
   }
 }
 
@@ -933,7 +1000,7 @@ async function runGoogleOAuthSync() {
   }
 
   closeCalendarModal();
-  showFeedback('Connecting to Google Calendar (read-only)…');
+  showFeedback('Connecting to Google Calendar (read-only)…', false, { loading: true });
   try {
     const imported = await syncFlightsFromGoogleCalendar(clientId);
     await importResolvedCalendarFlights(imported, 'Google Calendar OAuth');
@@ -950,7 +1017,7 @@ async function handleGoogleCalendarSync() {
   }
 
   if (state.settings.googleIcsUrl) {
-    showFeedback('Syncing Google Calendar (.ics feed, zero API keys)…');
+    showFeedback('Syncing Google Calendar (.ics feed, zero API keys)…', false, { loading: true });
     try {
       const imported = await fetchFlightsFromIcsUrl(state.settings.googleIcsUrl);
       await importResolvedCalendarFlights(imported, 'Google Calendar');
@@ -1210,7 +1277,7 @@ function bindEvents() {
     state.settings.googleIcsUrl = icsUrl;
     persist();
     closeCalendarModal();
-    showFeedback('Syncing Google Calendar (.ics feed)…');
+    showFeedback('Syncing Google Calendar (.ics feed)…', false, { loading: true });
     try {
       const imported = await fetchFlightsFromIcsUrl(icsUrl);
       await importResolvedCalendarFlights(imported, 'Google Calendar');

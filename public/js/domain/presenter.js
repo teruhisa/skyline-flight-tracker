@@ -205,9 +205,17 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     };
   });
 
+  const isInitialLoading = Boolean(state.airportLoading && !state.airportActivity);
+  const isRefreshing = Boolean(state.radarPollInFlight || state.airportLoading);
+
   return {
     schema: 'uibuilder.v1',
     screen: 'airport_radar',
+    isInitialLoading,
+    isRefreshing,
+    loadingMessage: airport
+      ? `Fetching live flights near ${airport.iata}…`
+      : 'Locating nearest airport…',
     header: {
       title: airport ? `${airport.iata} · ${airport.city}` : 'Locate Primary Airport',
       subtitle: airport
@@ -275,9 +283,15 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     nowMs,
   });
 
+  const isLoadingRoute = Boolean(
+    state.routeLookupInFlight &&
+      (!state.routeLookupFlightId || state.routeLookupFlightId === flight.id)
+  );
+
   return {
     schema: 'uibuilder.v1',
     screen: 'flight_detail',
+    isLoadingRoute,
     flightId: flight.id,
     flightCode: flight.flightCode,
     icaoCode: flight.icaoCode || flight.flightCode,

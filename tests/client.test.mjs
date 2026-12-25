@@ -20,9 +20,9 @@ import {
 } from '../public/js/client/tileCacheManager.js';
 import { getCurrentLocationOnce, GpsWatcher } from '../public/js/client/gpsTracker.js';
 import { syncFlightsFromGoogleCalendar } from '../public/js/client/googleCalendarClient.js';
-import { renderFlightDetailCard } from '../public/js/client/sduiRenderer.js';
+import { renderAirportView, renderFlightDetailCard } from '../public/js/client/sduiRenderer.js';
 import { SheetCurtainController } from '../public/js/client/sheetCurtain.js';
-import { buildFlightDetailViewModel } from '../public/js/domain/presenter.js';
+import { buildAirportViewModel, buildFlightDetailViewModel } from '../public/js/domain/presenter.js';
 import { findAirportByCode } from '../public/js/domain/airportLocator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -645,6 +645,61 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   assert.equal(container.innerHTML.includes('<b>San Francisco</b>'), false);
   assert.equal(container.innerHTML.includes('<svg/onload=1>'), false);
   assert.ok(container.innerHTML.includes('&lt;script&gt;'));
+
+  // Loading indicators: initial airport radar skeleton, refresh badge, and route lookup spinner
+  const loadingAirportVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: null,
+    airportLoading: true,
+    radarPollInFlight: true,
+    settings: { commercialOnly: true },
+  });
+  assert.equal(loadingAirportVm.isInitialLoading, true);
+  assert.equal(loadingAirportVm.isRefreshing, true);
+
+  const airportEls = {
+    airportTitle: { textContent: '' },
+    airportSubtitle: { textContent: '' },
+    activityChips: { innerHTML: '', querySelectorAll: () => [] },
+    runwayBar: { innerHTML: '', querySelectorAll: () => [] },
+    activityMeta: { innerHTML: '' },
+    activityList: { innerHTML: '' },
+  };
+  renderAirportView(loadingAirportVm, airportEls, {
+    onFilterChange: () => {},
+    onRunwayChange: () => {},
+    onTrackCallsign: () => {},
+  });
+  assert.ok(airportEls.activityList.innerHTML.includes('data-testid="airport-loading-indicator"'));
+  assert.ok(airportEls.activityList.innerHTML.includes('Fetching live flights near SFO'));
+  assert.ok(airportEls.activityMeta.innerHTML.includes('Fetching live radar'));
+
+  const refreshingAirportVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: { takingOff: [], taxiing: [], approaching: [], ground: [], counts: { ground: 0 } },
+    airportUpdatedAt: '2026-12-24T22:07:00Z',
+    airportLoading: false,
+    radarPollInFlight: true,
+    settings: { commercialOnly: true },
+  });
+  assert.equal(refreshingAirportVm.isInitialLoading, false);
+  assert.equal(refreshingAirportVm.isRefreshing, true);
+  renderAirportView(refreshingAirportVm, airportEls, {
+    onFilterChange: () => {},
+    onRunwayChange: () => {},
+    onTrackCallsign: () => {},
+  });
+  assert.ok(airportEls.activityMeta.innerHTML.includes('data-testid="radar-refresh-indicator"'));
+
+  const loadingRouteVm = buildFlightDetailViewModel(
+    flight,
+    { localTimeZone: 'America/Los_Angeles', routeLookupInFlight: true, routeLookupFlightId: flight.id },
+    Date.parse('2026-12-24T22:07:00Z')
+  );
+  assert.equal(loadingRouteVm.isLoadingRoute, true);
+  renderFlightDetailCard(loadingRouteVm, container, {});
+  assert.ok(container.innerHTML.includes('data-testid="route-loading-indicator"'));
+  assert.ok(container.innerHTML.includes('Fetching route'));
 });
 
 test('SheetCurtainController: programmatic expand lock & async wheel timer cancellation', async () => {

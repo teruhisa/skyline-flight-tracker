@@ -59,11 +59,51 @@ export function renderAirportView(vm, elements, handlers) {
     });
   }
 
-  const updatedLabel = vm.header.updatedAt
-    ? `Live ${new Date(vm.header.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-    : 'Not polled yet';
+  const updatedLabel = vm.isInitialLoading
+    ? 'Fetching live radar…'
+    : vm.header.updatedAt
+      ? `Live ${new Date(vm.header.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+      : 'Not polled yet';
   const cadenceLabel = vm.header.liveCadenceLabel || (vm.header.provider ? `Feed: ${vm.header.provider}` : '');
-  elements.activityMeta.innerHTML = `<span>${escapeHtml(updatedLabel)}</span><span>${escapeHtml(cadenceLabel)}</span>`;
+  const refreshingBadge =
+    vm.isRefreshing && !vm.isInitialLoading
+      ? `<span class="meta-refreshing" data-testid="radar-refresh-indicator"><span class="braun-spinner braun-spinner-xs" aria-hidden="true"></span>Updating</span>`
+      : '';
+  elements.activityMeta.innerHTML = `<span class="meta-left">${escapeHtml(updatedLabel)}${refreshingBadge}</span><span>${escapeHtml(cadenceLabel)}</span>`;
+
+  if (vm.isInitialLoading && !vm.rows.length) {
+    elements.activityList.innerHTML = `
+      <div class="atc-strip-bay atc-loading-bay" data-testid="airport-loading-indicator" role="status" aria-live="polite" aria-busy="true">
+        <div class="atc-loading-header">
+          <span class="braun-spinner" aria-hidden="true"></span>
+          <span class="mono atc-loading-text">${escapeHtml(vm.loadingMessage || 'Fetching live flights…')}</span>
+        </div>
+        <div class="radar-sweep-track" aria-hidden="true"><div class="radar-sweep-bar"></div></div>
+        ${[0, 1, 2]
+          .map(
+            () => `
+          <div class="atc-skeleton-strip" aria-hidden="true">
+            <div class="atc-bar"></div>
+            <div class="atc-cell">
+              <div class="skel-line skel-w-lg"></div>
+              <div class="skel-line skel-w-sm"></div>
+            </div>
+            <div class="atc-rule"></div>
+            <div class="atc-cell">
+              <div class="skel-line skel-w-md"></div>
+              <div class="skel-line skel-w-sm"></div>
+            </div>
+            <div class="atc-rule"></div>
+            <div class="atc-cell atc-cell-metric">
+              <div class="skel-line skel-w-md skel-right"></div>
+              <div class="skel-line skel-w-sm skel-right"></div>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>`;
+    return;
+  }
 
   if (!vm.rows.length) {
     elements.activityList.innerHTML = `<div class="empty-state">${escapeHtml(vm.emptyMessage)}</div>`;
@@ -189,6 +229,17 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
     verticalRateFpm: vm.verticalRateFpm,
   });
 
+  const routeLoadingHtml = vm.isLoadingRoute
+    ? `
+    <div class="r2-route-loading" data-testid="route-loading-indicator" role="status" aria-live="polite" aria-busy="true">
+      <div class="r2-route-loading-row">
+        <span class="braun-spinner braun-spinner-xs" aria-hidden="true"></span>
+        <span class="mono">Fetching route &amp; schedule…</span>
+      </div>
+      <div class="radar-sweep-track" aria-hidden="true"><div class="radar-sweep-bar"></div></div>
+    </div>`
+    : '';
+
   container.innerHTML = `
     <!-- R2 Recessed ATC Flight Strip Header -->
     <div class="r2-strip-bay" data-testid="r2-flight-ledger">
@@ -199,13 +250,14 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
           <div class="r2-strip-titles">
             <div class="r2-strip-top mono">
               <strong>${escapeHtml(vm.flightCode)}</strong>
-              <span class="r2-strip-route">${escapeHtml(vm.route.originIata)} → ${escapeHtml(vm.route.destIata)}</span>
+              <span class="r2-strip-route ${vm.isLoadingRoute && (vm.route.originIata === 'TBD' || vm.route.destIata === 'TBD') ? 'is-shimmer' : ''}">${escapeHtml(vm.route.originIata)} → ${escapeHtml(vm.route.destIata)}</span>
             </div>
             <div class="r2-strip-sub mono">${escapeHtml(statusParts.join(' · '))}</div>
           </div>
         </div>
         <div class="r2-strip-cta">${headerRight}</div>
       </div>
+      ${routeLoadingHtml}
     </div>
 
     ${dualClockHtml}

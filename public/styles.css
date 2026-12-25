@@ -1973,3 +1973,203 @@ code {
 .r2-utility-body .manual-form {
   margin-bottom: 8px;
 }
+
+/* ==========================================================================
+   Braun Atelier Flight Data Loading Indicators
+   ========================================================================== */
+@keyframes braunSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes radarSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+@keyframes braunPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+@keyframes livePulseFetching {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.45;
+  }
+}
+
+.braun-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(24, 23, 21, 0.16);
+  border-top-color: var(--accent);
+  animation: braunSpin 720ms linear infinite;
+  flex-shrink: 0;
+}
+
+.braun-spinner-xs {
+  width: 11px;
+  height: 11px;
+  border-width: 1.75px;
+}
+
+.radar-sweep-track {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(24, 23, 21, 0.1);
+  overflow: hidden;
+}
+
+.radar-sweep-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: radarSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.map-fab.is-loading .flat-ui-icon {
+  animation: braunSpin 850ms linear infinite;
+}
+
+.map-overlay-top-left.is-loading .live-pulse {
+  animation: livePulseFetching 950ms ease-in-out infinite;
+}
+
+.meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meta-refreshing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.toast-inline.loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.atc-loading-bay {
+  gap: 7px;
+}
+
+.atc-loading-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 3px 0;
+}
+
+.atc-loading-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+}
+
+.atc-skeleton-strip {
+  display: grid;
+  grid-template-columns: 5px 1.25fr 1px 0.88fr 1px 0.88fr;
+  align-items: stretch;
+  background: var(--surface);
+  border: 1px solid rgba(24, 23, 21, 0.12);
+  border-radius: 7px;
+  overflow: hidden;
+  cursor: default;
+  pointer-events: none;
+  min-height: 46px;
+}
+
+.atc-skeleton-strip .atc-bar {
+  background: rgba(217, 83, 30, 0.35);
+}
+
+.skel-line {
+  height: 9px;
+  border-radius: 4px;
+  background: rgba(24, 23, 21, 0.11);
+  animation: braunPulse 1.3s ease-in-out infinite;
+}
+
+.skel-line + .skel-line {
+  margin-top: 6px;
+  height: 7px;
+  background: rgba(24, 23, 21, 0.07);
+}
+
+.skel-w-lg {
+  width: 72%;
+}
+
+.skel-w-md {
+  width: 62%;
+}
+
+.skel-w-sm {
+  width: 44%;
+}
+
+.skel-right {
+  margin-left: auto;
+}
+
+.r2-route-loading {
+  margin-top: 6px;
+  padding: 6px 9px 7px;
+  background: var(--surface);
+  border: 1px solid rgba(24, 23, 21, 0.12);
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.r2-route-loading-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.r2-strip-route.is-shimmer {
+  animation: braunPulse 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .braun-spinner,
+  .radar-sweep-bar,
+  .map-fab.is-loading .flat-ui-icon,
+  .map-overlay-top-left.is-loading .live-pulse,
+  .skel-line,
+  .r2-strip-route.is-shimmer {
+    animation: none !important;
+  }
+}
