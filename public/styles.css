@@ -66,15 +66,15 @@ body {
   z-index: 20;
 }
 
-/* iOS Home Screen standalone PWA: guarantee clean top clearance below Dynamic Island / system status-bar blur */
+/* iOS Home Screen standalone PWA: subtle extra top clearance without over-padding */
 @media (display-mode: standalone) {
   .topbar {
-    padding-top: calc(max(var(--safe-top), 54px) + 10px);
+    padding-top: calc(max(var(--safe-top), 12px) + 8px);
   }
 }
 
 html.ios-standalone .topbar {
-  padding-top: calc(max(var(--safe-top), 54px) + 10px);
+  padding-top: calc(max(var(--safe-top), 12px) + 8px);
 }
 
 .brand {
