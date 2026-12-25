@@ -339,49 +339,48 @@ export async function fetchNearbyAircraft(
 export async function fetchLiveAircraftByCallsigns(candidates, fetchFn = fetch, options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 5000;
   const targets = selectAdsbCallsigns(candidates);
+  if (!targets.length) return null;
 
-  for (const callsign of targets) {
-    const cacheKey = `live:${callsign}`;
-    const cached = getCached(cacheKey);
-    if (cached.hit) {
-      if (cached.value) return cached.value;
-      continue;
-    }
+  // Query all candidate callsigns (e.g. KAL24,KAL024) in a SINGLE comma-separated request
+  // so adsb.lol/adsb.fi return padded callsigns in 1 hit without tripping adsb.fi's 1 req/s limit.
+  const joined = targets.join(',');
+  const cacheKey = `live:${joined}`;
+  const cached = getCached(cacheKey);
+  if (cached.hit) return cached.value;
 
-    const safe = encodeURIComponent(callsign);
-    const urls = [
-      {
-        name: 'adsb.lol',
-        url: `https://api.adsb.lol/v2/callsign/${safe}`,
-        extract: (d) => (Array.isArray(d?.ac) ? d.ac : []),
-      },
-      {
-        name: 'adsb.fi',
-        url: `https://opendata.adsb.fi/api/v2/callsign/${safe}`,
-        extract: (d) => (Array.isArray(d?.aircraft) ? d.aircraft : Array.isArray(d?.ac) ? d.ac : []),
-      },
-    ];
-    let found = null;
-    for (const p of urls) {
-      if (isProviderCoolingDown(p.name)) continue;
-      const res = await fetchJsonWithTimeout(p.url, fetchFn, timeoutMs);
-      if (res.ok && res.data) {
-        maybeCooldownLowQuota(p.name, res);
-        const list = p.extract(res.data);
-        if (list.length > 0) {
-          found = { provider: p.name, raw: list[0], fetchedAt: new Date().toISOString() };
-        }
-        // Stop on first healthy ADS-B provider response (don't double-query adsb.fi when adsb.lol cleanly returned [])
-        break;
-      } else {
-        applyFailureCooldown(p.name, res);
+  const safeJoined = targets.map((c) => encodeURIComponent(c)).join(',');
+  const urls = [
+    {
+      name: 'adsb.lol',
+      url: `https://api.adsb.lol/v2/callsign/${safeJoined}`,
+      extract: (d) => (Array.isArray(d?.ac) ? d.ac : []),
+    },
+    {
+      name: 'adsb.fi',
+      url: `https://opendata.adsb.fi/api/v2/callsign/${safeJoined}`,
+      extract: (d) => (Array.isArray(d?.aircraft) ? d.aircraft : Array.isArray(d?.ac) ? d.ac : []),
+    },
+  ];
+
+  let found = null;
+  for (const p of urls) {
+    if (isProviderCoolingDown(p.name)) continue;
+    const res = await fetchJsonWithTimeout(p.url, fetchFn, timeoutMs);
+    if (res.ok && res.data) {
+      maybeCooldownLowQuota(p.name, res);
+      const list = p.extract(res.data);
+      if (list.length > 0) {
+        found = { provider: p.name, raw: list[0], fetchedAt: new Date().toISOString() };
       }
+      // Stop on first healthy ADS-B provider response (don't double-query adsb.fi when adsb.lol cleanly returned [])
+      break;
+    } else {
+      applyFailureCooldown(p.name, res);
     }
-
-    setCached(cacheKey, found, LIVE_CALLSIGN_TTL_MS);
-    if (found) return found;
   }
-  return null;
+
+  setCached(cacheKey, found, LIVE_CALLSIGN_TTL_MS);
+  return found;
 }
 
 export async function fetchRouteByCallsigns(candidates, fetchFn = fetch, options = {}) {

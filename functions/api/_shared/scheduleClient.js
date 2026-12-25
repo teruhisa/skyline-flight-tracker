@@ -37,7 +37,51 @@ async function fetchWithTimeout(url, fetchFn, timeoutMs = 6500) {
   }
 }
 
+const METERS_TO_FEET = 3.28084;
+const KMH_TO_KNOTS = 0.539957;
+const MPS_TO_FPM = 196.8504;
+
+function toFinite(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 function mapAirlabsRecord(r) {
+  const lat = toFinite(r.lat);
+  const lon = toFinite(r.lng ?? r.lon);
+  const altM = toFinite(r.alt);
+  const speedKmh = toFinite(r.speed);
+  const dir = toFinite(r.dir);
+  const vSpeedMps = toFinite(r.v_speed);
+  const statusLower = String(r.status || '').trim().toLowerCase();
+  const altFt = altM !== null ? Math.round(altM * METERS_TO_FEET) : null;
+  const onGround =
+    statusLower === 'landed' ||
+    statusLower === 'scheduled' ||
+    (altFt !== null && altFt <= 50 && (speedKmh === null || speedKmh < 80));
+
+  const livePosition =
+    lat !== null && lon !== null && (lat !== 0 || lon !== 0)
+      ? {
+          hex: r.hex ? String(r.hex).trim().toLowerCase() : null,
+          callsign: r.flight_icao || r.flight_iata || null,
+          iataCode: r.flight_iata || null,
+          icaoCode: r.flight_icao || null,
+          registration: r.reg_number || null,
+          aircraftType: r.aircraft_icao || null,
+          lat,
+          lon,
+          altFt: onGround ? 0 : altFt,
+          groundSpeedKt: speedKmh !== null ? Math.round(speedKmh * KMH_TO_KNOTS) : null,
+          headingDeg: dir !== null ? Math.round(dir) : null,
+          verticalRateFpm: vSpeedMps !== null ? Math.round(vSpeedMps * MPS_TO_FPM) : 0,
+          onGround,
+          provider: 'airlabs',
+          updatedAt: new Date().toISOString(),
+        }
+      : null;
+
   return {
     provider: 'airlabs',
     status: r.status || null,
@@ -55,6 +99,7 @@ function mapAirlabsRecord(r) {
     delayMin: r.delayed ?? r.arr_delayed ?? r.dep_delayed ?? null,
     originIata: r.dep_iata || null,
     destIata: r.arr_iata || null,
+    livePosition,
   };
 }
 

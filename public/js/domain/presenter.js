@@ -401,11 +401,12 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
       ? state.lastUnitedTelemetry
       : null;
 
-  // Prefer live airport radar match if this flight is currently visible on the airport radar,
+  // Prefer live airport radar match (including climbing overflights within 25 NM) if visible on radar,
   // and always ensure liveAdsb carries a valid updatedAt timestamp so Tier 2 LIVE_ADSB is not skipped!
   const matchedAirportAc =
     state.airportActivity && flight.flightCode
-      ? resolveSelectedAirportAircraft(state.airportActivity, flight.flightCode)
+      ? resolveSelectedAirportAircraft(state.airportActivity, flight.flightCode) ||
+        resolveSelectedAirportAircraft({ takingOff: state.airportActivity.overflight || [] }, flight.flightCode)
       : null;
   const rawAdsb = matchedAirportAc || flight.liveAdsb || null;
   const stampedAdsb = rawAdsb

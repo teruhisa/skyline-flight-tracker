@@ -148,58 +148,62 @@ export function createMockFetch(options = {}) {
       if (pathname.startsWith('/v2/lat/39.8561/lon/-104.6737/dist/')) {
         return new Response('Service Unavailable', { status: 503 });
       }
-      if (pathname === '/v2/callsign/UAL1947') {
-        return jsonRes({
-          ac: [
-            {
-              hex: 'a19470',
-              flight: 'UAL1947 ',
-              lat: 39.2,
-              lon: -110.4,
-              alt_baro: 35000,
-              baro_rate: 1200,
-              gs: 485,
-              track: 82,
-              t: 'B739',
-            },
-          ],
-        });
-      }
-      if (pathname === '/v2/callsign/DAL1421') {
-        return jsonRes({
-          ac: [
-            {
-              hex: 'a45051',
-              flight: 'DAL1421 ',
-              lat: 37.388,
-              lon: -122.365,
-              alt_baro: 13400,
-              baro_rate: 2750,
-              gs: 368,
-              track: 148,
-              t: 'B738',
-            },
-          ],
-        });
-      }
-      if (pathname === '/v2/callsign/JAL1') {
-        return jsonRes({
-          ac: [
-            {
-              hex: 'a00001',
-              flight: 'JAL1    ',
-              lat: 43.2,
-              lon: -165.4,
-              alt_baro: 36000,
-              baro_rate: 0,
-              gs: 492,
-              track: 298,
-              t: 'B77W',
-            },
-          ],
-        });
-      }
       if (pathname.startsWith('/v2/callsign/')) {
+        const requested = decodeURIComponent(pathname.slice('/v2/callsign/'.length))
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean);
+        if (requested.includes('UAL1947')) {
+          return jsonRes({
+            ac: [
+              {
+                hex: 'a19470',
+                flight: 'UAL1947 ',
+                lat: 39.2,
+                lon: -110.4,
+                alt_baro: 35000,
+                baro_rate: 1200,
+                gs: 485,
+                track: 82,
+                t: 'B739',
+              },
+            ],
+          });
+        }
+        if (requested.includes('DAL1421')) {
+          return jsonRes({
+            ac: [
+              {
+                hex: 'a45051',
+                flight: 'DAL1421 ',
+                lat: 37.388,
+                lon: -122.365,
+                alt_baro: 13400,
+                baro_rate: 2750,
+                gs: 368,
+                track: 148,
+                t: 'B738',
+              },
+            ],
+          });
+        }
+        if (requested.includes('JAL1') || requested.includes('JAL001')) {
+          return jsonRes({
+            ac: [
+              {
+                hex: 'a00001',
+                flight: 'JAL1    ',
+                lat: 43.2,
+                lon: -165.4,
+                alt_baro: 36000,
+                baro_rate: 0,
+                gs: 492,
+                track: 298,
+                t: 'B77W',
+              },
+            ],
+          });
+        }
         return jsonRes({ ac: [] });
       }
     }

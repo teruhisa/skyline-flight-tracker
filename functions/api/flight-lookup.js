@@ -114,6 +114,7 @@ export async function onRequestGet(context) {
   });
 
   const effectiveSchedule = resolved.scheduleValid === false ? null : schedule;
+  const effectiveLiveAdsb = liveAdsb || effectiveSchedule?.livePosition || null;
 
   const payload = {
     ok: true,
@@ -131,12 +132,12 @@ export async function onRequestGet(context) {
       rejectedRoute: resolved.rejectedRoute,
       departureIso: effectiveSchedule?.departureTime || null,
       arrivalIso: effectiveSchedule?.arrivalTime || null,
-      liveAdsb,
+      liveAdsb: effectiveLiveAdsb,
       schedule: effectiveSchedule,
     },
     sources: {
       route: resolved.routeSource,
-      live: liveRaw?.provider || null,
+      live: effectiveLiveAdsb?.provider || null,
       schedule: effectiveSchedule?.provider || null,
     },
   };

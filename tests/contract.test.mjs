@@ -891,3 +891,110 @@ test('API contract: /api/flight-lookup rejects stale landed inbound leg (DL2006 
     }
   );
 });
+
+test('API contract: KE24 queries padded callsign (KAL24,KAL024) in 1 ADS-B request & falls back to AirLabs livePosition', async () => {
+  // Case 1: adsb.lol returns 429 -> adsb.fi is called ONCE with comma-separated KAL24,KAL024 and finds KAL024
+  let adsbFiHits = 0;
+  let adsbFiPath = '';
+  clearAdsbCache();
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(`${baseUrl}/api/flight-lookup?code=KE24`);
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(adsbFiHits, 1, 'adsb.fi must be called exactly once with comma-separated callsigns');
+      assert.equal(adsbFiPath, '/api/v2/callsign/KAL24,KAL024');
+      assert.equal(json.flight.liveAdsb.callsign, 'KAL024');
+      assert.equal(json.flight.liveAdsb.registration, 'HL8572');
+      assert.equal(json.flight.liveAdsb.altFt, 29350);
+      assert.equal(json.sources.live, 'adsb.fi');
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://api.adsb.lol' && parsed.pathname.startsWith('/v2/callsign/')) {
+            return new Response('Rate limited', { status: 429 });
+          }
+          if (parsed.origin === 'https://opendata.adsb.fi' && parsed.pathname.startsWith('/api/v2/callsign/')) {
+            adsbFiHits += 1;
+            adsbFiPath = parsed.pathname;
+            return new Response(
+              JSON.stringify({
+                ac: [
+                  {
+                    hex: '71c572',
+                    flight: 'KAL024  ',
+                    r: 'HL8572',
+                    t: 'B78X',
+                    lat: 41.2,
+                    lon: -130.5,
+                    alt_baro: 29350,
+                    gs: 422,
+                    track: 320,
+                    baro_rate: 700,
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+
+  // Case 2: Free ADS-B unavailable -> AirLabs /v9/flight live lat/lng populates flight.liveAdsb cleanly
+  clearAdsbCache();
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(`${baseUrl}/api/flight-lookup?code=KE24`, {
+        headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' },
+      });
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(json.flight.origin.iata, 'SFO');
+      assert.equal(json.flight.destination.iata, 'ICN');
+      assert.equal(json.flight.liveAdsb.provider, 'airlabs');
+      assert.equal(json.flight.liveAdsb.lat, 42.15);
+      assert.equal(json.flight.liveAdsb.lon, -132.4);
+      assert.ok(json.flight.liveAdsb.altFt > 30000);
+      assert.equal(json.sources.live, 'airlabs');
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (
+            (parsed.origin === 'https://api.adsb.lol' || parsed.origin === 'https://opendata.adsb.fi') &&
+            parsed.pathname.includes('/callsign/')
+          ) {
+            return new Response('Rate limited', { status: 429 });
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/flight') {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  status: 'en-route',
+                  flight_iata: 'KE24',
+                  flight_icao: 'KAL024',
+                  dep_iata: 'SFO',
+                  arr_iata: 'ICN',
+                  reg_number: 'HL8572',
+                  aircraft_icao: 'B78X',
+                  lat: 42.15,
+                  lng: -132.4,
+                  alt: 9750,
+                  speed: 780,
+                  dir: 318,
+                  v_speed: 3.5,
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});
