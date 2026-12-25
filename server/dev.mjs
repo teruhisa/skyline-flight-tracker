@@ -20,7 +20,7 @@ export const STATIC_SECURITY_HEADERS = Object.freeze({
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'geolocation=(self), camera=(), microphone=(), payment=(), usb=()',
   'Content-Security-Policy':
-    "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://server.arcgisonline.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.fr; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://server.arcgisonline.com https://*.tile.openstreetmap.fr; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
 });
 
 /**

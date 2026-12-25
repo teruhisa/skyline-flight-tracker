@@ -1,4 +1,5 @@
 import {
+  AIRPORT_HOT_TILE_TEMPLATE,
   DEFAULT_LABEL_TILE_TEMPLATE,
   DEFAULT_TILE_TEMPLATE,
 } from '../domain/tileCachePlanner.js';
@@ -157,6 +158,10 @@ export class MapController {
   constructor(containerId) {
     this.containerId = containerId;
     this.map = null;
+    this.airportTileLayer = null;
+    this.routeTileLayer = null;
+    this.routeLabelLayer = null;
+    this.activeTileMode = null;
     this.radarStaticLayer = null;
     this.radarLayer = null;
     this.flightLayer = null;
@@ -196,21 +201,32 @@ export class MapController {
     }).setView([defaultLat, defaultLon], AIRPORT_RUNWAY_ZOOM);
     this.map.attributionControl?.setPrefix(false);
 
-    window.L.tileLayer(DEFAULT_TILE_TEMPLATE, {
+    this.airportTileLayer = window.L.tileLayer(AIRPORT_HOT_TILE_TEMPLATE, {
+      subdomains: 'abc',
+      maxNativeZoom: 18,
+      maxZoom: 18,
+      minZoom: 2,
+      crossOrigin: true,
+      attribution: '© OpenStreetMap · HOT',
+    });
+
+    this.routeTileLayer = window.L.tileLayer(DEFAULT_TILE_TEMPLATE, {
       maxNativeZoom: 15,
       maxZoom: 16,
       minZoom: 2,
       crossOrigin: true,
       attribution: 'Tiles © Esri',
-    }).addTo(this.map);
+    });
 
-    window.L.tileLayer(DEFAULT_LABEL_TILE_TEMPLATE, {
+    this.routeLabelLayer = window.L.tileLayer(DEFAULT_LABEL_TILE_TEMPLATE, {
       maxNativeZoom: 15,
       maxZoom: 16,
       minZoom: 2,
       crossOrigin: true,
       opacity: 0.88,
-    }).addTo(this.map);
+    });
+
+    this._syncBaseTiles('airport');
 
     this.radarStaticLayer = window.L.layerGroup().addTo(this.map);
     this.radarLayer = window.L.layerGroup().addTo(this.map);
@@ -247,6 +263,35 @@ export class MapController {
         }
       }
     });
+  }
+
+  _syncBaseTiles(mode) {
+    if (!this.map || this.activeTileMode === mode) return;
+    this.activeTileMode = mode;
+    const el = this.map.getContainer?.();
+    if (mode === 'flight') {
+      if (this.airportTileLayer && this.map.hasLayer(this.airportTileLayer)) {
+        this.map.removeLayer(this.airportTileLayer);
+      }
+      if (this.routeTileLayer && !this.map.hasLayer(this.routeTileLayer)) {
+        this.routeTileLayer.addTo(this.map);
+      }
+      if (this.routeLabelLayer && !this.map.hasLayer(this.routeLabelLayer)) {
+        this.routeLabelLayer.addTo(this.map);
+      }
+      if (el) el.dataset.mapTiles = 'route-esri';
+    } else {
+      if (this.routeTileLayer && this.map.hasLayer(this.routeTileLayer)) {
+        this.map.removeLayer(this.routeTileLayer);
+      }
+      if (this.routeLabelLayer && this.map.hasLayer(this.routeLabelLayer)) {
+        this.map.removeLayer(this.routeLabelLayer);
+      }
+      if (this.airportTileLayer && !this.map.hasLayer(this.airportTileLayer)) {
+        this.airportTileLayer.addTo(this.map);
+      }
+      if (el) el.dataset.mapTiles = 'airport-hot';
+    }
   }
 
   getZoom() {
@@ -318,6 +363,7 @@ export class MapController {
     const airportChanged = this.radarContext?.airport?.iata !== airport.iata;
     const switchedMode = this.mode !== 'airport';
     this.mode = 'airport';
+    this._syncBaseTiles('airport');
     this.flightLayer.clearLayers();
     this.radarContext = { airport, activity, onAircraftSelect, options };
 
@@ -727,6 +773,7 @@ export class MapController {
     if (!this.map || !window.L || !flight) return;
     this._redrawing = true;
     this.mode = 'flight';
+    this._syncBaseTiles('flight');
     this.selectedAircraftHex = null;
     this.radarStaticLayer?.clearLayers();
     this.radarLayer.clearLayers();

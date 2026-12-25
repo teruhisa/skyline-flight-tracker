@@ -6,6 +6,11 @@ export const DEFAULT_TILE_TEMPLATE =
 export const DEFAULT_LABEL_TILE_TEMPLATE =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
 
+// High-contrast airfield taxiway/terrain tiles (OSM Humanitarian) for live Airport view;
+// Esri DEFAULT_TILE_TEMPLATE remains the offline route-pack source to honor OSM fair-use.
+export const AIRPORT_HOT_TILE_TEMPLATE =
+  'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png';
+
 export const TIER_DEFAULTS = Object.freeze({
   airportDetailedZooms: [10, 11, 12, 13],
   airportRadiusKm: 16,

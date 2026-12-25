@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'skyline-shell-v38';
+const SHELL_CACHE = 'skyline-shell-v39';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
 const MAX_RUNTIME_TILES = 250;
@@ -124,7 +124,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   // Map tiles: Cache-First across flight-tiles-* and bounded runtime tile cache
-  if (url.hostname === 'server.arcgisonline.com') {
+  if (
+    url.hostname === 'server.arcgisonline.com' ||
+    url.hostname.endsWith('.tile.openstreetmap.fr')
+  ) {
     event.respondWith(handleTileRequest(event, request));
     return;
   }

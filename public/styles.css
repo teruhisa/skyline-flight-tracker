@@ -235,9 +235,16 @@ html.ios-standalone .topbar {
   width: 44px;
 }
 
-/* Subtle warm-stone editorial toning on Positron map tiles */
-#map .leaflet-tile-pane {
-  filter: sepia(0.14) contrast(1.02) brightness(0.99);
+/* Warm-stone editorial toning on Esri offline route tiles */
+#map .leaflet-tile-pane,
+#map[data-map-tiles="route-esri"] .leaflet-tile-pane {
+  filter: sepia(0.14) contrast(1.06) brightness(0.99);
+}
+
+/* Reduced-color H2 Braun Airfield contrast (OSM Humanitarian):
+   silences loud reds/teals while keeping crisp luminance separation between taxiways, grass, and aprons */
+#map[data-map-tiles="airport-hot"] .leaflet-tile-pane {
+  filter: saturate(0.24) contrast(1.34) sepia(0.11) brightness(0.97);
 }
 
 .map-overlay-top-left {

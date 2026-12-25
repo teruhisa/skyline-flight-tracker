@@ -420,7 +420,7 @@ export async function launchHeadlessChrome({ baseUrl, fixedEpochMs = FIXED_E2E_E
         const parsedReq = new URL(reqUrl);
         if (
           parsedReq.hostname === 'server.arcgisonline.com' ||
-          parsedReq.hostname === 'pics.avs.io'
+          parsedReq.hostname.endsWith('.tile.openstreetmap.fr')
         ) {
           session.stubbedTileRequests += 1;
           await session.send('Fetch.fulfillRequest', {
