@@ -94,7 +94,13 @@ export function renderAirportView(vm, elements, handlers) {
     vm.isRefreshing && !vm.isInitialLoading
       ? `<span class="meta-refreshing" data-testid="radar-refresh-indicator">${renderAzimuthScopeSvg('sm')}<span>Updating</span></span>`
       : '';
-  elements.activityMeta.innerHTML = `<span class="meta-left">${escapeHtml(updatedLabel)}${refreshingBadge}</span><span>${escapeHtml(cadenceLabel)}</span>`;
+  const airlabsSwitchBack = vm.usingAirlabsRadar
+    ? `<button type="button" class="meta-source-btn mono" data-testid="btn-back-to-free-adsb">AirLabs · Use Free</button>`
+    : '';
+  elements.activityMeta.innerHTML = `<span class="meta-left">${escapeHtml(updatedLabel)}${refreshingBadge}</span><span class="meta-right">${airlabsSwitchBack || escapeHtml(cadenceLabel)}</span>`;
+  elements.activityMeta
+    .querySelector?.('[data-testid="btn-back-to-free-adsb"]')
+    ?.addEventListener('click', () => handlers.onUseFreeRadar?.());
 
   if (vm.isInitialLoading && !vm.rows.length) {
     elements.activityList.innerHTML = `
@@ -126,26 +132,38 @@ export function renderAirportView(vm, elements, handlers) {
   if (!vm.rows.length) {
     const es = vm.emptyState || { kind: 'empty', title: null, message: vm.emptyMessage, action: null };
     const isUnavailable = es.kind === 'unavailable';
-    const actionBtn = es.action
-      ? `<button type="button" class="pill-btn small-btn empty-state-btn" data-testid="empty-state-action" data-action-type="${escapeHtml(es.action.type)}"${es.action.filter ? ` data-action-filter="${escapeHtml(es.action.filter)}"` : ''}>${escapeHtml(es.action.label)}</button>`
-      : '';
+    const renderActionBtn = (act, testId, extraClass = '') =>
+      act
+        ? `<button type="button" class="pill-btn small-btn empty-state-btn ${extraClass}" data-testid="${testId}" data-action-type="${escapeHtml(act.type)}"${act.filter ? ` data-action-filter="${escapeHtml(act.filter)}"` : ''}>${escapeHtml(act.label)}</button>`
+        : '';
+    const primaryBtn = renderActionBtn(es.action, 'empty-state-action');
+    const secondaryBtn = renderActionBtn(es.secondaryAction, 'empty-state-secondary-action', 'accent');
+    const actionsRow =
+      primaryBtn || secondaryBtn
+        ? `<div class="empty-state-actions">${primaryBtn}${secondaryBtn}</div>`
+        : '';
     elements.activityList.innerHTML = `
       <div class="empty-state ${isUnavailable ? 'is-unavailable' : ''}" data-testid="airport-empty-state" data-empty-kind="${escapeHtml(es.kind || 'empty')}">
         ${es.title ? `<div class="empty-state-title mono">${escapeHtml(es.title)}</div>` : ''}
         <div class="empty-state-msg">${escapeHtml(es.message || vm.emptyMessage)}</div>
-        ${actionBtn}
+        ${actionsRow}
       </div>`;
-    const btn = elements.activityList.querySelector?.('[data-testid="empty-state-action"]');
-    if (btn && es.action) {
+    const bindAction = (sel, act) => {
+      const btn = elements.activityList.querySelector?.(sel);
+      if (!btn || !act) return;
       btn.addEventListener('click', () => {
-        if (es.action.type === 'retry') handlers.onRetryRadar?.();
-        else if (es.action.type === 'show_all') handlers.onShowAllTraffic?.();
-        else if (es.action.type === 'clear_runway') handlers.onRunwayChange?.('ALL');
-        else if (es.action.type === 'switch_filter' && es.action.filter) {
-          handlers.onFilterChange?.(es.action.filter);
+        if (act.type === 'retry') handlers.onRetryRadar?.();
+        else if (act.type === 'show_all') handlers.onShowAllTraffic?.();
+        else if (act.type === 'clear_runway') handlers.onRunwayChange?.('ALL');
+        else if (act.type === 'use_airlabs') handlers.onUseAirlabsRadar?.();
+        else if (act.type === 'use_free_adsb') handlers.onUseFreeRadar?.();
+        else if (act.type === 'switch_filter' && act.filter) {
+          handlers.onFilterChange?.(act.filter);
         }
       });
-    }
+    };
+    bindAction('[data-testid="empty-state-action"]', es.action);
+    bindAction('[data-testid="empty-state-secondary-action"]', es.secondaryAction);
     return;
   }
 

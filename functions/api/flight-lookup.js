@@ -73,9 +73,15 @@ export async function onRequestGet(context) {
     return respondFromCached(cachedRes, cors, SHARED_CACHE_CONTROL);
   }
 
+  // Skip live ADS-B transponder lookup for preview=1 OR flights more than ±1 day from today
+  const flightDayMs = Date.parse(`${flightDate}T12:00:00Z`);
+  const isWithinLiveWindow =
+    !Number.isFinite(flightDayMs) || Math.abs(flightDayMs - Date.now()) <= 36 * 60 * 60 * 1000;
+  const skipLiveAdsb = isPreview || !isWithinLiveWindow;
+
   const [route, liveRaw, schedule] = await Promise.all([
     fetchRouteByCallsigns(parsed.callsignCandidates, fetchFn),
-    isPreview ? Promise.resolve(null) : fetchLiveAircraftByCallsigns(parsed.callsignCandidates, fetchFn),
+    skipLiveAdsb ? Promise.resolve(null) : fetchLiveAircraftByCallsigns(parsed.callsignCandidates, fetchFn),
     usesAnyScheduleKey
       ? fetchOptionalSchedule(
           {

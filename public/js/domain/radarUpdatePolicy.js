@@ -10,8 +10,9 @@
 
 export const POLL_POLICY = Object.freeze({
   zoomedInMinZoom: 10,
-  airborneZoomedInMs: 12000,
+  airborneZoomedInMs: 15000,
   airborneZoomedOutMs: 25000,
+  airlabsPollMs: 30000,
   groundRefreshMs: 30000,
   idleStepDownAfterMs: 5 * 60 * 1000,
   idleStepDownMs: 30000,
@@ -26,10 +27,12 @@ export function getAirbornePollIntervalMs({
   isOnline = true,
   idleMs = 0,
   upstreamUnavailable = false,
+  radarSource = 'free',
 } = {}) {
   if (!isVisible || !isOnline || activeTab !== 'airport') return null;
   if (idleMs >= POLL_POLICY.idlePauseAfterMs) return null;
   if (upstreamUnavailable) return POLL_POLICY.outageBackoffMs;
+  if (radarSource === 'airlabs') return POLL_POLICY.airlabsPollMs;
   if (idleMs >= POLL_POLICY.idleStepDownAfterMs) return POLL_POLICY.idleStepDownMs;
   return Number(zoom) >= POLL_POLICY.zoomedInMinZoom
     ? POLL_POLICY.airborneZoomedInMs

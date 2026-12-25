@@ -8,11 +8,12 @@ import {
   respondFromCached,
   storeEdgeCache,
 } from './_shared/cors.js';
-import { fetchNearbyAircraft } from './_shared/adsbClient.js';
+import { fetchNearbyAircraft, fetchNearbyAircraftFromAirlabs } from './_shared/adsbClient.js';
 import { classifyAirportAircraft } from '../../public/js/domain/airportActivityClassifier.js';
 import { findAirportByCode, findPrimaryAirport } from '../../public/js/domain/airportLocator.js';
 
-const EDGE_CACHE_CONTROL = 'public, max-age=10, s-maxage=12';
+const EDGE_CACHE_CONTROL = 'public, max-age=12, s-maxage=15';
+const STALE_FALLBACK_TTL_SEC = 90;
 
 function quantizeRadiusNm(raw) {
   const n = Number(raw);
@@ -47,6 +48,12 @@ export async function onRequestGet(context) {
   const latParam = hasCoords ? Number(rawLat) : NaN;
   const lonParam = hasCoords ? Number(rawLon) : NaN;
   const radiusNm = quantizeRadiusNm(url.searchParams.get('radiusNm') || 25);
+  const providerParam = (url.searchParams.get('provider') || '').trim().toLowerCase();
+  const useAirlabs = providerParam === 'airlabs';
+  const clientAirlabsKey = (context.request.headers.get('X-Airlabs-Key') || '').trim();
+  const serverAirlabsKey = (context.env?.AIRLABS_KEY || '').trim();
+  const airlabsKey = clientAirlabsKey || serverAirlabsKey;
+  const hasByokKey = Boolean(clientAirlabsKey);
 
   let airport = iataParam ? findAirportByCode(iataParam) : null;
   if (
@@ -71,19 +78,51 @@ export async function onRequestGet(context) {
     );
   }
 
-  // Canonical PoP edge cache key derived from active zone origin (ignores raw lat/lon precision & junk params)
-  const edgeCache = getEdgeCache(context.env);
-  const canonicalCacheReq = new Request(
-    `${url.origin}/__cache/v1/airport-activity?iata=${airport.iata}&radiusNm=${radiusNm}`
-  );
-  const cachedRes = await matchEdgeCache(edgeCache, canonicalCacheReq);
-  if (cachedRes) {
-    return respondFromCached(cachedRes, cors, EDGE_CACHE_CONTROL);
+  if (useAirlabs && !airlabsKey) {
+    return jsonResponse(
+      { error: 'Add an AirLabs API key in Settings to use AirLabs live radar.' },
+      400,
+      { 'Cache-Control': 'no-store' },
+      cors
+    );
   }
 
-  const upstream = await fetchNearbyAircraft(airport.lat, airport.lon, radiusNm, fetchFn);
+  // Bypass PoP cache when a client passes a personal BYOK AirLabs key (zero cross-user leakage);
+  // cache free ADS-B (12s) and shared server-key AirLabs (30s) under active zone origin.
+  const edgeCache = useAirlabs && hasByokKey ? null : getEdgeCache(context.env);
+  const cacheProviderTag = useAirlabs ? '&provider=airlabs' : '';
+  const canonicalCacheReq = new Request(
+    `${url.origin}/__cache/v1/airport-activity?iata=${airport.iata}&radiusNm=${radiusNm}${cacheProviderTag}`
+  );
+  const staleCacheReq = !useAirlabs
+    ? new Request(
+        `${url.origin}/__cache/v1/airport-activity-stale?iata=${airport.iata}&radiusNm=${radiusNm}`
+      )
+    : null;
+  const cacheControlHeader = useAirlabs
+    ? hasByokKey
+      ? 'private, no-store'
+      : 'public, max-age=25, s-maxage=30'
+    : EDGE_CACHE_CONTROL;
+
+  const cachedRes = await matchEdgeCache(edgeCache, canonicalCacheReq);
+  if (cachedRes) {
+    return respondFromCached(cachedRes, cors, cacheControlHeader);
+  }
+
+  const upstream = useAirlabs
+    ? await fetchNearbyAircraftFromAirlabs(airport.lat, airport.lon, radiusNm, airlabsKey, fetchFn)
+    : await fetchNearbyAircraft(airport.lat, airport.lon, radiusNm, fetchFn);
   const classified = classifyAirportAircraft(upstream.aircraft, airport);
   const isHealthy = upstream.provider !== 'unavailable' && !upstream.error;
+
+  // Stale-if-error PoP fallback: if free ADS-B briefly throttles, serve last healthy <90s snapshot
+  if (!isHealthy && edgeCache && staleCacheReq) {
+    const staleRes = await matchEdgeCache(edgeCache, staleCacheReq);
+    if (staleRes) {
+      return respondFromCached(staleRes, cors, 'no-store');
+    }
+  }
 
   const payload = {
     ok: true,
@@ -95,20 +134,32 @@ export async function onRequestGet(context) {
   };
 
   if (edgeCache && isHealthy) {
-    const cacheable = new Response(JSON.stringify({ ...payload, cached: true }), {
+    const ttl = useAirlabs ? 30 : 15;
+    const cachedBody = JSON.stringify({ ...payload, cached: true });
+    const cacheable = new Response(cachedBody, {
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'public, max-age=12',
+        'Cache-Control': `public, max-age=${ttl}`,
       },
     });
     await storeEdgeCache(edgeCache, canonicalCacheReq, cacheable, context);
+    if (staleCacheReq) {
+      const staleCopy = new Response(cachedBody, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': `public, max-age=${STALE_FALLBACK_TTL_SEC}`,
+        },
+      });
+      await storeEdgeCache(edgeCache, staleCacheReq, staleCopy, context);
+    }
   }
 
   return jsonResponse(
     payload,
     200,
-    { 'Cache-Control': isHealthy ? EDGE_CACHE_CONTROL : 'no-store' },
+    { 'Cache-Control': isHealthy ? cacheControlHeader : 'no-store' },
     cors
   );
 }

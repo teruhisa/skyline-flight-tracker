@@ -32,7 +32,7 @@ export async function fetchRuntimeConfig() {
   }
 }
 
-export async function fetchAirportActivity(airport, radiusNm = 25) {
+export async function fetchAirportActivity(airport, radiusNm = 25, options = {}) {
   const params = new URLSearchParams({ radiusNm: String(radiusNm) });
   if (airport?.iata) params.set('iata', airport.iata);
   else if (airport?.lat !== undefined && airport?.lon !== undefined) {
@@ -40,7 +40,15 @@ export async function fetchAirportActivity(airport, radiusNm = 25) {
     params.set('lon', String(airport.lon));
   }
 
-  const res = await fetch(`/api/airport-activity?${params.toString()}`);
+  const headers = {};
+  if (options?.provider === 'airlabs') {
+    params.set('provider', 'airlabs');
+    if (options.airlabsKey?.trim()) {
+      headers['X-Airlabs-Key'] = options.airlabsKey.trim();
+    }
+  }
+
+  const res = await fetch(`/api/airport-activity?${params.toString()}`, { headers });
   return parseJsonResponse(res, 'Failed to load airport activity');
 }
 

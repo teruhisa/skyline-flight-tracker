@@ -7,17 +7,21 @@
  */
 
 const USER_AGENT = 'SkylineFlightTracker/1.0 (+https://github.com/teruhisa/skyline-flight-tracker)';
-const NEARBY_CACHE_TTL_MS = 12_000;
+const NEARBY_CACHE_TTL_MS = 15_000;
 const OUTAGE_CACHE_TTL_MS = 5_000;
-const LIVE_CALLSIGN_TTL_MS = 12_000;
+const LIVE_CALLSIGN_TTL_MS = 15_000;
 const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000;
 const ROUTE_MISS_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 10_000;
 const TIMEOUT_COOLDOWN_MS = 8_000;
+const LOW_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+const LOW_QUOTA_THRESHOLD = 25;
 const MAX_COOLDOWN_MS = 45_000;
 const METERS_TO_FEET = 3.28084;
 const MPS_TO_KNOTS = 1.94384;
+const KMH_TO_KNOTS = 0.539957;
 const MPS_TO_FPM = 196.8504;
+const AIRLABS_KEY_RE = /^[A-Za-z0-9._-]{6,128}$/;
 
 const responseCache = new Map();
 const providerCooldownUntil = new Map();
@@ -88,14 +92,28 @@ async function fetchJsonWithTimeout(url, fetchFn, timeoutMs = 6500) {
     if (!res.ok) {
       const retryAfter = res.headers?.get?.('retry-after') || null;
       await res.body?.cancel?.().catch(() => {});
-      return { ok: false, status: res.status, retryAfter, data: null };
+      return { ok: false, status: res.status, retryAfter, rateRemaining: null, data: null };
     }
+    const rawRem = res.headers?.get?.('x-ratelimit-remaining');
+    const parsedRem = rawRem !== null && rawRem !== undefined && rawRem !== '' ? Number(rawRem) : NaN;
+    const rateRemaining = Number.isFinite(parsedRem) ? parsedRem : null;
     const data = await res.json();
-    return { ok: true, status: res.status, retryAfter: null, data };
+    return { ok: true, status: res.status, retryAfter: null, rateRemaining, data };
   } catch {
-    return { ok: false, status: 0, retryAfter: null, data: null };
+    return { ok: false, status: 0, retryAfter: null, rateRemaining: null, data: null };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function maybeCooldownLowQuota(providerName, res) {
+  if (
+    providerName === 'adsb.lol' &&
+    res?.ok &&
+    res.rateRemaining !== null &&
+    res.rateRemaining <= LOW_QUOTA_THRESHOLD
+  ) {
+    providerCooldownUntil.set(providerName, Date.now() + LOW_QUOTA_COOLDOWN_MS);
   }
 }
 
@@ -147,6 +165,106 @@ function normalizeOpenSkyStates(states) {
   return out;
 }
 
+export function normalizeAirlabsFlights(rows) {
+  if (!Array.isArray(rows)) return [];
+  const out = [];
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const lat = parseFiniteCoord(r.lat);
+    const lon = parseFiniteCoord(r.lng ?? r.lon);
+    if (lat === null || lon === null) continue;
+    const altM = parseFiniteCoord(r.alt);
+    const speedKmh = parseFiniteCoord(r.speed);
+    const dir = parseFiniteCoord(r.dir);
+    const vSpeedMps = parseFiniteCoord(r.v_speed);
+    const speedKt = speedKmh !== null ? Math.round(speedKmh * KMH_TO_KNOTS) : null;
+    const altFt = altM !== null ? Math.round(altM * METERS_TO_FEET) : null;
+    const statusLower = String(r.status || '').toLowerCase();
+    const onGround =
+      statusLower === 'landed' ||
+      (altFt !== null && altFt <= 80 && (speedKt === null || speedKt < 50));
+    const callsign = String(r.flight_icao || r.flight_iata || r.reg_number || r.hex || '')
+      .trim()
+      .toUpperCase();
+    out.push({
+      hex: String(r.hex || callsign).trim().toLowerCase(),
+      flight: callsign,
+      r: r.reg_number || null,
+      t: r.aircraft_icao || null,
+      category: r.flight_iata ? 'A3' : null,
+      lat,
+      lon,
+      alt_baro: onGround ? 'ground' : altFt,
+      alt_geom: onGround ? 'ground' : altFt,
+      gs: speedKt,
+      track: dir !== null ? Math.round(dir) : null,
+      baro_rate: vSpeedMps !== null ? Math.round(vSpeedMps * MPS_TO_FPM) : 0,
+      squawk: r.squawk || null,
+      depIata: r.dep_iata || null,
+      arrIata: r.arr_iata || null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Fetches live aircraft inside a bounding box from AirLabs /api/v9/flights.
+ * Never writes personal BYOK responses into shared module cache to prevent cross-user leakage.
+ */
+export async function fetchNearbyAircraftFromAirlabs(
+  lat,
+  lon,
+  radiusNm = 25,
+  apiKey = '',
+  fetchFn = fetch,
+  options = {}
+) {
+  const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (!AIRLABS_KEY_RE.test(cleanKey)) {
+    return {
+      provider: 'unavailable',
+      aircraft: [],
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+      error: 'Invalid AirLabs API key format.',
+    };
+  }
+
+  const safeRadius = Math.max(5, Math.min(60, Math.round(Number(radiusNm) || 25)));
+  const timeoutMs = Number(options.timeoutMs) || 6500;
+  const degLat = safeRadius / 60;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const degLon = safeRadius / (60 * cosLat);
+  const lamin = Math.max(-90, lat - degLat).toFixed(4);
+  const lamax = Math.min(90, lat + degLat).toFixed(4);
+  const lomin = Math.max(-180, lon - degLon).toFixed(4);
+  const lomax = Math.min(180, lon + degLon).toFixed(4);
+
+  const fields =
+    'hex,reg_number,lat,lng,alt,dir,speed,v_speed,squawk,flight_icao,flight_iata,dep_iata,arr_iata,aircraft_icao,status';
+  const url =
+    `https://airlabs.co/api/v9/flights?bbox=${lamin},${lomin},${lamax},${lomax}` +
+    `&_fields=${fields}&api_key=${encodeURIComponent(cleanKey)}`;
+
+  const res = await fetchJsonWithTimeout(url, fetchFn, timeoutMs);
+  if (res.ok && res.data && !res.data.error && Array.isArray(res.data.response)) {
+    return {
+      provider: 'airlabs',
+      aircraft: normalizeAirlabsFlights(res.data.response),
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+    };
+  }
+
+  return {
+    provider: 'unavailable',
+    aircraft: [],
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+    error: res.data?.error?.message || 'AirLabs live radar temporarily unavailable',
+  };
+}
+
 export async function fetchNearbyAircraft(
   lat,
   lon,
@@ -169,6 +287,8 @@ export async function fetchNearbyAircraft(
   const lomin = Math.max(-180, lon - degLon).toFixed(4);
   const lomax = Math.min(180, lon + degLon).toFixed(4);
 
+  // Never call adsb.fi v2 and v3 back-to-back (violates adsb.fi's 1 req/sec IP limit);
+  // keep a single clean chain: adsb.lol -> adsb.fi -> OpenSky (3.5s cap).
   const providers = [
     {
       name: 'adsb.lol',
@@ -183,12 +303,6 @@ export async function fetchNearbyAircraft(
       timeoutMs,
     },
     {
-      name: 'adsb.fi-v3',
-      url: `https://opendata.adsb.fi/api/v3/lat/${lat.toFixed(4)}/lon/${lon.toFixed(4)}/dist/${safeRadius}`,
-      extract: (d) => (Array.isArray(d?.ac) ? d.ac : Array.isArray(d?.aircraft) ? d.aircraft : []),
-      timeoutMs: Math.min(timeoutMs, 4500),
-    },
-    {
       name: 'opensky-network.org',
       url: `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`,
       extract: (d) => normalizeOpenSkyStates(d?.states),
@@ -200,6 +314,7 @@ export async function fetchNearbyAircraft(
     if (isProviderCoolingDown(p.name)) continue;
     const res = await fetchJsonWithTimeout(p.url, fetchFn, p.timeoutMs);
     if (res.ok && res.data) {
+      maybeCooldownLowQuota(p.name, res);
       const result = {
         provider: p.name,
         aircraft: p.extract(res.data),
@@ -251,11 +366,13 @@ export async function fetchLiveAircraftByCallsigns(candidates, fetchFn = fetch, 
       if (isProviderCoolingDown(p.name)) continue;
       const res = await fetchJsonWithTimeout(p.url, fetchFn, timeoutMs);
       if (res.ok && res.data) {
+        maybeCooldownLowQuota(p.name, res);
         const list = p.extract(res.data);
         if (list.length > 0) {
           found = { provider: p.name, raw: list[0], fetchedAt: new Date().toISOString() };
-          break;
         }
+        // Stop on first healthy ADS-B provider response (don't double-query adsb.fi when adsb.lol cleanly returned [])
+        break;
       } else {
         applyFailureCooldown(p.name, res);
       }

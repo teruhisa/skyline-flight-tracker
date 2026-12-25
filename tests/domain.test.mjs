@@ -660,8 +660,9 @@ test('aircraftClusterer (D1): clusters nearby aircraft at z10 and dissolves when
   assert.ok(computeUnclusteredZoomForAircraft(tightQueue[0], tightQueue, { minZoom: 13, maxZoom: 16 }) >= 15);
 });
 
-test('radarUpdatePolicy: polls airborne at 12s/25s, steps down & pauses on idle, backs off on outage, and throttles ground to 30s', () => {
-  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true }), 12000);
+test('radarUpdatePolicy: polls airborne at 15s/25s, AirLabs at 30s, steps down & pauses on idle, backs off on outage, and throttles ground to 30s', () => {
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true }), 15000);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true, radarSource: 'airlabs' }), 30000);
   assert.equal(getAirbornePollIntervalMs({ zoom: 8, activeTab: 'airport', isVisible: true, isOnline: true }), 25000);
   assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true, idleMs: 6 * 60 * 1000 }), 30000);
   assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true, idleMs: 11 * 60 * 1000 }), null);

@@ -334,7 +334,31 @@ export function createMockFetch(options = {}) {
       }
     }
 
-    // 4. Optional AirLabs schedule mock (strict per-flight matching)
+    // 4. Optional AirLabs schedule & live bbox flights mock (strict per-flight matching)
+    if (origin === 'https://airlabs.co' && pathname === '/api/v9/flights') {
+      if (searchParams.get('api_key') !== 'TEST_KEY') {
+        return jsonRes({ error: { message: 'invalid api_key' } }, 401);
+      }
+      return jsonRes({
+        response: [
+          {
+            hex: 'a19470',
+            flight_icao: 'UAL1947',
+            flight_iata: 'UA1947',
+            aircraft_icao: 'B739',
+            dep_iata: 'SFO',
+            arr_iata: 'EWR',
+            lat: 37.638,
+            lng: -122.361,
+            alt: 442, // ~1450 ft
+            speed: 343, // ~185 kt
+            dir: 15,
+            v_speed: 11.4, // ~2244 fpm
+            status: 'en-route',
+          },
+        ],
+      });
+    }
     if (origin === 'https://airlabs.co' && pathname === '/api/v9/flight') {
       if (searchParams.get('api_key') !== 'TEST_KEY') {
         return jsonRes({ error: { message: 'invalid api_key' } }, 401);

@@ -207,6 +207,10 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
 
   const isInitialLoading = Boolean(state.airportLoading && !state.airportActivity);
   const isRefreshing = Boolean(state.radarPollInFlight || state.airportLoading);
+  const radarSource = state.radarSource === 'airlabs' ? 'airlabs' : 'free';
+  const hasAirlabsKey = Boolean(
+    state.settings?.airlabsKey || state.runtimeConfig?.hasServerScheduleKeys
+  );
   const isFeedUnavailable = Boolean(
     airport &&
       !isInitialLoading &&
@@ -247,13 +251,27 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
       action: null,
     };
   } else if (isFeedUnavailable) {
-    emptyState = {
-      kind: 'unavailable',
-      title: 'Live ADS-B feed temporarily busy',
-      message:
-        'Public radar providers briefly rate-limited this edge server. Retrying automatically — or tap Retry now.',
-      action: { type: 'retry', label: 'Retry now' },
-    };
+    if (radarSource === 'airlabs') {
+      emptyState = {
+        kind: 'unavailable',
+        title: 'AirLabs live radar temporarily unavailable',
+        message: 'Check your AirLabs key or monthly quota, retry, or switch back to Free ADS-B.',
+        action: { type: 'retry', label: 'Retry AirLabs' },
+        secondaryAction: { type: 'use_free_adsb', label: 'Back to Free ADS-B' },
+      };
+    } else {
+      emptyState = {
+        kind: 'unavailable',
+        title: 'Live ADS-B feed temporarily busy',
+        message: hasAirlabsKey
+          ? 'Public radar providers briefly rate-limited this edge server. Retry free ADS-B or switch this session to your AirLabs key (30s cadence).'
+          : 'Public radar providers briefly rate-limited this edge server. Retrying automatically — or tap Retry now.',
+        action: { type: 'retry', label: 'Retry now' },
+        secondaryAction: hasAirlabsKey
+          ? { type: 'use_airlabs', label: 'Use AirLabs (30s)' }
+          : null,
+      };
+    }
   } else if (selectedRunway !== 'ALL' && rawItems.length > 0) {
     emptyState = {
       kind: 'runway_empty',
@@ -320,9 +338,11 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     isInitialLoading,
     isRefreshing,
     isFeedUnavailable,
+    radarSource,
+    usingAirlabsRadar: radarSource === 'airlabs',
     loadingAirportCode: airport ? airport.icao || airport.iata : null,
     loadingMessage: airport
-      ? `SCANNING ${airport.icao || airport.iata} · 25 NM`
+      ? `SCANNING ${airport.icao || airport.iata} · ${radarSource === 'airlabs' ? 'AIRLABS' : '25 NM'}`
       : 'LOCATING NEAREST AIRPORT',
     header: {
       title: airport ? `${airport.iata} · ${airport.city}` : 'Locate Primary Airport',

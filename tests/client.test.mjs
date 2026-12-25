@@ -705,10 +705,24 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   });
   assert.equal(unavailVm.emptyState.kind, 'unavailable');
   assert.equal(unavailVm.emptyState.action.type, 'retry');
+  assert.equal(unavailVm.emptyState.secondaryAction, null);
   assert.equal(unavailVm.emptyMessage.toLowerCase().includes('commercial'), false);
 
+  // Option 3 hybrid escape hatch: unavailable WITH personal AirLabs key offers 'Use AirLabs (30s)' button
+  const unavailWithKeyVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: { takingOff: [], taxiing: [], approaching: [], ground: [], counts: { total: 0, ground: 0 } },
+    airportProvider: 'unavailable',
+    radarUpstreamUnavailable: true,
+    airportLoading: false,
+    settings: { commercialOnly: true, airlabsKey: 'PERSONAL_KEY' },
+  });
+  assert.equal(unavailWithKeyVm.emptyState.secondaryAction?.type, 'use_airlabs');
+
   let retried = false;
+  let switchedToAirlabs = false;
   let emptyBtnCb = null;
+  let secondaryBtnCb = null;
   const interactiveAirportEls = {
     ...airportEls,
     activityList: {
@@ -717,19 +731,43 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
         if (sel === '[data-testid="empty-state-action"]') {
           return { addEventListener: (_evt, fn) => { emptyBtnCb = fn; } };
         }
+        if (sel === '[data-testid="empty-state-secondary-action"]') {
+          return { addEventListener: (_evt, fn) => { secondaryBtnCb = fn; } };
+        }
         return null;
       },
     },
   };
-  renderAirportView(unavailVm, interactiveAirportEls, {
+  renderAirportView(unavailWithKeyVm, interactiveAirportEls, {
     onFilterChange: () => {},
     onRunwayChange: () => {},
     onTrackCallsign: () => {},
     onRetryRadar: () => { retried = true; },
+    onUseAirlabsRadar: () => { switchedToAirlabs = true; },
   });
   assert.ok(interactiveAirportEls.activityList.innerHTML.includes('Live ADS-B feed temporarily busy'));
+  assert.ok(interactiveAirportEls.activityList.innerHTML.includes('Use AirLabs (30s)'));
   emptyBtnCb?.();
+  secondaryBtnCb?.();
   assert.equal(retried, true);
+  assert.equal(switchedToAirlabs, true);
+
+  // Active AirLabs session shows 1-tap switch-back to Free ADS-B in activityMeta
+  const airlabsActiveVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: { takingOff: [], taxiing: [], approaching: [], ground: [], counts: { total: 0, ground: 0 } },
+    airportProvider: 'airlabs',
+    radarSource: 'airlabs',
+    airportLoading: false,
+    settings: { commercialOnly: true, airlabsKey: 'PERSONAL_KEY' },
+  });
+  assert.equal(airlabsActiveVm.usingAirlabsRadar, true);
+  renderAirportView(airlabsActiveVm, interactiveAirportEls, {
+    onFilterChange: () => {},
+    onRunwayChange: () => {},
+    onTrackCallsign: () => {},
+  });
+  assert.ok(interactiveAirportEls.activityMeta.innerHTML.includes('data-testid="btn-back-to-free-adsb"'));
 
   // Empty DEP while ARR has active commercial arrivals suggests switching to ARR
   const arrOnlyVm = buildAirportViewModel({

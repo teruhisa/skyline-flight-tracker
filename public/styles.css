@@ -1308,8 +1308,34 @@ code {
   max-width: 340px;
 }
 
-.empty-state-btn {
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
   margin-top: 2px;
+}
+
+.empty-state-btn {
+  margin-top: 0;
+}
+
+.meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meta-source-btn {
+  appearance: none;
+  border: 1px solid rgba(46, 111, 94, 0.35);
+  background: var(--sage-bg);
+  color: var(--sage);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 /* Bottom Navigation (2-Tab: Airport | Route) */

@@ -92,7 +92,7 @@ test('API contract: /api/health, /api/config, /api/airport-activity (primary, ca
     // 3. SFO primary (adsb.lol) + in-memory cache hit + public Cache-Control
     const sfoRes1 = await fetch(`${baseUrl}/api/airport-activity?iata=SFO`);
     assert.equal(sfoRes1.status, 200);
-    assert.match(sfoRes1.headers.get('cache-control') || '', /public, max-age=10/);
+    assert.match(sfoRes1.headers.get('cache-control') || '', /public, max-age=12/);
     const sfo1 = await sfoRes1.json();
     assert.equal(sfo1.ok, true);
     assert.equal(sfo1.provider, 'adsb.lol');
@@ -137,6 +137,22 @@ test('API contract: /api/health, /api/config, /api/airport-activity (primary, ca
     assert.equal(den.ok, true);
     assert.equal(den.provider, 'unavailable');
     assert.equal(den.counts.total, 0);
+
+    // 8. Option 3 AirLabs live radar escape hatch: rejects without key (400), succeeds with personal BYOK header (private, no-store)
+    const noKeyAirlabs = await fetch(`${baseUrl}/api/airport-activity?iata=SFO&provider=airlabs`);
+    assert.equal(noKeyAirlabs.status, 400);
+
+    const byokAirlabsRes = await fetch(`${baseUrl}/api/airport-activity?iata=SFO&provider=airlabs`, {
+      headers: { 'X-Airlabs-Key': 'TEST_KEY' },
+    });
+    assert.equal(byokAirlabsRes.status, 200);
+    assert.equal(byokAirlabsRes.headers.get('cache-control'), 'private, no-store');
+    const byokAirlabs = await byokAirlabsRes.json();
+    assert.equal(byokAirlabs.provider, 'airlabs');
+    assert.equal(byokAirlabs.counts.takingOff, 1);
+    assert.equal(byokAirlabs.takingOff[0].iataCode, 'UA1947');
+    assert.ok(byokAirlabs.takingOff[0].altFt > 1400 && byokAirlabs.takingOff[0].altFt < 1500);
+    assert.ok(byokAirlabs.takingOff[0].groundSpeedKt >= 180 && byokAirlabs.takingOff[0].groundSpeedKt <= 190);
   });
 });
 
@@ -243,6 +259,17 @@ test('API contract: /api/flight-lookup covers AirLabs/AviationStack, preview=1, 
       previewUpstream.some((u) => u.includes('/v2/callsign/')),
       false,
       'preview=1 must skip redundant live ADS-B callsign fetch'
+    );
+
+    // Future-date flight lookup (>36h away) ALSO skips live ADS-B callsign fetch to conserve ADS-B quota
+    const beforeFuture = calls.length;
+    const futureRes = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2030-06-15`);
+    assert.equal(futureRes.status, 200);
+    const futureUpstream = calls.slice(beforeFuture).map((c) => c.url);
+    assert.equal(
+      futureUpstream.some((u) => u.includes('/v2/callsign/')),
+      false,
+      'Future-date flight lookup must skip live ADS-B callsign fetch'
     );
 
     // Client X-Airlabs-Key BYOK header forces private, no-store (never cached across users!)
@@ -598,6 +625,35 @@ test('Round 2 adsbClient: 429/503 circuit-breaker cooldown skips cooling provide
   assert.equal(osRes.aircraft.length, 1);
   assert.equal(osRes.aircraft[0].flight, 'UAL1947');
   assert.ok(osRes.aircraft[0].alt_baro > 1400 && osRes.aircraft[0].alt_baro < 1600);
+
+  // Proactive low-quota cooldown: when adsb.lol reports X-RateLimit-Remaining <= 25, next airport routes straight to adsb.fi
+  clearAdsbCache();
+  let lowQuotaLolCalls = 0;
+  let lowQuotaFiCalls = 0;
+  const lowQuotaFetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://api.adsb.lol/')) {
+      lowQuotaLolCalls += 1;
+      return new Response(JSON.stringify({ ac: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '12' },
+      });
+    }
+    if (u.startsWith('https://opendata.adsb.fi/')) {
+      lowQuotaFiCalls += 1;
+      return new Response(JSON.stringify({ aircraft: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+  const lq1 = await fetchNearbyAircraft(37.62, -122.38, 25, lowQuotaFetch);
+  assert.equal(lq1.provider, 'adsb.lol');
+  const lq2 = await fetchNearbyAircraft(40.64, -73.78, 25, lowQuotaFetch);
+  assert.equal(lq2.provider, 'adsb.fi');
+  assert.equal(lowQuotaLolCalls, 1, 'Low-quota adsb.lol must proactively cool down before hitting 429');
+  assert.equal(lowQuotaFiCalls, 1);
 });
 
 test('Round 2 calendar-ics: multi-chunk stream cap, bad Content-Type, JSON array, timeout, and iCloud shards', async () => {

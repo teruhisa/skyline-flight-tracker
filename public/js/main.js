@@ -68,6 +68,7 @@ const state = {
   lastRadarFetchMs: 0,
   lastActivityMs: Date.now(),
   radarUpstreamUnavailable: false,
+  radarSource: 'free',
   radarPollTimer: null,
   radarPollInFlight: false,
   routeLookupInFlight: false,
@@ -597,6 +598,28 @@ function renderAll() {
     onRetryRadar: () => {
       refreshAirportActivity({ forceGround: true });
     },
+    onUseAirlabsRadar: async () => {
+      state.radarSource = 'airlabs';
+      state.radarUpstreamUnavailable = false;
+      state.airportActivity = null;
+      state.airportUpdatedAt = null;
+      state.airportLoading = true;
+      syncLoadingChrome();
+      renderAll();
+      await refreshAirportActivity({ forceGround: true });
+      scheduleLiveRadarPoll();
+    },
+    onUseFreeRadar: async () => {
+      state.radarSource = 'free';
+      state.radarUpstreamUnavailable = false;
+      state.airportActivity = null;
+      state.airportUpdatedAt = null;
+      state.airportLoading = true;
+      syncLoadingChrome();
+      renderAll();
+      await refreshAirportActivity({ forceGround: true });
+      scheduleLiveRadarPoll();
+    },
     onShowAllTraffic: () => {
       state.settings.commercialOnly = false;
       persist();
@@ -737,6 +760,7 @@ function scheduleLiveRadarPoll() {
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     idleMs,
     upstreamUnavailable: state.radarUpstreamUnavailable,
+    radarSource: state.radarSource,
   });
 
   if (!intervalMs || !state.primaryAirport) {
@@ -751,7 +775,9 @@ function scheduleLiveRadarPoll() {
 
   state.liveCadenceLabel = state.radarUpstreamUnavailable
     ? `Retry ${Math.round(intervalMs / 1000)}s`
-    : `Air ${Math.round(intervalMs / 1000)}s · Gnd 30s`;
+    : state.radarSource === 'airlabs'
+      ? `AirLabs ${Math.round(intervalMs / 1000)}s`
+      : `Air ${Math.round(intervalMs / 1000)}s · Gnd 30s`;
   state.radarPollTimer = setTimeout(async () => {
     await refreshAirportActivity({ forceGround: false });
     scheduleLiveRadarPoll();
@@ -767,7 +793,10 @@ async function refreshAirportActivity({ forceGround = true } = {}) {
     renderAll();
   }
   try {
-    const fresh = await fetchAirportActivity(state.primaryAirport, 25);
+    const fresh = await fetchAirportActivity(state.primaryAirport, 25, {
+      provider: state.radarSource,
+      airlabsKey: state.settings.airlabsKey,
+    });
     state.lastRadarFetchMs = Date.now();
     if (fresh.provider === 'unavailable') {
       state.radarUpstreamUnavailable = true;
@@ -1338,9 +1367,13 @@ function bindEvents() {
     if (state.settings.airlabsKey || state.settings.aviationstackKey) {
       state.settings.keyHintDismissed = true;
     }
+    if (!state.settings.airlabsKey && !state.runtimeConfig.hasServerScheduleKeys && state.radarSource === 'airlabs') {
+      state.radarSource = 'free';
+    }
     persist();
     updateNetworkBadge();
     closeSettingsModal();
+    renderAll();
   });
 
   document.getElementById('btn-close-calendar').addEventListener('click', closeCalendarModal);
