@@ -1,3 +1,4 @@
+import { APP_VERSION_LABEL } from './data/appVersion.js';
 import { findAirportByCode, findPrimaryAirport, searchAirports } from './domain/airportLocator.js';
 import { normalizeFlightDate, parseFlightCode } from './domain/flightCodeParser.js';
 import {
@@ -139,6 +140,8 @@ const els = {
   settingAirlabsKey: document.getElementById('setting-airlabs-key'),
   settingAviationstackKey: document.getElementById('setting-aviationstack-key'),
   cacheStorageSummary: document.getElementById('cache-storage-summary'),
+  settingsVersionLabel: document.getElementById('settings-version-label'),
+  btnReloadApp: document.getElementById('btn-reload-app'),
   calendarModal: document.getElementById('calendar-modal'),
   calIcsUrlInput: document.getElementById('cal-ics-url-input'),
   calIcsFileInput: document.getElementById('cal-ics-file-input'),
@@ -1137,6 +1140,14 @@ function openSettingsModal({ focusKeyInput = false } = {}) {
     0
   );
   els.cacheStorageSummary.textContent = `${packCount} pack${packCount === 1 ? '' : 's'} · ${totalTiles} tiles`;
+  if (els.settingsVersionLabel) {
+    const modeTag =
+      document.documentElement.classList.contains('ios-standalone') ||
+      window.matchMedia?.('(display-mode: standalone)').matches
+        ? ' · Home Screen'
+        : '';
+    els.settingsVersionLabel.textContent = `${APP_VERSION_LABEL}${modeTag}`;
+  }
   els.settingsModal.classList.remove('hidden');
   syncKeyHintUi();
   if (focusKeyInput) {
@@ -1394,6 +1405,31 @@ function bindEvents() {
     persist();
     els.cacheStorageSummary.textContent = 'All offline map caches cleared.';
     renderAll();
+  });
+
+  els.btnReloadApp?.addEventListener('click', async () => {
+    const btn = els.btnReloadApp;
+    btn.disabled = true;
+    btn.textContent = 'Reloading…';
+    try {
+      if (navigator.onLine) {
+        // Trigger SW update check and clear stale app-shell caches (preserving offline flight-tiles-* packs)
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+          await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        }
+        if ('caches' in window) {
+          const keys = await caches.keys().catch(() => []);
+          await Promise.all(
+            keys
+              .filter((k) => k.startsWith('skyline-shell-'))
+              .map((k) => caches.delete(k).catch(() => {}))
+          );
+        }
+      }
+    } finally {
+      window.location.reload();
+    }
   });
 }
 

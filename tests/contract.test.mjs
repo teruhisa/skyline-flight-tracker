@@ -12,6 +12,7 @@ import {
   fetchRouteByCallsigns,
 } from '../functions/api/_shared/adsbClient.js';
 import { BUNDLED_AIRLINE_LOGOS } from '../public/js/domain/airlineIcon.js';
+import { APP_SHELL_BUILD } from '../public/js/data/appVersion.js';
 import { createMockFetch } from './helpers/mockFetch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -421,6 +422,8 @@ test('DOM, Cloudflare edge config & PWA offline shell audit: _headers, _routes.j
       'data-testid="settings-hint-dot"',
       'data-testid="settings-hint-bubble"',
       'data-testid="settings-mode-pill"',
+      'data-testid="settings-version-label"',
+      'data-testid="btn-reload-app"',
       'data-testid="github-attribution"',
       'data-testid="nav-route-tab"',
       '<span>Route</span>',
@@ -436,6 +439,10 @@ test('DOM, Cloudflare edge config & PWA offline shell audit: _headers, _routes.j
     assert.equal(html.includes('data-tab="inflight"'), false);
 
     const swSrc = await fs.readFile(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
+    assert.ok(
+      swSrc.includes(`'skyline-shell-${APP_SHELL_BUILD}'`),
+      `sw.js SHELL_CACHE must stay synced with appVersion.js (${APP_SHELL_BUILD})`
+    );
     const match = swSrc.match(/const SHELL_ASSETS = \[([\s\S]*?)\];/);
     assert.ok(match, 'Could not find SHELL_ASSETS in sw.js');
     const assetPaths = Array.from(match[1].matchAll(/'([^']+)'/g)).map((m) => m[1]);

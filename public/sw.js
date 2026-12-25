@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'skyline-shell-v40';
+const SHELL_CACHE = 'skyline-shell-v41';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
 const MAX_RUNTIME_TILES = 250;
@@ -15,6 +15,7 @@ const SHELL_ASSETS = [
   '/vendor/leaflet/leaflet.css',
   '/vendor/leaflet/leaflet.js',
   '/js/main.js',
+  '/js/data/appVersion.js',
   '/js/data/airlines.js',
   '/js/data/airports.js',
   '/js/data/runways.js',
