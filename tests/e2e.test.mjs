@@ -127,6 +127,22 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       })()`,
       { label: 'R2 ledger renders UA1947 with hydrated 08:00 / 16:15 schedule times' }
     );
+    // D2-C Time-Indexed Arrival Milestone Rail hydrates EWR weather (39°F IFR) and supports °F <-> °C toggle
+    await browser.waitFor(
+      `(() => {
+        const card = document.querySelector('[data-testid="d2c-arrival-timetable"]');
+        if (!card) return false;
+        const txt = card.textContent || '';
+        return txt.includes('ARRIVAL TIMETABLE · EWR') && txt.includes('B737-900ER') && txt.includes('39°F') && txt.includes('IFR') && txt.includes('NJ Transit');
+      })()`,
+      { label: 'D2-C Arrival Timetable renders B737-900ER, EWR 39°F IFR weather, and NJ Transit guide' }
+    );
+    await browser.click('[data-testid="d2c-temp-unit-btn"]');
+    await browser.waitFor(
+      `document.querySelector('[data-testid="d2c-temp-unit-btn"]')?.textContent?.includes('4°C')`,
+      { label: 'D2-C temp button toggles live from 39°F to 4°C' }
+    );
+    await browser.click('[data-testid="d2c-temp-unit-btn"]');
     assert.equal(
       await browser.evalJs(`Boolean(document.querySelector('[data-testid="save-preview-btn"]'))`),
       true,

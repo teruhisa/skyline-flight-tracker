@@ -86,6 +86,17 @@ import {
   resolveCurtainSnapTarget,
 } from '../public/js/client/sheetCurtain.js';
 import {
+  buildRouteBriefingViewModel,
+  decodeWmoWeather,
+  degreesToCompass,
+  formatTemperature,
+  interpretArrivalWeather,
+  lookupAircraftSpecs,
+  lookupAirportArrivalGuide,
+  renderAircraftSilhouetteSvg,
+  renderWeatherIconSvg,
+} from '../public/js/domain/routeBriefing.js';
+import {
   buildDualClockViewModel,
   formatClockInTimeZone,
   resolveAirportTimeZone,
@@ -1170,4 +1181,94 @@ test('airportTimezone (T1-A) & pilotChronograph (D2): dual-clock edge cases (+1D
   assert.ok(svg.includes('>36.0k<'));
   assert.ok(svg.includes('>492<'));
   assert.ok(svg.includes('ALT · +2,200'));
+});
+
+test('routeBriefing (D2-C): aircraft specs, arrival airport guides, arrival-hour weather, and SVGs', () => {
+  const b789 = lookupAircraftSpecs('b789');
+  assert.equal(b789.model, 'B787-9 Dreamliner');
+  assert.equal(b789.isWidebody, true);
+  assert.equal(b789.cabinAlt, '6k ft cabin');
+
+  const unknownAcft = lookupAircraftSpecs('XXXX');
+  assert.equal(unknownAcft.model, 'Aircraft XXXX');
+  assert.equal(unknownAcft.isWidebody, false);
+
+  const hndGuide = lookupAirportArrivalGuide('HND');
+  assert.equal(hndGuide.taxiEstMin, 9);
+  assert.ok(hndGuide.transitShort.includes('Keikyu'));
+
+  assert.equal(degreesToCompass(340), 'N');
+  assert.equal(degreesToCompass(50), 'NE');
+  assert.equal(formatTemperature(11, 'C'), '11°C');
+  assert.equal(formatTemperature(11, 'F'), '52°F');
+  assert.equal(decodeWmoWeather(0, true).icon, 'clear-night');
+  assert.equal(decodeWmoWeather(63, false).icon, 'rain');
+  assert.equal(decodeWmoWeather(95, false).icon, 'storm');
+  assert.equal(decodeWmoWeather(45, false).icon, 'fog');
+  assert.equal(decodeWmoWeather(73, false).icon, 'snow');
+
+  const wxPayload = {
+    current: { time: '2026-12-25T16:00', tempC: 13, weatherCode: 0, windKt: 10, gustKt: 12, windDirDeg: 350 },
+    hourly: [
+      { time: '2026-12-25T17:00', tempC: 11, precipProb: 10, weatherCode: 0, windKt: 14, gustKt: 18, windDirDeg: 340, visibilityM: 14000 },
+    ],
+    sunsets: ['2026-12-25T16:36'],
+  };
+  const hndWx = interpretArrivalWeather(wxPayload, '2026-12-25T08:15:00Z', 'Asia/Tokyo', 'C');
+  assert.equal(hndWx.isForecastForArrival, true);
+  assert.equal(hndWx.tempDisplay, '11°C');
+  assert.equal(hndWx.flightRules, 'VFR');
+  assert.ok(hndWx.wearCue.includes('Light jacket'));
+  assert.ok(hndWx.wearCue.includes('Dark on arrival'));
+
+  // Storm/IFR weather check
+  const ifrWx = interpretArrivalWeather(
+    {
+      current: { time: '2026-12-24T16:00', tempC: 4, weatherCode: 63, windKt: 22, gustKt: 31, windDirDeg: 50 },
+      hourly: [
+        { time: '2026-12-24T16:00', tempC: 4, precipProb: 85, weatherCode: 63, windKt: 22, gustKt: 31, windDirDeg: 50, visibilityM: 3200 },
+      ],
+      sunsets: ['2026-12-24T16:33'],
+    },
+    '2026-12-24T21:15:00Z',
+    'America/New_York',
+    'F'
+  );
+  assert.equal(ifrWx.flightRules, 'IFR');
+  assert.equal(ifrWx.tempDisplay, '39°F');
+  assert.ok(ifrWx.wearCue.includes('Rain shell'));
+
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const vm = buildRouteBriefingViewModel({
+    flight: {
+      origin: sfo,
+      destination: hnd,
+      arrivalIso: '2026-12-25T08:15:00Z',
+      liveAdsb: { aircraftType: 'B789', registration: 'N29961' },
+      schedule: { arrTerminal: '3', arrGate: '108', arrBaggage: '4', aircraftBuiltYear: 2020, delayMin: 0 },
+    },
+    position: { progressPct: 55 },
+    weather: wxPayload,
+    destTimeZone: 'Asia/Tokyo',
+    tempUnit: 'C',
+    nowMs: Date.parse('2026-12-25T02:00:00Z'),
+  });
+
+  assert.equal(vm.destIata, 'HND');
+  assert.equal(vm.airframe.clockLabel, 'ENRT');
+  assert.equal(vm.airframe.model, 'B787-9 Dreamliner');
+  assert.equal(vm.airframe.regLabel, 'N29961');
+  assert.equal(vm.weather.clockLabel, '17:15');
+  assert.equal(vm.weather.tempDisplay, '11°C');
+  assert.equal(vm.arrival.clockLabel, '~17:24');
+  assert.equal(vm.arrival.gateShort, 'T3 · G108');
+  assert.ok(vm.arrival.metaLine.includes('Belt 4'));
+  assert.ok(vm.arrival.metaLine.includes('Intl Entry'));
+
+  assert.ok(renderAircraftSilhouetteSvg(true).includes('d2c-plane-svg'));
+  assert.ok(renderAircraftSilhouetteSvg(false).includes('d2c-plane-svg'));
+  for (const k of ['clear-day', 'clear-night', 'partly', 'cloud', 'fog', 'rain', 'snow', 'storm']) {
+    assert.ok(renderWeatherIconSvg(k).includes('d2c-wx-svg'));
+  }
 });

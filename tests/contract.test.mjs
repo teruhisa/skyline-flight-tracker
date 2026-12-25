@@ -753,3 +753,45 @@ test('Round 2 calendar-ics: multi-chunk stream cap, bad Content-Type, JSON array
     { FETCH_FN: customFetch }
   );
 });
+
+test('API contract: /api/destination-weather validates IATA, normalizes Open-Meteo, caches in PoP, and handles outages', async () => {
+  await withServer(async ({ baseUrl }) => {
+    // 400 invalid code & 404 unknown code
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=123`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=HND`, { method: 'POST' })).status, 405);
+
+    // 200 valid HND destination weather
+    const res = await fetch(`${baseUrl}/api/destination-weather?iata=HND`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control') || '', /max-age=600/);
+    const json = await res.json();
+    assert.equal(json.ok, true);
+    assert.equal(json.weather.iata, 'HND');
+    assert.equal(json.weather.provider, 'open-meteo');
+    assert.equal(json.weather.current.tempC, 11);
+    assert.equal(json.weather.hourly.length, 3);
+    assert.equal(json.weather.sunsets[0], '2026-12-25T16:36');
+
+    // Cross-origin rejected with 403
+    const evil = await fetch(`${baseUrl}/api/destination-weather?iata=HND`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.equal(evil.status, 403);
+  });
+
+  // Upstream outage returns clean 503
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(`${baseUrl}/api/destination-weather?iata=EWR`);
+      assert.equal(res.status, 503);
+      const json = await res.json();
+      assert.equal(json.ok, false);
+    },
+    {
+      FETCH_FN: async () => {
+        throw new Error('Upstream offline');
+      },
+    }
+  );
+});

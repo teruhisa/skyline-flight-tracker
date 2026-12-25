@@ -8,6 +8,7 @@ import * as configFn from '../functions/api/config.js';
 import * as calendarIcsFn from '../functions/api/calendar-ics.js';
 import * as airportActivityFn from '../functions/api/airport-activity.js';
 import * as flightLookupFn from '../functions/api/flight-lookup.js';
+import * as destinationWeatherFn from '../functions/api/destination-weather.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -77,6 +78,7 @@ const API_ROUTES = {
   '/api/calendar-ics': calendarIcsFn,
   '/api/airport-activity': airportActivityFn,
   '/api/flight-lookup': flightLookupFn,
+  '/api/destination-weather': destinationWeatherFn,
 };
 
 function readNodeRequestBody(req, maxBytes = MAX_API_BODY_BYTES) {

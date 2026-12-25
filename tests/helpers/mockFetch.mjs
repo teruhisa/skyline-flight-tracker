@@ -460,6 +460,65 @@ export function createMockFetch(options = {}) {
       }
     }
 
+    // 7. Open-Meteo destination weather mock (keyless, PoP-cached)
+    if (origin === 'https://api.open-meteo.com' && pathname === '/v1/forecast') {
+      const lat = Number(searchParams.get('latitude'));
+      // HND (~35.55N) -> crisp clear evening 11C VFR; EWR (~40.69N) -> gusty rain 4C IFR
+      const isHnd = Number.isFinite(lat) && Math.abs(lat - 35.5494) < 1;
+      if (isHnd) {
+        return jsonRes({
+          timezone: 'Asia/Tokyo',
+          utc_offset_seconds: 32400,
+          current: {
+            time: '2026-12-25T17:00',
+            temperature_2m: 11.2,
+            apparent_temperature: 9.1,
+            weather_code: 0,
+            wind_speed_10m: 14,
+            wind_gusts_10m: 18,
+            wind_direction_10m: 340,
+          },
+          hourly: {
+            time: ['2026-12-25T16:00', '2026-12-25T17:00', '2026-12-25T18:00'],
+            temperature_2m: [13, 11, 9],
+            apparent_temperature: [11, 9, 7],
+            precipitation_probability: [5, 10, 10],
+            weather_code: [0, 0, 1],
+            wind_speed_10m: [12, 14, 11],
+            wind_gusts_10m: [15, 18, 14],
+            wind_direction_10m: [330, 340, 350],
+            visibility: [15000, 14000, 12000],
+          },
+          daily: { sunset: ['2026-12-25T16:36'] },
+        });
+      }
+      return jsonRes({
+        timezone: 'America/New_York',
+        utc_offset_seconds: -18000,
+        current: {
+          time: '2026-12-24T16:00',
+          temperature_2m: 4.1,
+          apparent_temperature: -0.8,
+          weather_code: 63,
+          wind_speed_10m: 22,
+          wind_gusts_10m: 31,
+          wind_direction_10m: 50,
+        },
+        hourly: {
+          time: ['2026-12-24T15:00', '2026-12-24T16:00', '2026-12-24T17:00'],
+          temperature_2m: [5, 4, 4],
+          apparent_temperature: [1, -1, -1],
+          precipitation_probability: [70, 85, 80],
+          weather_code: [61, 63, 61],
+          wind_speed_10m: [18, 22, 20],
+          wind_gusts_10m: [25, 31, 26],
+          wind_direction_10m: [45, 50, 55],
+          visibility: [4000, 3200, 4800],
+        },
+        daily: { sunset: ['2026-12-24T16:33'] },
+      });
+    }
+
     if (failClosed) {
       throw new Error(`Fail-closed mockFetch blocked unmocked URL: ${u}`);
     }

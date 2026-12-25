@@ -4,6 +4,7 @@ import { filterAirportActivity } from './airportActivityClassifier.js';
 import { buildRunwayQueues } from './runwayQueueManager.js';
 import { filterTowerAirborneAircraft } from './towerHandoffTracker.js';
 import { buildDualClockViewModel, resolveAirportTimeZone } from './airportTimezone.js';
+import { buildRouteBriefingViewModel } from './routeBriefing.js';
 
 /**
  * Determines whether the Route tab should be enabled:
@@ -443,6 +444,21 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
       (!state.routeLookupFlightId || state.routeLookupFlightId === flight.id)
   );
 
+  const destTimeZone = resolveAirportTimeZone(
+    flight.destination || (flight.destIata ? { iata: flight.destIata } : null)
+  );
+  const destIataKey = (flight.destination?.iata || flight.destIata || '').toUpperCase();
+  const destWeatherEntry = destIataKey ? state.destinationWeatherByIata?.[destIataKey] || null : null;
+  const briefing = buildRouteBriefingViewModel({
+    flight: stampedAdsb ? { ...flight, liveAdsb: stampedAdsb } : flight,
+    position,
+    weather: destWeatherEntry?.data || null,
+    weatherLoading: Boolean(destWeatherEntry?.loading),
+    destTimeZone,
+    tempUnit: state.settings?.tempUnit === 'C' ? 'C' : 'F',
+    nowMs,
+  });
+
   return {
     schema: 'uibuilder.v1',
     screen: 'flight_detail',
@@ -451,19 +467,20 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     flightCode: flight.flightCode,
     icaoCode: flight.icaoCode || flight.flightCode,
     airlineName: flight.airlineName || '',
-    aircraftType: flight.liveAdsb?.aircraftType || flight.aircraftType || null,
-    verticalRateFpm: flight.liveAdsb?.verticalRateFpm ?? null,
+    aircraftType: stampedAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null,
+    verticalRateFpm: stampedAdsb?.verticalRateFpm ?? null,
     date: flight.date,
     isUnited: Boolean(flight.isUnited),
     isTemporaryPreview: Boolean(flight.isTemporaryPreview),
     dualClock,
+    briefing,
     route: {
       originIata: flight.origin?.iata || flight.originIata || 'TBD',
       originCity: flight.origin?.city || '',
       originTimeZone: resolveAirportTimeZone(flight.origin || (flight.originIata ? { iata: flight.originIata } : null)),
       destIata: flight.destination?.iata || flight.destIata || 'TBD',
       destCity: flight.destination?.city || '',
-      destTimeZone: resolveAirportTimeZone(flight.destination || (flight.destIata ? { iata: flight.destIata } : null)),
+      destTimeZone,
       departureIso: flight.departureIso || flight.schedule?.departureTime || null,
       arrivalIso: flight.arrivalIso || flight.schedule?.arrivalTime || null,
       distanceKm: tilePlan?.summary?.distanceKm ?? null,

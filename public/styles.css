@@ -2183,6 +2183,231 @@ code {
   padding: 8px 10px;
 }
 
+/* D2-C · Time-Indexed Arrival Milestone Rail (Route Tab) */
+.d2c-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.d2c-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: #FAF9F6;
+  border-bottom: 1px solid rgba(24, 23, 21, 0.11);
+}
+
+.d2c-head-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.d2c-head-meta {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.d2c-head-meta.is-amber {
+  color: #9A6008;
+}
+
+.d2c-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.d2c-row {
+  display: grid;
+  grid-template-columns: 44px 12px minmax(0, 1fr) auto;
+  gap: 7px;
+  padding: 9px 11px;
+  align-items: start;
+  border-top: 1px solid rgba(24, 23, 21, 0.09);
+}
+
+.d2c-row:first-child {
+  border-top: none;
+}
+
+.d2c-clock {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  padding-top: 2px;
+  white-space: nowrap;
+}
+
+.d2c-clock.is-accent {
+  color: var(--accent);
+}
+
+.d2c-clock.is-sage {
+  color: var(--sage);
+}
+
+.d2c-spine {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: stretch;
+  padding-top: 4px;
+}
+
+.d2c-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.d2c-dot.is-carbon {
+  background: var(--text);
+}
+
+.d2c-dot.is-accent {
+  background: var(--accent);
+}
+
+.d2c-dot.is-amber {
+  background: #B57614;
+}
+
+.d2c-dot.is-sage {
+  background: var(--sage);
+}
+
+.d2c-line {
+  width: 1.5px;
+  flex: 1;
+  min-height: 18px;
+  margin-top: 3px;
+  background: rgba(24, 23, 21, 0.16);
+}
+
+.d2c-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.d2c-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.d2c-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.d2c-meta {
+  font-size: 9.5px;
+  color: var(--muted);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.d2c-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.d2c-sub.is-ink {
+  color: var(--text);
+}
+
+.d2c-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: 1px solid transparent;
+}
+
+.d2c-pill.is-sage {
+  background: rgba(46, 111, 94, 0.1);
+  border-color: rgba(46, 111, 94, 0.25);
+  color: var(--sage);
+}
+
+.d2c-pill.is-amber {
+  background: rgba(181, 118, 20, 0.12);
+  border-color: rgba(181, 118, 20, 0.3);
+  color: #9A6008;
+}
+
+.d2c-anchor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  flex-shrink: 0;
+  gap: 3px;
+}
+
+.d2c-anchor-val {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.d2c-anchor-val.is-sage {
+  color: var(--sage);
+}
+
+.d2c-anchor-sub {
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.d2c-anchor-visual {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.d2c-temp-btn {
+  appearance: none;
+  border: 1px solid rgba(24, 23, 21, 0.14);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.d2c-temp-btn:active {
+  transform: scale(0.96);
+}
+
 .saved-trips-section {
   margin-top: 12px;
 }

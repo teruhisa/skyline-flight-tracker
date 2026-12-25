@@ -19,6 +19,7 @@ import { renderAirlineIconSvg } from './domain/airlineIcon.js';
 import { loadPersistedState, savePersistedState } from './client/stateStore.js';
 import {
   fetchAirportActivity,
+  fetchDestinationWeather,
   fetchFlightsFromIcsUrl,
   fetchRuntimeConfig,
   lookupFlight,
@@ -74,6 +75,7 @@ const state = {
   routeLookupInFlight: false,
   routeLookupFlightId: null,
   routeClockTimer: null,
+  destinationWeatherByIata: {},
   airborneSeenMap: new Map(),
   dismissedDepartureIds: new Set(),
   handoffExpiryTimer: null,
@@ -538,6 +540,49 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
   }
 }
 
+function handleToggleTempUnit() {
+  state.settings.tempUnit = state.settings.tempUnit === 'C' ? 'F' : 'C';
+  persist();
+  renderAll();
+}
+
+const WEATHER_TTL_MS = 10 * 60 * 1000;
+
+async function ensureDestinationWeather(destIata) {
+  const code = String(destIata || '').trim().toUpperCase();
+  if (!code || code === 'TBD' || !navigator.onLine) return;
+  const existing = state.destinationWeatherByIata[code];
+  const now = Date.now();
+  if (existing?.loading) return;
+  if (existing?.fetchedAtMs && now - existing.fetchedAtMs < WEATHER_TTL_MS) return;
+
+  state.destinationWeatherByIata[code] = {
+    data: existing?.data || null,
+    loading: true,
+    fetchedAtMs: existing?.fetchedAtMs || 0,
+  };
+  if (state.activeTab === 'flights') {
+    renderAll();
+  }
+  try {
+    const weather = await fetchDestinationWeather(code);
+    state.destinationWeatherByIata[code] = {
+      data: weather || existing?.data || null,
+      loading: false,
+      fetchedAtMs: Date.now(),
+    };
+  } catch {
+    state.destinationWeatherByIata[code] = {
+      data: existing?.data || null,
+      loading: false,
+      fetchedAtMs: Date.now() - WEATHER_TTL_MS + 60 * 1000,
+    };
+  }
+  if (state.activeTab === 'flights') {
+    renderAll();
+  }
+}
+
 function handleSavePreviewFlight() {
   const preview = state.previewFlight;
   if (!preview) return;
@@ -684,6 +729,10 @@ function renderAll() {
   updateRouteTabState();
 
   const activeFlight = getActiveFlight();
+  const activeDestIata = activeFlight?.destination?.iata || activeFlight?.destIata || null;
+  if (state.activeTab === 'flights' && activeDestIata) {
+    ensureDestinationWeather(activeDestIata);
+  }
   const flightVm = buildFlightDetailViewModel(activeFlight, state);
 
   renderFlightDetailCard(
@@ -695,6 +744,7 @@ function renderAll() {
       onToggleGps: () => handleToggleGps(),
       onRemoveFlight: () => handleRemoveFlight(activeFlight),
       onSavePreview: () => handleSavePreviewFlight(),
+      onToggleTempUnit: () => handleToggleTempUnit(),
     },
     state.cacheDownloadProgress
   );

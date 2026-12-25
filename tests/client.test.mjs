@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadPersistedState, savePersistedState } from '../public/js/client/stateStore.js';
 import {
   fetchAirportActivity,
+  fetchDestinationWeather,
   fetchFlightsFromIcsUrl,
   fetchRuntimeConfig,
   lookupFlight,
@@ -185,6 +186,12 @@ test('apiClient: handles non-JSON 502/503 gateway errors, query params, and opti
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.startsWith('/api/destination-weather')) {
+        return new Response(
+          JSON.stringify({ ok: true, weather: { iata: 'HND', current: { tempC: 11 } } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       return new Response('', { status: 200 });
     };
 
@@ -228,6 +235,12 @@ test('apiClient: handles non-JSON 502/503 gateway errors, query params, and opti
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.startsWith('/api/destination-weather')) {
+        return new Response(
+          JSON.stringify({ ok: true, weather: { iata: 'HND', current: { tempC: 11 } } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       return new Response('', { status: 200 });
     };
 
@@ -270,6 +283,9 @@ test('apiClient: handles non-JSON 502/503 gateway errors, query params, and opti
       includePast: true,
     });
     await assert.rejects(() => fetchFlightsFromIcsUrl('https://calendar.google.com/bad.ics'), /HTTP 502/);
+    const wx = await fetchDestinationWeather('hnd');
+    assert.equal(wx.iata, 'HND');
+    assert.equal(await fetchDestinationWeather(''), null);
   } finally {
     globalThis.fetch = prevFetch;
   }
@@ -606,9 +622,13 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   };
 
   let gpsClicked = false;
+  let tempUnitClicked = false;
   renderFlightDetailCard(vmModel, container, {
     onToggleGps: () => {
       gpsClicked = true;
+    },
+    onToggleTempUnit: () => {
+      tempUnitClicked = true;
     },
   });
 
@@ -618,9 +638,13 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   assert.ok(container.innerHTML.includes('T3 · Gate 112'));
   assert.ok(container.innerHTML.includes('data-testid="t1a-dual-clock"'));
   assert.ok(container.innerHTML.includes('data-testid="d2-pilot-chronograph"'));
+  assert.ok(container.innerHTML.includes('data-testid="d2c-arrival-timetable"'));
+  assert.ok(container.innerHTML.includes('Keikyu / Monorail'));
 
   listeners.get('#btn-gps-toggle:click')?.();
   assert.equal(gpsClicked, true);
+  listeners.get('#btn-d2c-temp-unit:click')?.();
+  assert.equal(tempUnitClicked, true);
 
   // Separate route.departureIso fallback (schedule: null) AND strict XSS escaping test!
   const fallbackXssVm = buildFlightDetailViewModel(

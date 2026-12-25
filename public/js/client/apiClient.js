@@ -79,3 +79,11 @@ export async function fetchFlightsFromIcsUrl(icsUrl, includePast = false) {
   const data = await parseJsonResponse(res, 'Calendar feed import failed');
   return Array.isArray(data.flights) ? data.flights : [];
 }
+
+export async function fetchDestinationWeather(iata) {
+  const clean = String(iata || '').trim().toUpperCase();
+  if (!clean) return null;
+  const res = await fetch(`/api/destination-weather?iata=${encodeURIComponent(clean)}`);
+  const data = await parseJsonResponse(res, 'Destination weather lookup failed');
+  return data.weather || null;
+}

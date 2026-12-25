@@ -14,6 +14,7 @@ const DEFAULT_PERSISTED = {
     aviationstackKey: '',
     commercialOnly: true,
     keyHintDismissed: false,
+    tempUnit: 'F',
   },
 };
 
@@ -53,6 +54,7 @@ export function loadPersistedState() {
         commercialOnly:
           typeof rawSettings.commercialOnly === 'boolean' ? rawSettings.commercialOnly : true,
         keyHintDismissed: Boolean(rawSettings.keyHintDismissed),
+        tempUnit: rawSettings.tempUnit === 'C' ? 'C' : 'F',
       },
     };
   } catch {

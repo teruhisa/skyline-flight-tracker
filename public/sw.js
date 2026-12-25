@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'skyline-shell-v46';
+const SHELL_CACHE = 'skyline-shell-v47';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
 const MAX_RUNTIME_TILES = 250;
@@ -29,6 +29,7 @@ const SHELL_ASSETS = [
   '/js/domain/phaseIcon.js',
   '/js/domain/airportTimezone.js',
   '/js/domain/pilotChronograph.js',
+  '/js/domain/routeBriefing.js',
   '/js/domain/routeValidator.js',
   '/js/domain/runwayQueueManager.js',
   '/js/domain/towerHandoffTracker.js',

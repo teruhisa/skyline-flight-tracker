@@ -2,6 +2,7 @@ import { renderAirlineIconSvg } from '../domain/airlineIcon.js';
 import { renderPhaseIconSvg } from '../domain/phaseIcon.js';
 import { formatClockInTimeZone } from '../domain/airportTimezone.js';
 import { renderBiCompaxChronographSvg } from '../domain/pilotChronograph.js';
+import { renderAircraftSilhouetteSvg, renderWeatherIconSvg } from '../domain/routeBriefing.js';
 import { renderAnimatedStripBay } from './stripMotion.js';
 
 /**
@@ -283,6 +284,79 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
     verticalRateFpm: vm.verticalRateFpm,
   });
 
+  const br = vm.briefing;
+  const briefingHtml = br
+    ? `
+    <!-- D2-C · Time-Indexed Arrival Milestone Rail -->
+    <div class="r2-card d2c-card" data-testid="d2c-arrival-timetable">
+      <div class="d2c-head">
+        <span class="d2c-head-title mono">ARRIVAL TIMETABLE · ${escapeHtml(br.destIata)}</span>
+        <span class="d2c-head-meta mono ${br.opsTone === 'amber' ? 'is-amber' : ''}">${escapeHtml(br.headerMeta)}</span>
+      </div>
+      <div class="d2c-rows">
+        <!-- Row 1: Airframe -->
+        <div class="d2c-row" data-testid="d2c-row-airframe">
+          <div class="d2c-clock mono">${escapeHtml(br.airframe.clockLabel)}</div>
+          <div class="d2c-spine" aria-hidden="true">
+            <span class="d2c-dot is-carbon"></span>
+            <span class="d2c-line"></span>
+          </div>
+          <div class="d2c-body">
+            <div class="d2c-title">${escapeHtml(br.airframe.model)}</div>
+            ${br.airframe.subLine ? `<div class="d2c-meta mono">${escapeHtml(br.airframe.subLine)}</div>` : ''}
+            <div class="d2c-sub">${escapeHtml(br.airframe.comfortLine)}</div>
+          </div>
+          <div class="d2c-anchor">
+            <div class="d2c-anchor-val mono">${escapeHtml(br.airframe.regLabel)}</div>
+            <div class="d2c-anchor-visual">${renderAircraftSilhouetteSvg(br.airframe.isWidebody)}</div>
+          </div>
+        </div>
+
+        <!-- Row 2: Destination Weather at Arrival -->
+        <div class="d2c-row" data-testid="d2c-row-weather">
+          <div class="d2c-clock mono is-accent">${escapeHtml(br.weather.clockLabel)}</div>
+          <div class="d2c-spine" aria-hidden="true">
+            <span class="d2c-dot ${br.weather.rulesTone === 'amber' ? 'is-amber' : 'is-accent'}"></span>
+            <span class="d2c-line"></span>
+          </div>
+          <div class="d2c-body">
+            <div class="d2c-title-row">
+              <span class="d2c-title">${escapeHtml(br.weather.cond)}</span>
+              ${br.weather.flightRules ? `<span class="d2c-pill mono ${br.weather.rulesTone === 'amber' ? 'is-amber' : 'is-sage'}">${escapeHtml(br.weather.flightRules)}</span>` : ''}
+            </div>
+            <div class="d2c-meta mono">${escapeHtml(br.weather.metaLine)}</div>
+            ${br.weather.wearCue ? `<div class="d2c-sub is-ink">${escapeHtml(br.weather.wearCue)}</div>` : ''}
+          </div>
+          <div class="d2c-anchor">
+            <button id="btn-d2c-temp-unit" type="button" class="d2c-temp-btn mono" data-testid="d2c-temp-unit-btn" title="Switch °F / °C">
+              ${escapeHtml(br.weather.tempDisplay)}
+            </button>
+            <div class="d2c-anchor-visual">
+              ${br.weather.isLoading ? renderAzimuthScopeSvg('sm') : renderWeatherIconSvg(br.weather.icon, 16)}
+            </div>
+          </div>
+        </div>
+
+        <!-- Row 3: Arrival Airport, Gate & City Curb -->
+        <div class="d2c-row" data-testid="d2c-row-arrival">
+          <div class="d2c-clock mono is-sage">${escapeHtml(br.arrival.clockLabel)}</div>
+          <div class="d2c-spine" aria-hidden="true">
+            <span class="d2c-dot is-sage"></span>
+          </div>
+          <div class="d2c-body">
+            <div class="d2c-title">${escapeHtml(br.arrival.airportName)}</div>
+            <div class="d2c-meta mono">${escapeHtml(br.arrival.metaLine)}</div>
+            <div class="d2c-sub is-ink">${escapeHtml(br.arrival.transitLine)}</div>
+          </div>
+          <div class="d2c-anchor">
+            <div class="d2c-anchor-val mono is-sage">${escapeHtml(br.arrival.gateShort)}</div>
+            <div class="d2c-anchor-sub mono">${escapeHtml(br.arrival.curbEtaLabel)}</div>
+          </div>
+        </div>
+      </div>
+    </div>`
+    : '';
+
   const routeLoadingHtml = vm.isLoadingRoute
     ? `
     <div class="r2-route-loading l2-route-loading" data-testid="route-loading-indicator" role="status" aria-live="polite" aria-busy="true">
@@ -358,6 +432,8 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
       </div>
     </div>
 
+    ${briefingHtml}
+
     ${
       cacheProgress
         ? `<div class="r2-cache-progress">
@@ -392,6 +468,7 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
   container.querySelector('#btn-gps-toggle')?.addEventListener('click', handlers.onToggleGps);
   container.querySelector('#btn-remove-flight')?.addEventListener('click', handlers.onRemoveFlight);
   container.querySelector('#btn-save-preview')?.addEventListener('click', handlers.onSavePreview);
+  container.querySelector('#btn-d2c-temp-unit')?.addEventListener('click', handlers.onToggleTempUnit);
 }
 
 export function renderInflightHud() {
