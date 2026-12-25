@@ -4,7 +4,11 @@ import { filterAirportActivity } from './airportActivityClassifier.js';
 import { buildRunwayQueues } from './runwayQueueManager.js';
 import { filterTowerAirborneAircraft } from './towerHandoffTracker.js';
 import { buildDualClockViewModel, resolveAirportTimeZone } from './airportTimezone.js';
-import { buildRouteBriefingViewModel } from './routeBriefing.js';
+import {
+  buildRouteBriefingViewModel,
+  buildSimplifiedRouteViewModel,
+  isRegionalFlight,
+} from './routeBriefing.js';
 
 /**
  * Determines whether the Route tab should be enabled:
@@ -181,6 +185,7 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
       aircraftType: ac.aircraftType || '',
       routeLabel: ac.routeLabel || null,
       isUnited: Boolean(ac.isUnited),
+      isRegional: isRegionalFlight(ac),
       isWatched,
       isSelected,
       phaseLabel,
@@ -485,6 +490,31 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
           ? 'Airport Preview'
           : 'Tracked';
 
+  const destIataResolved = flight.destination?.iata || flight.destIata || null;
+  const hasKnownDestination = Boolean(destIataResolved && destIataResolved !== 'TBD');
+  const resolvedAircraftType =
+    stampedAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null;
+  const isRegional = isRegionalFlight({
+    iataCode: flight.flightCode,
+    icaoCode: flight.icaoCode,
+    callsign: stampedAdsb?.callsign,
+    aircraftType: resolvedAircraftType,
+  });
+  const hasScheduleKey = Boolean(
+    state.settings?.airlabsKey ||
+      state.settings?.aviationstackKey ||
+      state.runtimeConfig?.hasServerScheduleKeys
+  );
+  const simplifiedRoute = hasKnownDestination
+    ? null
+    : buildSimplifiedRouteViewModel({
+        flight: stampedAdsb ? { ...flight, liveAdsb: stampedAdsb } : flight,
+        position,
+        briefing,
+        isRegional,
+        hasScheduleKey,
+      });
+
   return {
     schema: 'uibuilder.v1',
     screen: 'flight_detail',
@@ -494,13 +524,16 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     icaoCode: flight.icaoCode || flight.flightCode,
     airlineName: flight.airlineName || '',
     displayStatus,
-    aircraftType: stampedAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null,
+    aircraftType: resolvedAircraftType,
     verticalRateFpm: stampedAdsb?.verticalRateFpm ?? null,
     date: flight.date,
     isUnited: Boolean(flight.isUnited),
+    isRegional,
+    hasKnownDestination,
     isTemporaryPreview: Boolean(flight.isTemporaryPreview),
-    dualClock,
-    briefing,
+    dualClock: hasKnownDestination ? dualClock : null,
+    briefing: hasKnownDestination ? briefing : null,
+    simplifiedRoute,
     route: {
       originIata: flight.origin?.iata || flight.originIata || 'TBD',
       originCity: flight.origin?.city || '',

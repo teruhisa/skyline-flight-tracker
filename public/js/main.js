@@ -745,6 +745,7 @@ function renderAll() {
       onRemoveFlight: () => handleRemoveFlight(activeFlight),
       onSavePreview: () => handleSavePreviewFlight(),
       onToggleTempUnit: () => handleToggleTempUnit(),
+      onOpenSettings: () => openSettingsModal({ focusKeyInput: true }),
     },
     state.cacheDownloadProgress
   );

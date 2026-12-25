@@ -440,9 +440,10 @@ export function renderAnimatedStripBay(
     }
 
     const swipeable = Boolean(isDepartureBay && onSwipeDequeue);
-    el.className = `atc-strip phase-${row.phase}${row.isWatched ? ' watched' : ''}${row.isSelected ? ' selected' : ''}${swipeable ? ' is-swipeable' : ''}`;
+    el.className = `atc-strip phase-${row.phase}${row.isRegional ? ' is-regional' : ''}${row.isWatched ? ' watched' : ''}${row.isSelected ? ' selected' : ''}${swipeable ? ' is-swipeable' : ''}`;
     el.dataset.callsign = row.callsign;
     el.dataset.phase = row.phase;
+    el.dataset.regional = row.isRegional ? '1' : '0';
     el.dataset.runwayId = row.runwayId || '';
     el.dataset.queueLabel = row.queueLabel || '';
     el.dataset.altText = row.altText || '';

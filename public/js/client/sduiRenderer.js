@@ -180,6 +180,7 @@ export function renderAirportView(vm, elements, handlers) {
           <div class="atc-id-top">
             ${iconSvg}
             <span class="mono atc-callsign">${escapeHtml(row.callsign)}</span>
+            ${row.isRegional ? '<span class="atc-reg-tag mono" data-testid="atc-reg-tag">REG</span>' : ''}
             ${row.isWatched ? '<span class="atc-you-pill mono">YOU</span>' : ''}
           </div>
           <div class="atc-sub mono">${escapeHtml(row.aircraftType || 'ACFT')} · ${escapeHtml(row.phaseLabel || '')}</div>
@@ -366,30 +367,44 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
     </div>`
     : '';
 
-  container.innerHTML = `
-    <!-- R2 Recessed ATC Flight Strip Header -->
-    <div class="r2-strip-bay" data-testid="r2-flight-ledger">
-      <div class="r2-strip-card">
-        <div class="r2-strip-bar ${vm.isTemporaryPreview ? 'preview' : 'saved'}"></div>
-        <div class="r2-strip-main">
-          ${airlineIcon}
-          <div class="r2-strip-titles">
-            <div class="r2-strip-top mono">
-              <strong>${escapeHtml(vm.flightCode)}</strong>
-              <span class="r2-strip-route ${vm.isLoadingRoute && (vm.route.originIata === 'TBD' || vm.route.destIata === 'TBD') ? 'is-shimmer' : ''}">${escapeHtml(vm.route.originIata)} → ${escapeHtml(vm.route.destIata)}</span>
-            </div>
-            <div class="r2-strip-sub mono">${escapeHtml(statusParts.join(' · '))}</div>
+  const isSimplified = Boolean(!vm.hasKnownDestination && vm.simplifiedRoute);
+  const sr = vm.simplifiedRoute;
+  const headerRouteText = isSimplified
+    ? sr.originIata && sr.originIata !== 'LIVE'
+      ? `from ${sr.originIata}`
+      : 'Live Radar'
+    : `${vm.route.originIata} → ${vm.route.destIata}`;
+  const regionalBadgeHtml = vm.isRegional
+    ? '<span class="r2-reg-pill mono" data-testid="route-regional-badge">REGIONAL</span>'
+    : '';
+  const stripBarClass = vm.isTemporaryPreview
+    ? vm.isRegional
+      ? 'preview regional'
+      : 'preview'
+    : 'saved';
+
+  const leftGridCardHtml = isSimplified
+    ? `
+      <!-- R1 Simplified Single-Anchor Origin + Heading + Airframe Card -->
+      <div class="r2-card r1-origin-card" data-testid="r1-simplified-route">
+        <div class="r1-origin-top">
+          <div class="r1-origin-head">
+            <span class="r1-eyebrow mono">${escapeHtml(sr.anchorLabel)}</span>
+            <span class="r1-live-pill mono">LIVE RADAR</span>
           </div>
+          <div class="r1-origin-iata mono">${escapeHtml(sr.originIata)}</div>
+          ${sr.originCity ? `<div class="r1-origin-city">${escapeHtml(sr.originCity)}</div>` : ''}
+          <div class="r1-telemetry mono">${escapeHtml(sr.telemetryLine)}</div>
         </div>
-        <div class="r2-strip-cta">${headerRight}</div>
-      </div>
-      ${routeLoadingHtml}
-    </div>
-
-    ${dualClockHtml}
-
-    <!-- R2 Balanced Dual-Column Card: Route Timeline (Left) + D2 Pilot Chronograph (Right) -->
-    <div class="r2-dual-grid">
+        <div class="r1-airframe-foot">
+          <div class="r1-airframe-head">
+            <span class="r1-airframe-model">${escapeHtml(sr.airframeModel)}</span>
+            <span class="r1-airframe-reg mono">${escapeHtml(sr.airframeReg)}</span>
+          </div>
+          ${sr.airframeComfort ? `<div class="r1-airframe-note">${escapeHtml(sr.airframeComfort)}</div>` : ''}
+        </div>
+      </div>`
+    : `
       <div class="r2-card r2-leg-card">
         <div class="r2-leg-body">
           <div class="r2-leg-spine" aria-hidden="true">
@@ -420,36 +435,27 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
           <span>${escapeHtml(vm.date)}</span>
           <span>${escapeHtml(vm.aircraftType || (vm.route.distanceKm ? `${vm.route.distanceKm.toLocaleString()} km` : 'Flight'))}</span>
         </div>
-      </div>
+      </div>`;
 
-      <div class="r2-card d2-chrono-card">
-        <div class="d2-chrono-stage">
-          ${chronoSvg}
+  const simplifiedNoticeHtml = isSimplified
+    ? `
+      <div class="r2-card r1-dest-bar" data-testid="r1-dest-notice">
+        <div class="r1-dest-copy">
+          <strong>Destination unavailable.</strong> ${escapeHtml(sr.reasonNote)}
         </div>
-        <div class="d2-chrono-foot mono">
-          <span class="d2-feed-label">${escapeHtml(pos?.sourceLabel || 'Standby')}</span>
-          <span class="d2-offline-label ${isCached ? 'is-cached' : ''}">${escapeHtml(offlineShortText)}</span>
-        </div>
-      </div>
-    </div>
+        ${sr.showKeyCta ? '<button id="btn-r1-open-settings" type="button" class="r1-key-btn mono" data-testid="r1-open-settings-btn">⚙ Key</button>' : ''}
+      </div>`
+    : '';
 
-    ${briefingHtml}
-
-    ${
-      cacheProgress
-        ? `<div class="r2-cache-progress">
-            <div class="progress-track" style="margin:4px 0;"><div class="progress-fill" style="width:${cacheProgress.pct}%"></div></div>
-            <div class="muted small mono">Downloading ${cacheProgress.completed}/${cacheProgress.total} tiles (${cacheProgress.pct}%)…</div>
-          </div>`
-        : ''
-    }
-
-    ${
-      vm.route.routeNote
-        ? `<div class="toast-inline" style="margin-top:8px;margin-bottom:0;">${escapeHtml(vm.route.routeNote)}</div>`
-        : ''
-    }
-
+  const actionRailHtml = isSimplified
+    ? `
+    <!-- Simplified Action Rail (drops disabled Cache Map when destination is unknown) -->
+    <div class="r2-action-rail">
+      <button id="btn-gps-toggle" class="pill-btn small-btn r2-rail-btn ${gpsActive ? 'accent' : ''}" type="button" data-testid="gps-toggle-btn">
+        ${gpsActive ? 'Stop GPS' : 'Inflight GPS'}
+      </button>
+    </div>`
+    : `
     <!-- R2 Compact Action Rail -->
     <div class="r2-action-rail">
       <div class="r2-cache-action-group">
@@ -461,7 +467,65 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
       <button id="btn-gps-toggle" class="pill-btn small-btn r2-rail-btn ${gpsActive ? 'accent' : ''}" type="button" data-testid="gps-toggle-btn">
         ${gpsActive ? 'Stop GPS' : 'Inflight GPS'}
       </button>
+    </div>`;
+
+  container.innerHTML = `
+    <!-- R2 Recessed ATC Flight Strip Header -->
+    <div class="r2-strip-bay" data-testid="r2-flight-ledger">
+      <div class="r2-strip-card">
+        <div class="r2-strip-bar ${stripBarClass}"></div>
+        <div class="r2-strip-main">
+          ${airlineIcon}
+          <div class="r2-strip-titles">
+            <div class="r2-strip-top mono">
+              <strong>${escapeHtml(vm.flightCode)}</strong>
+              <span class="r2-strip-route ${vm.isLoadingRoute && !vm.hasKnownDestination ? 'is-shimmer' : ''}">${escapeHtml(headerRouteText)}</span>
+              ${regionalBadgeHtml}
+            </div>
+            <div class="r2-strip-sub mono">${escapeHtml(statusParts.join(' · '))}</div>
+          </div>
+        </div>
+        <div class="r2-strip-cta">${headerRight}</div>
+      </div>
+      ${routeLoadingHtml}
     </div>
+
+    ${dualClockHtml}
+
+    <!-- Balanced Dual-Column Card: Route Timeline (or R1 Single-Anchor) + D2 Pilot Chronograph -->
+    <div class="r2-dual-grid">
+      ${leftGridCardHtml}
+
+      <div class="r2-card d2-chrono-card">
+        <div class="d2-chrono-stage">
+          ${chronoSvg}
+        </div>
+        <div class="d2-chrono-foot mono">
+          <span class="d2-feed-label">${escapeHtml(pos?.sourceLabel || 'Standby')}</span>
+          <span class="d2-offline-label ${isCached ? 'is-cached' : ''}">${escapeHtml(isSimplified ? 'Dest unknown' : offlineShortText)}</span>
+        </div>
+      </div>
+    </div>
+
+    ${briefingHtml}
+    ${simplifiedNoticeHtml}
+
+    ${
+      cacheProgress
+        ? `<div class="r2-cache-progress">
+            <div class="progress-track" style="margin:4px 0;"><div class="progress-fill" style="width:${cacheProgress.pct}%"></div></div>
+            <div class="muted small mono">Downloading ${cacheProgress.completed}/${cacheProgress.total} tiles (${cacheProgress.pct}%)…</div>
+          </div>`
+        : ''
+    }
+
+    ${
+      !isSimplified && vm.route.routeNote
+        ? `<div class="toast-inline" style="margin-top:8px;margin-bottom:0;">${escapeHtml(vm.route.routeNote)}</div>`
+        : ''
+    }
+
+    ${actionRailHtml}
   `;
 
   container.querySelector('#btn-cache-flight-map')?.addEventListener('click', handlers.onCacheMap);
@@ -470,6 +534,7 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
   container.querySelector('#btn-remove-flight')?.addEventListener('click', handlers.onRemoveFlight);
   container.querySelector('#btn-save-preview')?.addEventListener('click', handlers.onSavePreview);
   container.querySelector('#btn-d2c-temp-unit')?.addEventListener('click', handlers.onToggleTempUnit);
+  container.querySelector('#btn-r1-open-settings')?.addEventListener('click', handlers.onOpenSettings);
 }
 
 export function renderInflightHud() {

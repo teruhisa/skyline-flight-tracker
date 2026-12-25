@@ -843,6 +843,47 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   assert.ok(container.innerHTML.includes('data-testid="route-loading-indicator"'));
   assert.ok(container.innerHTML.includes('RESOLVING FLIGHT PLAN'));
   assert.ok(container.innerHTML.includes('l2-scope-svg-sm'));
+
+  // R1 Simplified Route rendering when destination is unknown (zero TBD + regional badge + Settings CTA)
+  const r1NoDestVm = buildFlightDetailViewModel(
+    {
+      id: 'preview_OO5508_2026-12-25',
+      flightCode: 'OO5508',
+      icaoCode: 'SKW5508',
+      airlineName: 'SkyWest Airlines',
+      date: '2026-12-25',
+      origin: sfo,
+      destination: null,
+      isTemporaryPreview: true,
+      liveAdsb: {
+        lat: 37.71,
+        lon: -122.48,
+        altFt: 4250,
+        groundSpeedKt: 248,
+        headingDeg: 312,
+        aircraftType: 'E75L',
+        registration: 'N142SY',
+        phase: 'taking_off',
+        onGround: false,
+        updatedAt: '2026-12-25T20:25:00Z',
+      },
+    },
+    { settings: { airlabsKey: '' }, runtimeConfig: { hasServerScheduleKeys: false } },
+    Date.parse('2026-12-25T20:25:10Z')
+  );
+  let openedSettings = false;
+  renderFlightDetailCard(r1NoDestVm, container, {
+    onOpenSettings: () => {
+      openedSettings = true;
+    },
+  });
+  assert.ok(container.innerHTML.includes('data-testid="r1-simplified-route"'));
+  assert.ok(container.innerHTML.includes('data-testid="route-regional-badge"'));
+  assert.ok(container.innerHTML.includes('from SFO'));
+  assert.equal(container.innerHTML.includes('→ TBD'), false, 'R1 simplified view must not render → TBD');
+  assert.equal(container.innerHTML.includes('data-testid="d2c-arrival-timetable"'), false);
+  listeners.get('#btn-r1-open-settings:click')?.();
+  assert.equal(openedSettings, true);
 });
 
 test('SheetCurtainController: programmatic expand lock & async wheel timer cancellation', async () => {

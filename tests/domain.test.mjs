@@ -87,10 +87,12 @@ import {
 } from '../public/js/client/sheetCurtain.js';
 import {
   buildRouteBriefingViewModel,
+  buildSimplifiedRouteViewModel,
   decodeWmoWeather,
   degreesToCompass,
   formatTemperature,
   interpretArrivalWeather,
+  isRegionalFlight,
   lookupAircraftSpecs,
   lookupAirportArrivalGuide,
   renderAircraftSilhouetteSvg,
@@ -1361,4 +1363,52 @@ test('routeBriefing (D2-C): aircraft specs, arrival airport guides, arrival-hour
   for (const k of ['clear-day', 'clear-night', 'partly', 'cloud', 'fog', 'rain', 'snow', 'storm']) {
     assert.ok(renderWeatherIconSvg(k).includes('d2c-wx-svg'));
   }
+
+  // A1 Regional jet detection (distinguishes SkyWest/Horizon/E75L/CRJ from mainline jets)
+  assert.equal(isRegionalFlight({ iataCode: 'OO5508', icaoCode: 'SKW5508', aircraftType: 'E75L' }), true);
+  assert.equal(isRegionalFlight({ callsign: 'QXE2140' }), true);
+  assert.equal(isRegionalFlight({ iataCode: 'UA1947', aircraftType: 'CRJ9' }), true);
+  assert.equal(isRegionalFlight({ iataCode: 'UA837', icaoCode: 'UAL837', aircraftType: 'B789' }), false);
+  assert.equal(isRegionalFlight({ iataCode: 'DL1421', icaoCode: 'DAL1421', aircraftType: 'B738' }), false);
+
+  // R1 Simplified Route View (no destination detected -> zero TBD, live origin/heading/airframe)
+  const noDestFlight = {
+    id: 'preview_OO5508_2026-12-25',
+    flightCode: 'OO5508',
+    icaoCode: 'SKW5508',
+    airlineName: 'SkyWest Airlines',
+    date: '2026-12-25',
+    origin: sfo,
+    destination: null,
+    isTemporaryPreview: true,
+    liveAdsb: {
+      lat: 37.71,
+      lon: -122.48,
+      altFt: 4250,
+      groundSpeedKt: 248,
+      headingDeg: 312,
+      verticalRateFpm: 1850,
+      aircraftType: 'E75L',
+      registration: 'N142SY',
+      phase: 'taking_off',
+      onGround: false,
+      updatedAt: '2026-12-25T20:25:00Z',
+    },
+  };
+  const r1Vm = buildFlightDetailViewModel(
+    noDestFlight,
+    { settings: { airlabsKey: '' }, runtimeConfig: { hasServerScheduleKeys: false } },
+    Date.parse('2026-12-25T20:25:10Z')
+  );
+  assert.equal(r1Vm.isRegional, true);
+  assert.equal(r1Vm.hasKnownDestination, false);
+  assert.equal(r1Vm.dualClock, null);
+  assert.equal(r1Vm.briefing, null);
+  assert.equal(r1Vm.simplifiedRoute.originIata, 'SFO');
+  assert.equal(r1Vm.simplifiedRoute.anchorLabel, 'DEPARTED');
+  assert.match(r1Vm.simplifiedRoute.telemetryLine, /HDG 312° NW/);
+  assert.match(r1Vm.simplifiedRoute.telemetryLine, /nm out/);
+  assert.equal(r1Vm.simplifiedRoute.airframeModel, 'Embraer E175');
+  assert.equal(r1Vm.simplifiedRoute.showKeyCta, true);
+  assert.equal(buildSimplifiedRouteViewModel({ flight: null }), null);
 });

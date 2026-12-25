@@ -801,6 +801,53 @@ html.ios-standalone .topbar {
   background: var(--sage);
 }
 
+/* A1 Regional Jet Visual Distinction (warm parchment fill + hatched phase rail + REG tag) */
+.atc-strip.is-regional {
+  background: #F7F4EE;
+  border-color: rgba(24, 23, 21, 0.12);
+  box-shadow: none;
+}
+
+.atc-strip.is-regional.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 3px 10px rgba(217, 83, 30, 0.14);
+}
+
+.atc-strip.is-regional.watched {
+  border: 1.5px solid var(--text);
+  box-shadow: 0 3px 10px rgba(24, 23, 21, 0.12);
+}
+
+.atc-strip.is-regional .atc-bar {
+  background: repeating-linear-gradient(180deg, var(--muted) 0 4px, rgba(24, 23, 21, 0.12) 4px 7px);
+}
+
+.atc-strip.is-regional.phase-taking_off .atc-bar {
+  background: repeating-linear-gradient(180deg, var(--accent) 0 4px, rgba(24, 23, 21, 0.12) 4px 7px);
+}
+
+.atc-strip.is-regional.phase-taxiing .atc-bar {
+  background: repeating-linear-gradient(180deg, #B57614 0 4px, rgba(24, 23, 21, 0.12) 4px 7px);
+}
+
+.atc-strip.is-regional.phase-approaching .atc-bar {
+  background: repeating-linear-gradient(180deg, var(--sage) 0 4px, rgba(24, 23, 21, 0.12) 4px 7px);
+}
+
+.atc-reg-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 4px;
+  border-radius: 3.5px;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: rgba(24, 23, 21, 0.08);
+  color: #57534C;
+  border: 1px solid rgba(24, 23, 21, 0.14);
+  flex-shrink: 0;
+}
+
 .atc-rule {
   background: rgba(24, 23, 21, 0.13);
 }
@@ -1797,6 +1844,24 @@ code {
   background: var(--accent);
 }
 
+.r2-strip-bar.preview.regional {
+  background: repeating-linear-gradient(180deg, var(--accent) 0 4px, rgba(24, 23, 21, 0.16) 4px 7px);
+}
+
+.r2-reg-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: rgba(87, 83, 76, 0.11);
+  border: 1px solid rgba(87, 83, 76, 0.24);
+  color: #4A463F;
+  flex-shrink: 0;
+}
+
 .r2-strip-bar.saved {
   background: var(--sage);
 }
@@ -2406,6 +2471,143 @@ code {
 
 .d2c-temp-btn:active {
   transform: scale(0.96);
+}
+
+/* R1 Simplified Route View (when destination is not detected) */
+.r1-origin-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 11px;
+}
+
+.r1-origin-top {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.r1-origin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.r1-eyebrow {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.r1-live-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 8.5px;
+  font-weight: 700;
+  background: rgba(217, 83, 30, 0.1);
+  border: 1px solid rgba(217, 83, 30, 0.28);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.r1-origin-iata {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.r1-origin-city {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.r1-telemetry {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 5px;
+}
+
+.r1-airframe-foot {
+  padding-top: 7px;
+  border-top: 1px solid rgba(24, 23, 21, 0.11);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.r1-airframe-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.r1-airframe-model {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.r1-airframe-reg {
+  font-size: 9.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.r1-airframe-note {
+  font-size: 9.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.r1-dest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  background: #FAF9F6;
+}
+
+.r1-dest-copy {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.r1-dest-copy strong {
+  color: var(--text);
+}
+
+.r1-key-btn {
+  appearance: none;
+  border: 1px solid rgba(24, 23, 21, 0.16);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 .saved-trips-section {

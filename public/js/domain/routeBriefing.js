@@ -1,5 +1,6 @@
 import { AIRPORT_RUNWAYS } from '../data/runways.js';
 import { formatClockInTimeZone } from './airportTimezone.js';
+import { haversineNm } from './geoMath.js';
 
 /**
  * Single-responsibility travel-savvy Route Briefing domain service (D2-C Time-Indexed Arrival Rail).
@@ -41,12 +42,62 @@ export const AIRCRAFT_SPECS = Object.freeze({
   E75L: { model: 'Embraer E175', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
   E75S: { model: 'Embraer E175', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
   E170: { model: 'Embraer E170', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
+  E175: { model: 'Embraer E175', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
   E190: { model: 'Embraer E190', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
+  E195: { model: 'Embraer E195', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
+  E145: { model: 'Embraer ERJ-145', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: 'M0.78', comfort: '1-2 layout · Compact regional jet' },
+  E135: { model: 'Embraer ERJ-135', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: 'M0.78', comfort: '1-2 layout · Compact regional jet' },
   CRJ9: { model: 'CRJ-900', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: 'M0.78', comfort: '2-2 regional · Gate-check rollaboards' },
   CRJ7: { model: 'CRJ-700', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: 'M0.78', comfort: '2-2 regional · Gate-check rollaboards' },
   CRJ2: { model: 'CRJ-200', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: 'M0.74', comfort: 'Compact regional · Tight overhead bins' },
+  CRJX: { model: 'CRJ-1000', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: 'M0.78', comfort: '2-2 regional jet' },
   DH8D: { model: 'Dash 8 Q400', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: '360 kt', comfort: 'Turboprop · Fast short-hop turnaround' },
+  AT76: { model: 'ATR 72-600', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: '275 kt', comfort: 'Regional turboprop · Short-haul' },
+  AT72: { model: 'ATR 72', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '8k ft cabin', cruise: '275 kt', comfort: 'Regional turboprop · Short-haul' },
 });
+
+const REGIONAL_CARRIER_PREFIXES = new Set([
+  'OO', 'SKW', // SkyWest
+  'QX', 'QXE', // Horizon Air
+  'YX', 'RPA', // Republic Airways
+  'MQ', 'ENY', // Envoy Air
+  '9E', 'EDV', // Endeavor Air
+  'OH', 'JIA', // PSA Airlines
+  'YV', 'ASH', // Mesa Airlines
+  'ZW', 'AWI', // Air Wisconsin
+  'G7', 'GJS', // GoJet
+  'PT', 'PDT', // Piedmont
+  'C5', 'UCA', // CommuteAir
+  'QK', 'JZA', // Jazz Aviation
+  'WA', 'KLC', // KLM Cityhopper
+  'CL', 'CLH', // Lufthansa CityLine
+  'EN', 'DLA', // Air Dolomiti
+  'A5', 'HOP', // Air France HOP
+  'JLJ', 'AKX', 'IBX', // Japan regional feeders
+]);
+
+const REGIONAL_AIRCRAFT_RE = /^(E75[LS]?|E1[3479][05]|CRJ[279X]|DH8[A-D]|AT[47][2356]|SF34|E120)$/;
+
+/**
+ * Classifies whether a flight is operated as a regional jet / regional feeder
+ * versus a major mainline commercial airline.
+ */
+export function isRegionalFlight({ iataCode = '', icaoCode = '', callsign = '', aircraftType = '' } = {}) {
+  const typeClean = String(aircraftType || '').trim().toUpperCase();
+  if (typeClean && (AIRCRAFT_SPECS[typeClean]?.bodyClass === 'REGIONAL' || REGIONAL_AIRCRAFT_RE.test(typeClean))) {
+    return true;
+  }
+  const codes = [iataCode, icaoCode, callsign]
+    .map((c) => String(c || '').trim().toUpperCase())
+    .filter(Boolean);
+  for (const c of codes) {
+    const m3 = c.match(/^([A-Z]{3})\d/);
+    if (m3 && REGIONAL_CARRIER_PREFIXES.has(m3[1])) return true;
+    const m2 = c.match(/^([A-Z0-9]{2})\d/);
+    if (m2 && REGIONAL_CARRIER_PREFIXES.has(m2[1])) return true;
+  }
+  return false;
+}
 
 export const AIRPORT_ARRIVAL_GUIDES = Object.freeze({
   SFO: { taxiEstMin: 10, transitShort: 'BART · 30m downtown SF', cityMin: 30 },
@@ -398,6 +449,75 @@ export function buildRouteBriefingViewModel({
       gateShort,
       curbEtaLabel: curbClock ? `~${curbClock} curb` : `${guide.cityMin}m to city`,
     },
+  };
+}
+
+/**
+ * Pure builder for the R1 Simplified Route View when destination is not yet detected.
+ * Replaces empty "SFO -> TBD" placeholders with live origin anchor, heading/distance, and airframe specs.
+ */
+export function buildSimplifiedRouteViewModel({
+  flight,
+  position,
+  briefing,
+  isRegional = false,
+  hasScheduleKey = false,
+}) {
+  if (!flight) return null;
+  const origin = flight.origin || null;
+  const originIata = origin?.iata || flight.originIata || null;
+  const phase = flight.liveAdsb?.phase || null;
+
+  const anchorLabel =
+    phase === 'taxiing'
+      ? 'DEPARTING'
+      : phase === 'taking_off'
+        ? 'DEPARTED'
+        : originIata
+          ? 'ORIGIN'
+          : 'LIVE TRACK';
+
+  const headingDeg = Number.isFinite(Number(position?.headingDeg)) ? Math.round(Number(position.headingDeg)) : null;
+  const compass = headingDeg !== null ? degreesToCompass(headingDeg) : '';
+  const headingText = headingDeg !== null ? `HDG ${headingDeg}°${compass ? ` ${compass}` : ''}` : null;
+
+  let distanceOutText = null;
+  if (
+    origin &&
+    Number.isFinite(origin.lat) &&
+    Number.isFinite(origin.lon) &&
+    position &&
+    Number.isFinite(position.lat) &&
+    Number.isFinite(position.lon)
+  ) {
+    const nm = haversineNm(origin.lat, origin.lon, position.lat, position.lon);
+    if (Number.isFinite(nm)) {
+      distanceOutText = nm < 0.5 ? 'At airfield' : `${nm.toFixed(1)} nm out`;
+    }
+  }
+
+  const telemetryLine = [headingText, distanceOutText].filter(Boolean).join(' · ') || 'Tracking live transponder';
+
+  let reasonNote = flight.routeNote || null;
+  if (!reasonNote) {
+    reasonNote = isRegional
+      ? 'Free route DB did not list this regional callsign.'
+      : 'Destination not detected in free route database.';
+  } else if (flight.rejectedRoute) {
+    reasonNote = `Ignored stale inbound route (${flight.rejectedRoute}).`;
+  }
+
+  return {
+    originIata: originIata || 'LIVE',
+    originCity: origin?.city || (originIata ? origin?.name || '' : 'Airborne radar track'),
+    anchorLabel,
+    telemetryLine,
+    airframeModel: briefing?.airframe?.model || 'Commercial Airliner',
+    airframeReg: briefing?.airframe?.regLabel || 'LIVE',
+    airframeComfort: briefing?.airframe?.comfortLine || '',
+    isRegional: Boolean(isRegional),
+    reasonNote,
+    showKeyCta: !hasScheduleKey,
   };
 }
 

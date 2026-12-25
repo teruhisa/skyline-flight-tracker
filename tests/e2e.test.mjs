@@ -78,6 +78,35 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       { label: 'DEP chip shows UA1947' }
     );
 
+    // A1 Regional Jet Distinction in Airport Queue: OO5508 (SkyWest E75L) marked is-regional + REG tag; UA1947 mainline is NOT
+    const a1Check = await browser.evalJs(`(() => {
+      const oo = document.querySelector('.atc-strip[data-callsign="OO5508"]');
+      const ua = document.querySelector('.atc-strip[data-callsign="UA1947"]');
+      return {
+        ooRegionalClass: Boolean(oo?.classList.contains('is-regional')),
+        ooRegTag: Boolean(oo?.querySelector('[data-testid="atc-reg-tag"]')),
+        uaRegionalClass: Boolean(ua?.classList.contains('is-regional')),
+      };
+    })()`);
+    assert.equal(a1Check.ooRegionalClass, true, 'OO5508 SkyWest E75L must have is-regional class');
+    assert.equal(a1Check.ooRegTag, true, 'OO5508 must show A1 REG tag');
+    assert.equal(a1Check.uaRegionalClass, false, 'Mainline UA1947 must not be marked regional');
+
+    // R1 Simplified Route View: tap OO5508 (no destination in mock DB) -> shows R1 simplified card without -> TBD
+    await browser.click('.atc-strip[data-callsign="OO5508"]');
+    await browser.click('[data-testid="nav-route-tab"]');
+    await browser.waitFor(
+      `Boolean(document.querySelector('[data-testid="r1-simplified-route"]')) && Boolean(document.querySelector('[data-testid="route-regional-badge"]'))`,
+      { label: 'OO5508 without destination renders R1 simplified Route view + REGIONAL badge' }
+    );
+    const r1Text = await browser.evalJs(`document.querySelector('#active-flight-card')?.textContent || ''`);
+    assert.ok(r1Text.includes('from SFO'), `Expected 'from SFO' in R1 header, got: ${r1Text}`);
+    assert.equal(r1Text.includes('→ TBD'), false, 'R1 simplified Route view must never display → TBD');
+    await browser.click('.nav-btn[data-tab="airport"]');
+    await browser.waitFor(`document.querySelector('#panel-airport').classList.contains('active')`, {
+      label: 'returned to Airport tab after R1 check',
+    });
+
     await browser.click('.rwy-pill[data-rwy="01R"]');
     await browser.waitFor(
       `document.querySelector('.rwy-pill[data-rwy="01R"]').classList.contains('active')`,
