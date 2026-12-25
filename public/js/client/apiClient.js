@@ -49,6 +49,7 @@ export async function lookupFlight(code, date, settings = {}, context = {}) {
   if (date) params.set('date', date);
   if (context.airportIata) params.set('airport', context.airportIata);
   if (context.phase) params.set('phase', context.phase);
+  if (context.preview) params.set('preview', '1');
 
   const headers = {};
   if (settings.aviationstackKey) headers['X-Aviationstack-Key'] = settings.aviationstackKey.trim();
@@ -59,9 +60,14 @@ export async function lookupFlight(code, date, settings = {}, context = {}) {
 }
 
 export async function fetchFlightsFromIcsUrl(icsUrl, includePast = false) {
-  const params = new URLSearchParams({ url: icsUrl.trim() });
-  if (includePast) params.set('includePast', '1');
-  const res = await fetch(`/api/calendar-ics?${params.toString()}`);
+  const res = await fetch('/api/calendar-ics', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: String(icsUrl || '').trim(),
+      includePast: Boolean(includePast),
+    }),
+  });
   const data = await parseJsonResponse(res, 'Calendar feed import failed');
   return Array.isArray(data.flights) ? data.flights : [];
 }

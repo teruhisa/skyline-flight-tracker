@@ -6,19 +6,28 @@ function cacheNameForFlight(flightId) {
   return `${CACHE_PREFIX}${flightId}`;
 }
 
+function isUsableCachedTile(res) {
+  if (!res) return false;
+  if (res.headers?.get?.('X-Skyline-Offline-Tile') === '1') return false;
+  return Boolean(res.ok || res.type === 'opaque');
+}
+
 /**
- * Downloads tiered offline map tiles (Origin z10-13, Dest z10-13, Corridor z3-6)
- * into Cache Storage with bounded concurrency for iOS Safari reliability.
+ * Downloads tiered offline map tiles (Origin z10-13, Dest z10-13, Corridor z3-5)
+ * into Cache Storage with polite bounded concurrency, cross-cache deduplication,
+ * and early abort on offline mode, QuotaExceededError, or HTTP 429/403 rate limiting.
  */
 export async function cacheFlightMapPack(flight, onProgress, options = {}) {
   if (typeof caches === 'undefined') {
     throw new Error('Offline Cache Storage requires HTTPS or localhost.');
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Connect to Wi-Fi or cellular data before caching offline map tiles.');
+  }
   if (!flight?.origin || !flight?.destination) {
     throw new Error('Origin and destination coordinates are required to cache the flight map.');
   }
 
-  // Request persistent storage on iOS/Safari so cached tiles survive flight duration
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     navigator.storage.persist().catch(() => {});
   }
@@ -30,27 +39,44 @@ export async function cacheFlightMapPack(flight, onProgress, options = {}) {
   const cache = await caches.open(cacheNameForFlight(flight.id));
   const total = plan.urls.length;
   const tileTimeoutMs = Number(options.tileTimeoutMs) || 8000;
+  const breatherMs = Number.isFinite(options.breatherMs) ? Math.max(0, options.breatherMs) : 25;
+  const concurrency = Math.max(1, Math.min(4, Number(options.concurrency) || 3));
+
   let completed = 0;
   let failed = 0;
   let quotaExceeded = false;
-  const concurrency = 6;
+  let rateLimited = false;
   let cursor = 0;
 
   async function worker() {
-    while (cursor < total && !quotaExceeded) {
+    while (cursor < total && !quotaExceeded && !rateLimited) {
       const idx = cursor;
       cursor += 1;
       const url = plan.urls[idx];
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), tileTimeoutMs);
+      let fetchedFromNetwork = false;
       try {
-        const existing = await cache.match(url);
+        // Cross-cache dedup with ignoreVary so SW runtime tiles are reused without extra Esri hits
+        let existing = await cache.match(url, { ignoreVary: true });
+        if (existing && !isUsableCachedTile(existing)) existing = null;
+        if (!existing && typeof caches.match === 'function') {
+          const globalHit = await caches.match(url, { ignoreVary: true });
+          if (isUsableCachedTile(globalHit)) {
+            await cache.put(url, globalHit);
+            existing = globalHit;
+          }
+        }
         if (!existing) {
+          fetchedFromNetwork = true;
           const res = await fetch(url, { mode: 'cors', signal: controller.signal });
-          if (res.ok) {
+          if (res.ok && res.headers?.get?.('X-Skyline-Offline-Tile') !== '1') {
             await cache.put(url, res);
           } else {
             failed += 1;
+            if (res.status === 429 || res.status === 403) {
+              rateLimited = true;
+            }
           }
         }
       } catch (err) {
@@ -70,6 +96,10 @@ export async function cacheFlightMapPack(flight, onProgress, options = {}) {
           });
         }
       }
+
+      if (fetchedFromNetwork && breatherMs > 0 && !quotaExceeded && !rateLimited && cursor < total) {
+        await new Promise((r) => setTimeout(r, breatherMs));
+      }
     }
   }
 
@@ -77,7 +107,8 @@ export async function cacheFlightMapPack(flight, onProgress, options = {}) {
 
   const cachedTiles = Math.max(0, completed - failed);
   const effectiveFailed = total - cachedTiles;
-  const isComplete = !quotaExceeded && cachedTiles > 0 && effectiveFailed / Math.max(1, total) <= 0.1;
+  const isComplete =
+    !quotaExceeded && !rateLimited && cachedTiles > 0 && effectiveFailed / Math.max(1, total) <= 0.1;
 
   return {
     flightId: flight.id,
@@ -86,6 +117,7 @@ export async function cacheFlightMapPack(flight, onProgress, options = {}) {
     totalTiles: total,
     failedTiles: effectiveFailed,
     quotaExceeded,
+    rateLimited,
     completed: isComplete,
     summary: plan.summary,
     cachedAt: new Date().toISOString(),

@@ -20,6 +20,12 @@ function isPlainObject(v) {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
 }
 
+function sanitizeTrip(trip) {
+  if (!isPlainObject(trip)) return null;
+  const { confirmationCode: _dropPnr, ...safe } = trip;
+  return safe;
+}
+
 export function loadPersistedState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -30,7 +36,7 @@ export function loadPersistedState() {
     const rawSettings = isPlainObject(parsed.settings) ? parsed.settings : {};
     return {
       primaryAirport: isPlainObject(parsed.primaryAirport) ? parsed.primaryAirport : null,
-      trips: Array.isArray(parsed.trips) ? parsed.trips.filter(isPlainObject) : [],
+      trips: Array.isArray(parsed.trips) ? parsed.trips.map(sanitizeTrip).filter(Boolean) : [],
       activeFlightId: typeof parsed.activeFlightId === 'string' ? parsed.activeFlightId : null,
       watchedFlightCode: typeof parsed.watchedFlightCode === 'string' ? parsed.watchedFlightCode : '',
       cachedPacks: isPlainObject(parsed.cachedPacks) ? parsed.cachedPacks : {},
@@ -56,7 +62,7 @@ export function savePersistedState(state) {
   try {
     const toPersist = {
       primaryAirport: state.primaryAirport ?? null,
-      trips: Array.isArray(state.trips) ? state.trips : [],
+      trips: Array.isArray(state.trips) ? state.trips.map(sanitizeTrip).filter(Boolean) : [],
       activeFlightId: state.activeFlightId ?? null,
       watchedFlightCode: state.watchedFlightCode || '',
       cachedPacks: isPlainObject(state.cachedPacks) ? state.cachedPacks : {},

@@ -6,7 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createAppServer, parseDotEnv } from '../server/dev.mjs';
-import { clearAdsbCache } from '../functions/api/_shared/adsbClient.js';
+import {
+  clearAdsbCache,
+  fetchNearbyAircraft,
+  fetchRouteByCallsigns,
+} from '../functions/api/_shared/adsbClient.js';
 import { BUNDLED_AIRLINE_LOGOS } from '../public/js/domain/airlineIcon.js';
 import { createMockFetch } from './helpers/mockFetch.mjs';
 
@@ -25,6 +29,7 @@ async function withServer(fn, envOverrides = {}) {
       GOOGLE_CLIENT_ID: '',
       AIRLABS_KEY: '',
       AVIATIONSTACK_KEY: '',
+      ALLOWED_ORIGINS: '',
       FETCH_FN: fetchFn,
       ...envOverrides,
     },
@@ -58,33 +63,40 @@ function sendRawHttp(port, rawRequest) {
   });
 }
 
-test('API contract: /api/health, /api/config, /api/airport-activity (primary, cache, failover, outage, validation)', async () => {
+test('API contract: /api/health, /api/config, /api/airport-activity (primary, cache, failover, outage, Cache-Control)', async () => {
   await withServer(async ({ baseUrl, calls }) => {
-    // 1. /api/health + CORS + OPTIONS preflight
+    // 1. /api/health (minimal payload, no wildcard ACAO, Vary: Origin)
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
-    assert.equal(healthRes.headers.get('access-control-allow-origin'), '*');
-    assert.equal((await healthRes.json()).ok, true);
+    assert.equal(healthRes.headers.get('access-control-allow-origin'), null);
+    assert.equal(healthRes.headers.get('vary'), 'Origin');
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.providers, undefined, '/api/health should not disclose internal upstream topology');
 
-    const optRes = await fetch(`${baseUrl}/api/health`, { method: 'OPTIONS' });
-    assert.equal(optRes.status, 204);
-
-    // 2. OPTIONS preflight (204) & HTTP method enforcement (POST rejected with 405) across all 5 endpoints
-    for (const ep of ['/api/health', '/api/config', '/api/airport-activity', '/api/flight-lookup', '/api/calendar-ics']) {
-      const preRes = await fetch(`${baseUrl}${ep}`, { method: 'OPTIONS' });
-      assert.equal(preRes.status, 204, `Expected 204 on OPTIONS ${ep}`);
+    // 2. Method enforcement & OPTIONS preflight parity
+    for (const ep of ['/api/health', '/api/config', '/api/airport-activity', '/api/flight-lookup']) {
+      const preRes = await fetch(`${baseUrl}${ep}`, { method: 'OPTIONS', headers: { Origin: baseUrl } });
+      assert.equal(preRes.status, 204, `Expected 204 on same-origin OPTIONS ${ep}`);
+      assert.equal(preRes.headers.get('access-control-allow-origin'), baseUrl);
       const postRes = await fetch(`${baseUrl}${ep}`, { method: 'POST' });
       assert.equal(postRes.status, 405, `Expected 405 on POST ${ep}`);
     }
+    // /api/calendar-ics is POST-only (GET must return 405 so secret .ics URLs never leak in query strings!)
+    const calGetRes = await fetch(`${baseUrl}/api/calendar-ics?url=https://calendar.google.com/calendar/ical/test/basic.ics`);
+    assert.equal(calGetRes.status, 405);
+    assert.equal(calGetRes.headers.get('allow'), 'POST, OPTIONS');
 
-    // 3. SFO primary (adsb.lol) + in-memory cache hit on second call
+    // 3. SFO primary (adsb.lol) + in-memory cache hit + public Cache-Control
     const sfoRes1 = await fetch(`${baseUrl}/api/airport-activity?iata=SFO`);
     assert.equal(sfoRes1.status, 200);
+    assert.match(sfoRes1.headers.get('cache-control') || '', /public, max-age=10/);
     const sfo1 = await sfoRes1.json();
     assert.equal(sfo1.ok, true);
     assert.equal(sfo1.provider, 'adsb.lol');
     assert.equal(sfo1.cached, false);
-    assert.equal(sfo1.counts.takingOff, 2); // UAL1947 + N172SP
+    assert.equal(sfo1.counts.takingOff, 2);
     assert.equal(sfo1.counts.taxiing, 2);
     assert.equal(sfo1.counts.approaching, 1);
 
@@ -94,7 +106,7 @@ test('API contract: /api/health, /api/config, /api/airport-activity (primary, ca
     assert.equal(sfo2.cached, true);
     assert.equal(calls.length, callCountAfterFirst, 'Second request within TTL must hit ADS-B cache');
 
-    // 4. Coordinate lookup (?lat=&lon=) & radius clamping (verifies upstream URL uses clamped 60nm)
+    // 4. Coordinate lookup (?lat=&lon=) & radius quantization (999 -> 60nm)
     const beforeCoordCalls = calls.length;
     const coordRes = await fetch(`${baseUrl}/api/airport-activity?lat=37.6213&lon=-122.379&radiusNm=999`);
     assert.equal(coordRes.status, 200);
@@ -102,12 +114,13 @@ test('API contract: /api/health, /api/config, /api/airport-activity (primary, ca
     assert.equal(coordJson.airport.iata, 'SFO');
     assert.ok(
       calls.slice(beforeCoordCalls).some((c) => c.url.includes('/dist/60')),
-      'Expected radiusNm=999 to be clamped to 60nm in upstream ADS-B URL'
+      'Expected radiusNm=999 to be quantized to 60nm in upstream ADS-B URL'
     );
 
-    // 5. Round 1 P0 regression: missing params or out-of-range coords return 400 (NEVER Null Island 0,0!)
+    // 5. Missing params, oversized iata, or out-of-range coords return 400 (never Null Island 0,0)
     assert.equal((await fetch(`${baseUrl}/api/airport-activity`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/airport-activity?iata=ZZZ`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/airport-activity?iata=AAAAAAAAAAAA`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/airport-activity?lat=999&lon=-122`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/airport-activity?lat=&lon=`)).status, 400);
 
@@ -116,36 +129,89 @@ test('API contract: /api/health, /api/config, /api/airport-activity (primary, ca
     assert.equal(lax.provider, 'adsb.fi');
     assert.equal(lax.counts.takingOff, 1);
 
-    // 7. DEN total outage degrades gracefully to provider: 'unavailable' (200 ok)
-    const den = await (await fetch(`${baseUrl}/api/airport-activity?iata=DEN`)).json();
+    // 7. DEN total outage degrades gracefully to provider: 'unavailable' with Cache-Control: no-store (never cached!)
+    const denRes = await fetch(`${baseUrl}/api/airport-activity?iata=DEN`);
+    assert.equal(denRes.headers.get('cache-control'), 'no-store');
+    const den = await denRes.json();
     assert.equal(den.ok, true);
     assert.equal(den.provider, 'unavailable');
     assert.equal(den.counts.total, 0);
   });
 });
 
-test('API contract: /api/flight-lookup covers AirLabs iata/icao fallback, AviationStack, stale route rejection, and secrets isolation', async () => {
+test('Security hardening: strict same-origin CORS blocks third-party sites, null origins, and lookalike domains', async () => {
+  await withServer(
+    async ({ baseUrl }) => {
+      const evilOrigins = [
+        'https://evil.example',
+        'null',
+        `${baseUrl}.evil.example`,
+        'https://skyline-app.pages.dev.evil.com',
+      ];
+
+      for (const origin of evilOrigins) {
+        const res = await fetch(`${baseUrl}/api/airport-activity?iata=SFO`, {
+          headers: { Origin: origin },
+        });
+        assert.equal(res.status, 403, `Expected 403 rejecting disallowed Origin: ${origin}`);
+        assert.equal(res.headers.get('access-control-allow-origin'), null);
+        assert.equal(res.headers.get('vary'), 'Origin');
+
+        const pre = await fetch(`${baseUrl}/api/airport-activity`, {
+          method: 'OPTIONS',
+          headers: { Origin: origin },
+        });
+        assert.equal(pre.status, 403, `Expected 403 rejecting disallowed OPTIONS Origin: ${origin}`);
+        assert.equal(pre.headers.get('access-control-allow-origin'), null);
+
+        const calRes = await fetch(`${baseUrl}/api/calendar-ics`, {
+          method: 'POST',
+          headers: { Origin: origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: 'https://calendar.google.com/calendar/ical/test/basic.ics' }),
+        });
+        assert.equal(calRes.status, 403, `Expected 403 rejecting cross-origin POST /api/calendar-ics: ${origin}`);
+      }
+
+      // Exact same-origin & explicit ALLOWED_ORIGINS succeed and echo exact origin
+      const sameRes = await fetch(`${baseUrl}/api/airport-activity?iata=SFO`, {
+        headers: { Origin: baseUrl },
+      });
+      assert.equal(sameRes.status, 200);
+      assert.equal(sameRes.headers.get('access-control-allow-origin'), baseUrl);
+
+      const allowedRes = await fetch(`${baseUrl}/api/health`, {
+        headers: { Origin: 'https://trusted.example' },
+      });
+      assert.equal(allowedRes.status, 200);
+      assert.equal(allowedRes.headers.get('access-control-allow-origin'), 'https://trusted.example');
+    },
+    { ALLOWED_ORIGINS: 'https://trusted.example' }
+  );
+});
+
+test('API contract: /api/flight-lookup covers AirLabs/AviationStack, preview=1, BYOK no-store isolation, and secrets safety', async () => {
   const parsed = parseDotEnv('# comment\nAIRLABS_KEY="TEST_KEY"\nGOOGLE_CLIENT_ID=abc\n');
   assert.equal(parsed.AIRLABS_KEY, 'TEST_KEY');
   assert.equal(parsed.GOOGLE_CLIENT_ID, 'abc');
 
   await withServer(
     async ({ baseUrl }) => {
-      // 1. /api/config confirms server schedule key & client ID without leaking secrets
-      const cfg = await (await fetch(`${baseUrl}/api/config`)).json();
+      const cfgRes = await fetch(`${baseUrl}/api/config`);
+      assert.match(cfgRes.headers.get('cache-control') || '', /public, max-age=3600/);
+      const cfg = await cfgRes.json();
       assert.equal(cfg.hasServerScheduleKeys, true);
       assert.equal(cfg.googleClientId, 'abc');
       assert.equal(JSON.stringify(cfg).includes('TEST_KEY'), false);
       assert.equal(JSON.stringify(cfg).includes('AV_SECRET'), false);
 
-      // 2. UA1947 uses server AIRLABS_KEY automatically
-      const ua = await (await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24`)).json();
+      const uaRes = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24`);
+      assert.match(uaRes.headers.get('cache-control') || '', /public, max-age=15/);
+      const ua = await uaRes.json();
       assert.equal(ua.sources.schedule, 'airlabs');
       assert.equal(ua.flight.schedule.depGate, 'F12');
       assert.equal(ua.flight.departureIso, '2026-12-24T16:00:00Z');
       assert.equal(ua.flight.arrivalIso, '2026-12-24T21:15:00Z');
 
-      // 3. JL01 tests AirLabs flight_iata miss -> flight_icao=JAL1 fallback hit
       const jl = await (await fetch(`${baseUrl}/api/flight-lookup?code=JL01&date=2026-12-24`)).json();
       assert.equal(jl.flight.flightCode, 'JL1');
       assert.equal(jl.sources.schedule, 'airlabs');
@@ -159,19 +225,31 @@ test('API contract: /api/flight-lookup covers AirLabs iata/icao fallback, Aviati
     }
   );
 
-  // Keyless + client-provided AirLabs/AviationStack headers + stale route rejection
+  // Keyless + BYOK header + preview=1 + stale route rejection
   clearAdsbCache();
-  await withServer(async ({ baseUrl }) => {
+  await withServer(async ({ baseUrl, calls }) => {
     const cfg = await (await fetch(`${baseUrl}/api/config`)).json();
     assert.equal(cfg.keylessMode, true);
     assert.equal(cfg.hasServerScheduleKeys, false);
 
-    // Client X-Airlabs-Key header enrichment
-    const alHeader = await (
-      await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24`, {
-        headers: { 'X-Airlabs-Key': 'TEST_KEY' },
-      })
-    ).json();
+    // Keyless lookup returns public cacheable headers; preview=1 skips redundant live ADS-B callsign fetch
+    const beforePreview = calls.length;
+    const prevRes = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24&preview=1`);
+    assert.equal(prevRes.status, 200);
+    assert.match(prevRes.headers.get('cache-control') || '', /public, max-age=15/);
+    const previewUpstream = calls.slice(beforePreview).map((c) => c.url);
+    assert.equal(
+      previewUpstream.some((u) => u.includes('/v2/callsign/')),
+      false,
+      'preview=1 must skip redundant live ADS-B callsign fetch'
+    );
+
+    // Client X-Airlabs-Key BYOK header forces private, no-store (never cached across users!)
+    const alRes = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24`, {
+      headers: { 'X-Airlabs-Key': 'TEST_KEY' },
+    });
+    assert.equal(alRes.headers.get('cache-control'), 'private, no-store');
+    const alHeader = await alRes.json();
     assert.equal(alHeader.sources.schedule, 'airlabs');
     assert.equal(alHeader.flight.schedule.depGate, 'F12');
 
@@ -193,31 +271,52 @@ test('API contract: /api/flight-lookup covers AirLabs iata/icao fallback, Aviati
     assert.equal(dl.flight.destination, null);
     assert.equal(dl.flight.rejectedRoute, 'PHL → ATL');
 
-    // Invalid/missing flight codes return 400
+    // Invalid, missing, or oversized params return 400
     assert.equal((await fetch(`${baseUrl}/api/flight-lookup`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=!!!`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=1234`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=UA1947999999999999999`)).status, 400);
   });
 });
 
-test('Security hardening: /api/calendar-ics blocks SSRF pivots, redirects, userinfo, non-443 ports, and oversized feeds', async () => {
+test('Security hardening: POST-only /api/calendar-ics blocks GET query secrets, SSRF pivots, redirects, bad Content-Type & oversized bodies', async () => {
   await withServer(async ({ baseUrl }) => {
-    // 1. Valid Google Calendar .ics feed succeeds
-    const okRes = await fetch(
-      `${baseUrl}/api/calendar-ics?includePast=1&url=${encodeURIComponent('https://calendar.google.com/calendar/ical/test/basic.ics')}`
-    );
+    const postCal = (body, headers = { 'Content-Type': 'application/json' }) =>
+      fetch(`${baseUrl}/api/calendar-ics`, {
+        method: 'POST',
+        headers,
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      });
+
+    // 1. Valid POST JSON Google Calendar .ics feed succeeds with private no-store headers
+    const okRes = await postCal({
+      url: 'https://calendar.google.com/calendar/ical/test/basic.ics',
+      includePast: true,
+    });
     assert.equal(okRes.status, 200);
+    assert.match(okRes.headers.get('cache-control') || '', /no-store/);
     const okJson = await okRes.json();
     assert.equal(okJson.count, 1);
     assert.equal(okJson.flights[0].flightCode, 'UA1947');
 
-    // 2. Missing URL, disallowed hosts, host-suffix/IPv6 tricks, non-HTTPS, www.google.com, userinfo, non-443 ports -> 400
-    assert.equal((await fetch(`${baseUrl}/api/calendar-ics`)).status, 400);
+    // 2. Non-JSON Content-Type rejected with 415 (blocks simple form CSRF)
+    const csrfRes = await postCal('url=https://calendar.google.com/calendar/ical/test/basic.ics', {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    });
+    assert.equal(csrfRes.status, 415);
+
+    // 3. Malformed JSON -> 400, >4KB JSON body -> 413
+    assert.equal((await postCal('{bad-json')).status, 400);
+    assert.equal((await postCal({ url: 'https://calendar.google.com/calendar/ical/' + 'a'.repeat(5000) + '.ics' })).status, 413);
+
+    // 4. Missing URL, disallowed hosts, wrong Google path, IPv6/suffix tricks, non-HTTPS, userinfo, non-443 ports -> 400
+    assert.equal((await postCal({})).status, 400);
     const blockedUrls = [
       'http://127.0.0.1/secret.ics',
       'https://[::1]/secret.ics',
       'http://169.254.169.254/latest/meta-data/',
       'http://calendar.google.com/calendar/ical/test/basic.ics',
+      'https://calendar.google.com/not-ical/page.html',
       'https://calendar.google.com.evil.com/calendar/ical/test/basic.ics',
       'https://www.google.com/url?q=http://127.0.0.1',
       'https://user:pass@calendar.google.com/calendar/ical/test/basic.ics',
@@ -225,33 +324,26 @@ test('Security hardening: /api/calendar-ics blocks SSRF pivots, redirects, useri
       'https://evil.example/calendar.ics',
     ];
     for (const target of blockedUrls) {
-      const res = await fetch(`${baseUrl}/api/calendar-ics?url=${encodeURIComponent(target)}`);
+      const res = await postCal({ url: target });
       assert.equal(res.status, 400, `Expected 400 blocking SSRF URL: ${target}`);
     }
 
-    // 3. 302 redirect pivot & upstream 500 blocked cleanly with 502
-    const redirRes = await fetch(
-      `${baseUrl}/api/calendar-ics?url=${encodeURIComponent('https://calendar.google.com/calendar/ical/redirect/basic.ics')}`
-    );
+    // 5. 302 redirect pivot & upstream 500 blocked cleanly with 502
+    const redirRes = await postCal({ url: 'https://calendar.google.com/calendar/ical/redirect/basic.ics' });
     assert.equal(redirRes.status, 502);
     assert.match((await redirRes.json()).error, /redirect/i);
 
-    const errRes = await fetch(
-      `${baseUrl}/api/calendar-ics?url=${encodeURIComponent('https://calendar.google.com/calendar/ical/error/basic.ics')}`
-    );
+    const errRes = await postCal({ url: 'https://calendar.google.com/calendar/ical/error/basic.ics' });
     assert.equal(errRes.status, 502);
 
-    // 4. Oversized >2MB feed rejected with 413
-    const hugeRes = await fetch(
-      `${baseUrl}/api/calendar-ics?url=${encodeURIComponent('https://calendar.google.com/calendar/ical/huge/basic.ics')}`
-    );
+    // 6. Oversized >2MB feed rejected with 413 (streaming byte cap)
+    const hugeRes = await postCal({ url: 'https://calendar.google.com/calendar/ical/huge/basic.ics' });
     assert.equal(hugeRes.status, 413);
   });
 });
 
-test('Security hardening: dev server blocks path traversal, malformed percent-encoding, and non-GET static requests', async () => {
+test('Security hardening: dev server blocks path traversal, hides CF config files, and emits CSP & security headers', async () => {
   await withServer(async ({ baseUrl, port }) => {
-    // Raw TCP requests prevent fetch/URL from normalizing /../ before hitting server
     const trav1 = await sendRawHttp(port, 'GET /../package.json HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
     assert.match(trav1, /^HTTP\/1\.1 403 /);
 
@@ -261,13 +353,28 @@ test('Security hardening: dev server blocks path traversal, malformed percent-en
     const badPct = await sendRawHttp(port, 'GET /%ZZ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
     assert.match(badPct, /^HTTP\/1\.1 400 /);
 
+    // Cloudflare Pages control files are not downloadable as static assets (case-insensitive)
+    assert.equal((await fetch(`${baseUrl}/_headers`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/_HEADERS`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/_routes.json`)).status, 404);
+
+    // Unknown /api/* endpoints return 404 JSON (never SPA index.html)
+    const missingApi = await fetch(`${baseUrl}/api/nonexistent`);
+    assert.equal(missingApi.status, 404);
+    assert.match(missingApi.headers.get('content-type') || '', /application\/json/);
+
     // HEAD works on static assets; POST is rejected with 405
     const headRes = await fetch(`${baseUrl}/`, { method: 'HEAD' });
     assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(headRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.ok(headRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
+    assert.ok(headRes.headers.get('content-security-policy')?.includes('https://accounts.google.com/gsi/style'));
+
     const postStatic = await fetch(`${baseUrl}/styles.css`, { method: 'POST' });
     assert.equal(postStatic.status, 405);
 
-    // Missing asset with extension returns 404; extensionless path falls back to SPA index.html
     const missingAsset = await fetch(`${baseUrl}/does-not-exist.js`);
     assert.equal(missingAsset.status, 404);
     const spaFallback = await fetch(`${baseUrl}/unknown-route`);
@@ -276,7 +383,19 @@ test('Security hardening: dev server blocks path traversal, malformed percent-en
   });
 });
 
-test('DOM & PWA offline shell audit: index.html markers, Service Worker SHELL_ASSETS, and 42 vendored airline PNGs', async () => {
+test('DOM, Cloudflare edge config & PWA offline shell audit: _headers, _routes.json, SHELL_ASSETS, and 42 airline PNGs', async () => {
+  // Verify Cloudflare Pages _headers and _routes.json are present and valid
+  const headersFile = await fs.readFile(path.join(PUBLIC_DIR, '_headers'), 'utf8');
+  assert.ok(headersFile.includes('Content-Security-Policy:'));
+  assert.ok(headersFile.includes('https://accounts.google.com/gsi/style'));
+  assert.ok(headersFile.includes('X-Frame-Options: DENY'));
+  assert.ok(headersFile.includes('Referrer-Policy: strict-origin-when-cross-origin'));
+  assert.ok(headersFile.includes('/sw.js'));
+  assert.ok(headersFile.includes('must-revalidate'));
+
+  const routesFile = JSON.parse(await fs.readFile(path.join(PUBLIC_DIR, '_routes.json'), 'utf8'));
+  assert.deepEqual(routesFile.include, ['/api/*']);
+
   await withServer(async ({ baseUrl }) => {
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
@@ -285,6 +404,7 @@ test('DOM & PWA offline shell audit: index.html markers, Service Worker SHELL_AS
     const requiredMarkers = [
       'apple-mobile-web-app-capable',
       'viewport-fit=cover',
+      'name="referrer" content="strict-origin-when-cross-origin"',
       'data-app="skyline-flight-tracker"',
       'data-theme="braun-atelier"',
       '/icons/apple-touch-icon.png',
@@ -311,7 +431,6 @@ test('DOM & PWA offline shell audit: index.html markers, Service Worker SHELL_AS
     }
     assert.equal(html.includes('data-tab="inflight"'), false);
 
-    // Verify every SHELL_ASSETS entry in sw.js serves 200 OK
     const swSrc = await fs.readFile(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
     const match = swSrc.match(/const SHELL_ASSETS = \[([\s\S]*?)\];/);
     assert.ok(match, 'Could not find SHELL_ASSETS in sw.js');
@@ -323,7 +442,6 @@ test('DOM & PWA offline shell audit: index.html markers, Service Worker SHELL_AS
       assert.equal(res.status, 200, `SW shell asset failed (${res.status}): ${assetPath}`);
     }
 
-    // Verify all 42 vendored airline logo PNGs serve 200 OK with valid PNG headers
     for (const iata of BUNDLED_AIRLINE_LOGOS) {
       const res = await fetch(`${baseUrl}/icons/airlines/${iata}.png`);
       assert.equal(res.status, 200, `Airline logo failed (${res.status}): ${iata}`);
@@ -334,4 +452,208 @@ test('DOM & PWA offline shell audit: index.html markers, Service Worker SHELL_AS
       assert.ok(bytes.length > 200);
     }
   });
+});
+
+test('Round 2 edge cache: PoP caches.default HIT preserves per-origin CORS isolation & BYOK bypass', async () => {
+  const store = new Map();
+  const fakeEdgeCache = {
+    async match(req) {
+      const key = typeof req === 'string' ? req : req.url;
+      const entry = store.get(key);
+      return entry ? entry.clone() : undefined;
+    },
+    async put(req, res) {
+      const key = typeof req === 'string' ? req : req.url;
+      store.set(key, res.clone());
+    },
+  };
+
+  const prevCaches = globalThis.caches;
+  globalThis.caches = { default: fakeEdgeCache };
+  try {
+    await withServer(
+      async ({ baseUrl, calls }) => {
+        // 1. First request from Origin A misses edge cache and populates active-zone key
+        const r1 = await fetch(`${baseUrl}/api/airport-activity?iata=SFO`, {
+          headers: { Origin: baseUrl },
+        });
+        assert.equal(r1.status, 200);
+        assert.equal(r1.headers.get('access-control-allow-origin'), baseUrl);
+        assert.equal(r1.headers.get('x-skyline-cache'), null);
+        const savedKeys = Array.from(store.keys());
+        assert.ok(
+          savedKeys.some((k) => k.startsWith(`${baseUrl}/__cache/v1/airport-activity?iata=SFO`)),
+          'PoP cache key must use active zone origin (not synthetic .internal TLD)'
+        );
+        const upstreamCallsAfterFirst = calls.length;
+
+        // 2. Second request from Origin B hits PoP cache AND echoes Origin B (zero CORS poisoning!)
+        const r2 = await fetch(`${baseUrl}/api/airport-activity?iata=SFO`, {
+          headers: { Origin: 'https://partner.example' },
+        });
+        assert.equal(r2.status, 200);
+        assert.equal(r2.headers.get('x-skyline-cache'), 'HIT');
+        assert.equal(r2.headers.get('access-control-allow-origin'), 'https://partner.example');
+        assert.equal(r2.headers.get('vary'), 'Origin');
+        assert.equal(calls.length, upstreamCallsAfterFirst, 'Edge cache HIT must not call upstream');
+
+        // 3. Keyless flight-lookup populates PoP cache; BYOK X-Airlabs-Key MUST bypass PoP cache
+        const fl1 = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24&preview=1`);
+        assert.equal(fl1.status, 200);
+        const flHit = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24&preview=1`);
+        assert.equal(flHit.headers.get('x-skyline-cache'), 'HIT');
+
+        const byok = await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-24&preview=1`, {
+          headers: { 'X-Airlabs-Key': 'TEST_KEY' },
+        });
+        assert.equal(byok.status, 200);
+        assert.equal(byok.headers.get('x-skyline-cache'), null, 'BYOK request must bypass PoP cache');
+        assert.equal(byok.headers.get('cache-control'), 'private, no-store');
+        const byokJson = await byok.json();
+        assert.equal(byokJson.sources.schedule, 'airlabs');
+      },
+      {
+        ALLOWED_ORIGINS: 'https://partner.example',
+      }
+    );
+  } finally {
+    globalThis.caches = prevCaches;
+  }
+});
+
+test('Round 2 adsbClient: 429/503 circuit-breaker cooldown skips cooling provider & 404 negative route cache', async () => {
+  clearAdsbCache();
+  let lolCalls = 0;
+  let fiCalls = 0;
+  let routeCalls = 0;
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://api.adsb.lol/')) {
+      lolCalls += 1;
+      return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '30' } });
+    }
+    if (u.startsWith('https://opendata.adsb.fi/')) {
+      fiCalls += 1;
+      return new Response(JSON.stringify({ aircraft: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.startsWith('https://api.adsbdb.com/')) {
+      routeCalls += 1;
+      return new Response(JSON.stringify({ response: 'unknown' }), { status: 404 });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  // First call hits adsb.lol (429 -> enters cooldown) and fails over to adsb.fi
+  const r1 = await fetchNearbyAircraft(37.62, -122.38, 25, mockFetch);
+  assert.equal(r1.provider, 'adsb.fi');
+  assert.equal(lolCalls, 1);
+  assert.equal(fiCalls, 1);
+
+  // Second call for a DIFFERENT airport must skip adsb.lol completely while cooling down
+  const r2 = await fetchNearbyAircraft(40.64, -73.78, 25, mockFetch);
+  assert.equal(r2.provider, 'adsb.fi');
+  assert.equal(lolCalls, 1, 'adsb.lol must stay skipped during 429 cooldown');
+  assert.equal(fiCalls, 2);
+
+  // 404 route negative cache prevents repeated misses for the same callsign
+  assert.equal(await fetchRouteByCallsigns(['ZZZ999'], mockFetch), null);
+  assert.equal(await fetchRouteByCallsigns(['ZZZ999'], mockFetch), null);
+  assert.equal(routeCalls, 1, '404 route miss must be negative-cached');
+});
+
+test('Round 2 calendar-ics: multi-chunk stream cap, bad Content-Type, JSON array, timeout, and iCloud shards', async () => {
+  const customFetch = createMockFetch({
+    customHandler: async (u) => {
+      if (u === 'https://p42-caldav.icloud.com/published/2/test') {
+        return new Response(
+          [
+            'BEGIN:VCALENDAR',
+            'BEGIN:VEVENT',
+            'UID:ic1',
+            'SUMMARY:Flight JL01 SFO -> HND',
+            'DTSTART:20261224T204000Z',
+            'DTEND:20261225T081500Z',
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+          { status: 200, headers: { 'Content-Type': 'text/calendar; charset=utf-8' } }
+        );
+      }
+      if (u === 'https://calendar.google.com/calendar/ical/html/basic.ics') {
+        return new Response('<html>Sign in</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (u === 'https://calendar.google.com/calendar/ical/stream-huge/basic.ics') {
+        let chunksSent = 0;
+        const stream = new ReadableStream({
+          pull(controller) {
+            chunksSent += 1;
+            if (chunksSent > 30) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array(100_000).fill(65));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/calendar' },
+        });
+      }
+      if (u === 'https://calendar.google.com/calendar/ical/timeout/basic.ics') {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return null;
+    },
+  });
+
+  await withServer(
+    async ({ baseUrl }) => {
+      const postCal = (body) =>
+        fetch(`${baseUrl}/api/calendar-ics`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+
+      // Valid Apple iCloud shard host is allowed
+      const icloudRes = await postCal({
+        url: 'https://p42-caldav.icloud.com/published/2/test',
+        includePast: true,
+      });
+      assert.equal(icloudRes.status, 200);
+      const icloudJson = await icloudRes.json();
+      assert.equal(icloudJson.count, 1);
+      assert.equal(icloudJson.flights[0].flightCode, 'JL1');
+
+      // JSON array body rejected with 400
+      assert.equal((await postCal([])).status, 400);
+
+      // HTML response (e.g. Google login page) rejected with 502
+      const htmlRes = await postCal({ url: 'https://calendar.google.com/calendar/ical/html/basic.ics' });
+      assert.equal(htmlRes.status, 502);
+      assert.match((await htmlRes.json()).error, /iCalendar/i);
+
+      // Multi-chunk streaming overflow without Content-Length rejected with 413
+      const streamHugeRes = await postCal({
+        url: 'https://calendar.google.com/calendar/ical/stream-huge/basic.ics',
+      });
+      assert.equal(streamHugeRes.status, 413);
+
+      // Timeout AbortError mapped cleanly to 502
+      const timeoutRes = await postCal({
+        url: 'https://calendar.google.com/calendar/ical/timeout/basic.ics',
+      });
+      assert.equal(timeoutRes.status, 502);
+      assert.match((await timeoutRes.json()).error, /timed out/i);
+    },
+    { FETCH_FN: customFetch }
+  );
 });

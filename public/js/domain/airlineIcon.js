@@ -58,8 +58,7 @@ export function renderFallbackMonogramSvg(code, label, size = 24) {
 
 /**
  * Renders the official airline logo (self-hosted local PNG for 42 popular airlines,
- * live-cached CDN fallback for other known IATA carriers, and clean Braun monogram SVG
- * for private/GA/unknown callsigns).
+ * and clean Braun monogram SVG for all other airlines/GA callsigns with zero third-party CDN tracking).
  */
 export function renderAirlineIconSvg(codeOrIcao, airlineNameFallback = '', size = 24) {
   const safeSize = Math.max(12, Math.min(96, Math.round(Number(size) || 24)));
@@ -70,11 +69,6 @@ export function renderAirlineIconSvg(codeOrIcao, airlineNameFallback = '', size 
 
   if (info.known && code && BUNDLED_AIRLINE_LOGOS.has(code)) {
     return `<img class="airline-logo-img airline-icon-svg" src="/icons/airlines/${code}.png" width="${safeSize}" height="${safeSize}" alt="${label}" title="${label}" decoding="async" />`;
-  }
-
-  if (info.known && code && /^[A-Z0-9]{2}$/.test(code)) {
-    const safeCode = escapeAttr(code);
-    return `<img class="airline-logo-img airline-icon-svg" src="https://pics.avs.io/al_square/64/64/${safeCode}.png" width="${safeSize}" height="${safeSize}" alt="${label}" title="${label}" decoding="async" />`;
   }
 
   return renderFallbackMonogramSvg(code, rawLabel, safeSize);

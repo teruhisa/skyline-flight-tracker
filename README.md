@@ -40,7 +40,7 @@ Import upcoming trips from **Google Calendar** (zero-key private `.ics` link, `.
 Skyline saves phone storage by caching crisp airport detail only where you need it and a lightweight overview in between:
 
 <p align="center">
-  <img src="docs/diagrams/offline-map-tiers.svg" alt="Smart Offline Map Cache: High detail z10-13 at origin and destination airports, zoomed-out z3-6 route corridor in between, auto-expiring 6 hours after landing" width="760" />
+  <img src="docs/diagrams/offline-map-tiers.svg" alt="Smart Offline Map Cache: High detail z10-13 at origin and destination airports, zoomed-out z3-5 route corridor in between, auto-expiring 6 hours after landing" width="760" />
 </p>
 
 ---

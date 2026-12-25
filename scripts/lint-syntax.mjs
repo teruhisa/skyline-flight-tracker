@@ -152,7 +152,7 @@ async function main() {
   // 5. Validate functions/api/*.js <-> server/dev.mjs API_ROUTES parity
   const fnEntries = await fs.readdir(path.join(ROOT, 'functions', 'api'), { withFileTypes: true });
   const fnRoutes = fnEntries
-    .filter((e) => e.isFile() && e.name.endsWith('.js'))
+    .filter((e) => e.isFile() && e.name.endsWith('.js') && !e.name.startsWith('['))
     .map((e) => `/api/${e.name.replace(/\.js$/, '')}`)
     .sort();
   const devSrc = await fs.readFile(path.join(ROOT, 'server', 'dev.mjs'), 'utf8');

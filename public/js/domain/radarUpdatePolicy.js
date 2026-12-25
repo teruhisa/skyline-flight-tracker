@@ -1,20 +1,36 @@
 /**
  * Single-responsibility live radar polling policy and dual-cadence activity merger.
  *
- * - Airborne aircraft (taking off / approaching) refresh frequently (5s when zoomed into airport).
- * - On-ground aircraft refresh less frequently (30s) to avoid visual noise and unnecessary churn,
- *   while immediately removing any ground aircraft that has just rotated into takeoff.
+ * - Airborne aircraft refresh every 12s when zoomed into active runways (25s zoomed out),
+ *   balancing smooth live glide with Cloudflare Pages Free Plan quota & ADS-B fair use.
+ * - Steps down to 30s after 5 min of inactivity and auto-pauses after 10 min idle.
+ * - Backs off to 45s automatically if upstream ADS-B providers report unavailability/429.
+ * - On-ground aircraft refresh every 30s to avoid visual noise and unnecessary churn.
  */
 
 export const POLL_POLICY = Object.freeze({
   zoomedInMinZoom: 10,
-  airborneZoomedInMs: 5000,
-  airborneZoomedOutMs: 9000,
+  airborneZoomedInMs: 12000,
+  airborneZoomedOutMs: 25000,
   groundRefreshMs: 30000,
+  idleStepDownAfterMs: 5 * 60 * 1000,
+  idleStepDownMs: 30000,
+  idlePauseAfterMs: 10 * 60 * 1000,
+  outageBackoffMs: 45000,
 });
 
-export function getAirbornePollIntervalMs({ zoom = 10, activeTab = 'airport', isVisible = true, isOnline = true } = {}) {
+export function getAirbornePollIntervalMs({
+  zoom = 10,
+  activeTab = 'airport',
+  isVisible = true,
+  isOnline = true,
+  idleMs = 0,
+  upstreamUnavailable = false,
+} = {}) {
   if (!isVisible || !isOnline || activeTab !== 'airport') return null;
+  if (idleMs >= POLL_POLICY.idlePauseAfterMs) return null;
+  if (upstreamUnavailable) return POLL_POLICY.outageBackoffMs;
+  if (idleMs >= POLL_POLICY.idleStepDownAfterMs) return POLL_POLICY.idleStepDownMs;
   return Number(zoom) >= POLL_POLICY.zoomedInMinZoom
     ? POLL_POLICY.airborneZoomedInMs
     : POLL_POLICY.airborneZoomedOutMs;

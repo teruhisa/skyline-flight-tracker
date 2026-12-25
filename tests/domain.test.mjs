@@ -310,7 +310,8 @@ test('tileCachePlanner: caches detailed origin/dest (z10-13) and ONLY zoomed-out
   assert.equal(new Set(plan.urls).size, plan.urls.length);
 
   const corridorTiles = plan.tiles.filter((t) => t.tier === 'corridor');
-  assert.ok(corridorTiles.every((t) => t.z >= 3 && t.z <= 6));
+  assert.ok(corridorTiles.every((t) => t.z >= 3 && t.z <= 5));
+  assert.ok(plan.urls.length < 360, `Expected compact fair-use tile pack (<360 URLs), got ${plan.urls.length}`);
 
   const midDetailed = latLonToTile(45, -175, 12);
   const midZoomedOut = latLonToTile(45, -175, 5);
@@ -455,11 +456,13 @@ test('unitedInflightParser: parses FLIFO + Panasonic, supports "45m"/"02:30", an
   assert.equal(decodeInflightHashPayload('#other=1'), null);
   assert.equal(decodeInflightHashPayload('#inflight=%%%BAD%%%'), null);
 
-  // Safe bookmarklet encoding & invalid scheme neutralization (strips javascript: origin)
+  // Safe bookmarklet encoding, minimal field extraction & invalid scheme neutralization
   const bm = buildUnitedBookmarklet('https://skyline.pages.dev');
   assert.ok(bm.startsWith('javascript:'));
   assert.ok(bm.includes('/portal/r/getAllSessionData'));
   assert.ok(bm.includes('https://skyline.pages.dev/#inflight='));
+  assert.equal(bm.includes('clipboard.writeText'), false, 'Must not dump portal payload into system clipboard');
+  assert.equal(bm.includes('out.flifo=d.flifo||d'), false, 'Must not dump raw session object');
   const badBm = buildUnitedBookmarklet('javascript:alert(1)');
   assert.equal(badBm.includes('alert(1)'), false);
   assert.ok(badBm.includes('"/#inflight="'));
@@ -654,9 +657,12 @@ test('aircraftClusterer (D1): clusters nearby aircraft at z10 and dissolves when
   assert.ok(computeUnclusteredZoomForAircraft(tightQueue[0], tightQueue, { minZoom: 13, maxZoom: 16 }) >= 15);
 });
 
-test('radarUpdatePolicy: polls airborne every 5s when zoomed in and throttles ground updates to 30s', () => {
-  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true }), 5000);
-  assert.equal(getAirbornePollIntervalMs({ zoom: 8, activeTab: 'airport', isVisible: true, isOnline: true }), 9000);
+test('radarUpdatePolicy: polls airborne at 12s/25s, steps down & pauses on idle, backs off on outage, and throttles ground to 30s', () => {
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true }), 12000);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 8, activeTab: 'airport', isVisible: true, isOnline: true }), 25000);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true, idleMs: 6 * 60 * 1000 }), 30000);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true, idleMs: 11 * 60 * 1000 }), null);
+  assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: true, upstreamUnavailable: true }), 45000);
   assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'flights', isVisible: true, isOnline: true }), null);
   assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: false, isOnline: true }), null);
   assert.equal(getAirbornePollIntervalMs({ zoom: 11, activeTab: 'airport', isVisible: true, isOnline: false }), null);
@@ -706,7 +712,11 @@ test('airlineIcon & aircraft popup: renders logos, avoids false ICAO attribution
   assert.ok(renderAirlineIconSvg('UAL1947', 'United Airlines').includes('src="/icons/airlines/UA.png"'));
   assert.ok(renderAirlineIconSvg('JAL1', 'Japan Airlines').includes('src="/icons/airlines/JL.png"'));
   assert.ok(renderAirlineIconSvg('SKW5508', 'SkyWest Airlines').includes('src="/icons/airlines/OO.png"'));
-  assert.ok(renderAirlineIconSvg('IBE6250', 'Iberia').includes('https://pics.avs.io/al_square/64/64/IB.png'));
+  // Non-bundled airline uses local Braun monogram SVG (zero third-party pics.avs.io tracking)
+  const nonBundledIcon = renderAirlineIconSvg('IBE6250', 'Iberia');
+  assert.ok(nonBundledIcon.includes('<svg'));
+  assert.ok(nonBundledIcon.includes('>IB<'));
+  assert.equal(nonBundledIcon.includes('pics.avs.io'), false);
 
   // Round 1 P1 regression: unknown 3-letter ICAO callsign BAX123 must NOT misattribute to BA (British Airways)
   const unknownIcao = renderAirlineIconSvg('BAX123', 'Unknown Cargo');

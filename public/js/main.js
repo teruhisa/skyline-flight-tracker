@@ -12,7 +12,7 @@ import {
   resolveSelectedAirportAircraft,
 } from './domain/presenter.js';
 import { filterAirportActivity } from './domain/airportActivityClassifier.js';
-import { getAirbornePollIntervalMs, mergeAirportActivity } from './domain/radarUpdatePolicy.js';
+import { getAirbornePollIntervalMs, mergeAirportActivity, POLL_POLICY } from './domain/radarUpdatePolicy.js';
 import { renderAirlineIconSvg } from './domain/airlineIcon.js';
 
 import { loadPersistedState, savePersistedState } from './client/stateStore.js';
@@ -62,6 +62,9 @@ const state = {
   airportProvider: null,
   liveCadenceLabel: null,
   lastGroundSyncMs: 0,
+  lastRadarFetchMs: 0,
+  lastActivityMs: Date.now(),
+  radarUpstreamUnavailable: false,
   radarPollTimer: null,
   radarPollInFlight: false,
   routeClockTimer: null,
@@ -433,11 +436,15 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
 
   if (!parsed) return;
   try {
-    const res = await lookupFlight(parsed.iataCode, date, state.settings, context);
+    const res = await lookupFlight(parsed.iataCode, date, state.settings, {
+      ...context,
+      preview: Boolean(liveAircraft),
+    });
     // Drop stale response if user switched to a different flight or cleared selection
     if (state.previewRequestSeq !== reqSeq || !state.selectedStripCallsign) return;
     state.previewFlight = {
       ...res.flight,
+      liveAdsb: res.flight.liveAdsb || liveAircraft || null,
       id: `preview_${res.flight.flightCode}_${date}`,
       isTemporaryPreview: true,
       source: 'airport_preview',
@@ -641,19 +648,29 @@ function clearLiveRadarTimer() {
 
 function scheduleLiveRadarPoll() {
   clearLiveRadarTimer();
+  const idleMs = Math.max(0, Date.now() - (state.lastActivityMs || Date.now()));
   const intervalMs = getAirbornePollIntervalMs({
     zoom: mapCtrl.getZoom(),
     activeTab: state.activeTab,
     isVisible: typeof document !== 'undefined' ? !document.hidden : true,
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    idleMs,
+    upstreamUnavailable: state.radarUpstreamUnavailable,
   });
 
   if (!intervalMs || !state.primaryAirport) {
-    state.liveCadenceLabel = null;
+    const isIdlePaused =
+      state.activeTab === 'airport' && idleMs >= POLL_POLICY.idlePauseAfterMs;
+    const nextLabel = isIdlePaused ? 'Paused (idle) · Tap to resume' : null;
+    const changed = state.liveCadenceLabel !== nextLabel;
+    state.liveCadenceLabel = nextLabel;
+    if (changed && isIdlePaused) renderAll();
     return;
   }
 
-  state.liveCadenceLabel = `Air ${Math.round(intervalMs / 1000)}s · Gnd 30s`;
+  state.liveCadenceLabel = state.radarUpstreamUnavailable
+    ? `Retry ${Math.round(intervalMs / 1000)}s`
+    : `Air ${Math.round(intervalMs / 1000)}s · Gnd 30s`;
   state.radarPollTimer = setTimeout(async () => {
     await refreshAirportActivity({ forceGround: false });
     scheduleLiveRadarPoll();
@@ -665,11 +682,17 @@ async function refreshAirportActivity({ forceGround = true } = {}) {
   state.radarPollInFlight = true;
   try {
     const fresh = await fetchAirportActivity(state.primaryAirport, 25);
-    if (fresh.provider === 'unavailable' && state.airportActivity) {
-      // Retain last good live radar during transient upstream outage
-      state.airportProvider = 'unavailable (showing last fix)';
-      renderAll();
-      return;
+    state.lastRadarFetchMs = Date.now();
+    if (fresh.provider === 'unavailable') {
+      state.radarUpstreamUnavailable = true;
+      if (state.airportActivity) {
+        // Retain last good live radar during transient upstream outage
+        state.airportProvider = 'unavailable (showing last fix)';
+        renderAll();
+        return;
+      }
+    } else {
+      state.radarUpstreamUnavailable = false;
     }
     const nowMs = Date.now();
     const { activity, groundUpdated } = mergeAirportActivity(state.airportActivity, fresh, {
@@ -683,6 +706,7 @@ async function refreshAirportActivity({ forceGround = true } = {}) {
     state.airportProvider = fresh.provider;
     renderAll();
   } catch (err) {
+    state.radarUpstreamUnavailable = true;
     state.airportProvider = err.message;
     renderAll();
   } finally {
@@ -819,11 +843,19 @@ async function handleCacheFlightMap(flight) {
       }
     });
     state.cacheDownloadProgress = null;
-    state.cachedPacks[flight.id] = pack;
-    persist();
-    showFeedback(
-      `Cached ${pack.cachedTiles} tiles for ${flight.flightCode} (detailed ${flight.origin.iata}/${flight.destination.iata} + zoomed-out corridor).`
-    );
+    if (pack.completed) {
+      state.cachedPacks[flight.id] = pack;
+      persist();
+      showFeedback(
+        `Cached ${pack.cachedTiles} tiles for ${flight.flightCode} (detailed ${flight.origin.iata}/${flight.destination.iata} + zoomed-out corridor).`
+      );
+    } else if (pack.quotaExceeded) {
+      showFeedback('Device storage full — could not finish caching offline map.', true);
+    } else if (pack.rateLimited) {
+      showFeedback('Map tile server rate-limited — try caching again in a minute.', true);
+    } else {
+      showFeedback(`Map cache incomplete (${pack.cachedTiles}/${pack.totalTiles} tiles) — try again on Wi-Fi.`, true);
+    }
     renderAll();
   } catch (err) {
     state.cacheDownloadProgress = null;
@@ -844,6 +876,7 @@ async function handleRemoveFlight(flight) {
   if (!flight) return;
   await deleteFlightMapPack(flight.id).catch(() => {});
   delete state.cachedPacks[flight.id];
+  delete state.unitedTelemetryByFlight[flight.id];
   state.trips = state.trips.filter((t) => t.id !== flight.id);
   state.activeFlightId = state.trips[0]?.id || null;
   persist();
@@ -970,16 +1003,6 @@ function applyUnitedTelemetry(telemetry) {
   switchTab('flights');
 }
 
-function checkUrlHashForRuntimeKeys() {
-  if (!window.location.hash) return;
-  const match = window.location.hash.match(/airlabsKey=([A-Za-z0-9._-]+)/);
-  if (!match) return;
-  state.settings.airlabsKey = decodeURIComponent(match[1]);
-  persist();
-  history.replaceState(null, '', window.location.pathname + window.location.search);
-  showFeedback('AirLabs free-tier key loaded securely at runtime (not hard-coded).');
-}
-
 function checkUrlHashForUnitedTelemetry() {
   if (!window.location.hash || !window.location.hash.includes('inflight=')) return;
   const decoded = decodeInflightHashPayload(window.location.hash);
@@ -1008,6 +1031,21 @@ function closeSettingsModal() {
 }
 
 function bindEvents() {
+  const markActive = (evt) => {
+    const prevIdleMs = Date.now() - (state.lastActivityMs || 0);
+    state.lastActivityMs = Date.now();
+    if (state.activeTab !== 'airport') return;
+    if (evt?.target?.closest?.('[data-tab="flights"]')) return;
+    if (prevIdleMs >= POLL_POLICY.idlePauseAfterMs) {
+      refreshAirportActivity({ forceGround: false });
+      scheduleLiveRadarPoll();
+    } else if (prevIdleMs >= POLL_POLICY.idleStepDownAfterMs) {
+      scheduleLiveRadarPoll();
+    }
+  };
+  window.addEventListener('pointerdown', markActive, { passive: true });
+  window.addEventListener('keydown', markActive, { passive: true });
+
   window.addEventListener('online', () => {
     updateNetworkBadge();
     scheduleLiveRadarPoll();
@@ -1019,7 +1057,10 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearLiveRadarTimer();
     else {
-      refreshAirportActivity({ forceGround: false });
+      state.lastActivityMs = Date.now();
+      if (Date.now() - state.lastRadarFetchMs >= 10_000) {
+        refreshAirportActivity({ forceGround: false });
+      }
       scheduleLiveRadarPoll();
     }
   });
@@ -1152,6 +1193,7 @@ function bindEvents() {
     state.settings.airlabsKey = els.settingAirlabsKey.value.trim();
     state.settings.aviationstackKey = els.settingAviationstackKey.value.trim();
     persist();
+    updateNetworkBadge();
     closeSettingsModal();
   });
 
@@ -1180,6 +1222,11 @@ function bindEvents() {
   els.calIcsFileInput.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showFeedback('Calendar .ics file exceeds 2 MB limit.', true);
+      els.calIcsFileInput.value = '';
+      return;
+    }
     const text = await file.text();
     const imported = extractFlightsFromIcs(text, { includePast: true });
     closeCalendarModal();
@@ -1188,8 +1235,9 @@ function bindEvents() {
   });
 
   document.getElementById('btn-import-paste').addEventListener('click', async () => {
+    const rawPaste = (els.calPasteInput.value || '').slice(0, 65536);
     const imported = extractFlightsFromPastedText(
-      els.calPasteInput.value,
+      rawPaste,
       normalizeFlightDate(els.inputFlightDate.value)
     );
     closeCalendarModal();
@@ -1222,9 +1270,8 @@ async function bootstrap() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 
-  // Load non-secret runtime config (e.g., Cloudflare Pages env GOOGLE_CLIENT_ID / AIRLABS_KEY)
+  // Load non-secret runtime config (e.g., Cloudflare Pages env GOOGLE_CLIENT_ID)
   state.runtimeConfig = await fetchRuntimeConfig();
-  checkUrlHashForRuntimeKeys();
   updateNetworkBadge();
 
   // Prune expired flight map packs automatically on launch

@@ -9,7 +9,9 @@ export const DEFAULT_LABEL_TILE_TEMPLATE =
 export const TIER_DEFAULTS = Object.freeze({
   airportDetailedZooms: [10, 11, 12, 13],
   airportRadiusKm: 16,
-  corridorZooms: [3, 4, 5, 6],
+  // Tighter radii at high zooms keep runway detail crisp while cutting Esri tile load ~3.5x
+  airportRadiusByZoom: Object.freeze({ 10: 16, 11: 16, 12: 10, 13: 6 }),
+  corridorZooms: [3, 4, 5],
   corridorBufferTiles: 1,
   avgTileKb: 16,
   postArrivalBufferHours: 6,
@@ -28,9 +30,9 @@ export function buildTileUrl(z, x, y, template = DEFAULT_TILE_TEMPLATE) {
 
 /**
  * Plans a tiered offline tile cache for a flight:
- * - Detailed map around Origin airport (z=10..13)
- * - Detailed map around Destination airport (z=10..13)
- * - Zoomed-out corridor only along the great-circle route in between (z=3..6)
+ * - Detailed map around Origin airport (z=10..13 with zoom-scaled radius)
+ * - Detailed map around Destination airport (z=10..13 with zoom-scaled radius)
+ * - Zoomed-out corridor only along the great-circle route in between (z=3..5)
  */
 export function planFlightTileCache(origin, dest, options = {}) {
   if (!origin || !dest) {
@@ -55,6 +57,11 @@ export function planFlightTileCache(origin, dest, options = {}) {
   const template = cfg.tileTemplate || DEFAULT_TILE_TEMPLATE;
   const tileMap = new Map();
 
+  const radiusForZoom = (z) =>
+    options.airportRadiusKm
+      ? cfg.airportRadiusKm
+      : cfg.airportRadiusByZoom?.[z] ?? cfg.airportRadiusKm;
+
   const addTile = (tile, tier) => {
     const key = tileKey(tile.z, tile.x, tile.y);
     if (!tileMap.has(key)) {
@@ -69,7 +76,7 @@ export function planFlightTileCache(origin, dest, options = {}) {
 
   let originCount = 0;
   for (const z of cfg.airportDetailedZooms) {
-    const tiles = radiusToTiles(origin.lat, origin.lon, cfg.airportRadiusKm, z);
+    const tiles = radiusToTiles(origin.lat, origin.lon, radiusForZoom(z), z);
     for (const tile of tiles) {
       const before = tileMap.size;
       addTile(tile, 'origin');
@@ -79,7 +86,7 @@ export function planFlightTileCache(origin, dest, options = {}) {
 
   let destCount = 0;
   for (const z of cfg.airportDetailedZooms) {
-    const tiles = radiusToTiles(dest.lat, dest.lon, cfg.airportRadiusKm, z);
+    const tiles = radiusToTiles(dest.lat, dest.lon, radiusForZoom(z), z);
     for (const tile of tiles) {
       const before = tileMap.size;
       addTile(tile, 'destination');

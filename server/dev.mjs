@@ -12,6 +12,16 @@ import * as flightLookupFn from '../functions/api/flight-lookup.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.resolve(ROOT_DIR, 'public');
+const MAX_API_BODY_BYTES = 16 * 1024;
+
+export const STATIC_SECURITY_HEADERS = Object.freeze({
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'geolocation=(self), camera=(), microphone=(), payment=(), usb=()',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://server.arcgisonline.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+});
 
 /**
  * Pure zero-dependency .env parser for loading gitignored runtime secrets locally.
@@ -69,6 +79,42 @@ const API_ROUTES = {
   '/api/flight-lookup': flightLookupFn,
 };
 
+function readNodeRequestBody(req, maxBytes = MAX_API_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let overflowed = false;
+    req.on('data', (chunk) => {
+      if (overflowed) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        overflowed = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (overflowed) {
+        const err = new Error('PAYLOAD_TOO_LARGE');
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
+        return;
+      }
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', reject);
+  });
+}
+
+function getAllowedMethodsForHandler(apiHandler) {
+  const methods = [];
+  if (typeof apiHandler.onRequestGet === 'function') methods.push('GET');
+  if (typeof apiHandler.onRequestPost === 'function') methods.push('POST');
+  if (typeof apiHandler.onRequestOptions === 'function') methods.push('OPTIONS');
+  return methods.join(', ');
+}
+
 /**
  * Creates a zero-dependency local HTTP server that mounts public/ static files
  * and the exact Cloudflare Pages Functions handlers in functions/api/*.
@@ -78,6 +124,7 @@ export function createAppServer(options = {}) {
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || '',
     AIRLABS_KEY: process.env.AIRLABS_KEY || '',
     AVIATIONSTACK_KEY: process.env.AVIATIONSTACK_KEY || '',
+    ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || '',
     ...(options.env || {}),
   };
 
@@ -93,29 +140,63 @@ export function createAppServer(options = {}) {
         return;
       }
 
-      // Dispatch /api/* to Cloudflare Pages Functions handlers (strict GET/OPTIONS parity)
+      // Dispatch /api/* to Cloudflare Pages Functions handlers with exact method parity
       const apiHandler = API_ROUTES[fullUrl.pathname];
       if (apiHandler) {
-        const webReq = new Request(fullUrl.toString(), {
-          method: req.method,
-          headers: req.headers,
-        });
         const fn =
           req.method === 'GET'
             ? apiHandler.onRequestGet
-            : req.method === 'OPTIONS'
-              ? apiHandler.onRequestOptions
-              : null;
-        const webRes = fn
-          ? await fn({ request: webReq, env })
-          : new Response(JSON.stringify({ error: 'Method Not Allowed' }), {
-              status: 405,
-              headers: { 'Content-Type': 'application/json', Allow: 'GET, OPTIONS' },
-            });
+            : req.method === 'POST'
+              ? apiHandler.onRequestPost
+              : req.method === 'OPTIONS'
+                ? apiHandler.onRequestOptions
+                : null;
+
+        if (!fn) {
+          res.writeHead(405, {
+            'Content-Type': 'application/json; charset=utf-8',
+            Allow: getAllowedMethodsForHandler(apiHandler),
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+          return;
+        }
+
+        let bodyBuf;
+        if (req.method === 'POST') {
+          try {
+            bodyBuf = await readNodeRequestBody(req, MAX_API_BODY_BYTES);
+          } catch (err) {
+            if (err?.code === 'PAYLOAD_TOO_LARGE') {
+              res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ error: 'Request payload too large.' }));
+              return;
+            }
+            throw err;
+          }
+        }
+
+        const webReq = new Request(fullUrl.toString(), {
+          method: req.method,
+          headers: req.headers,
+          body: req.method === 'POST' ? bodyBuf : undefined,
+        });
+        const webRes = await fn({ request: webReq, env });
 
         res.writeHead(webRes.status, Object.fromEntries(webRes.headers.entries()));
         const buf = Buffer.from(await webRes.arrayBuffer());
         res.end(buf);
+        return;
+      }
+
+      // Unknown /api/* routes return 404 JSON (matching functions/api/[[path]].js on Cloudflare Pages)
+      if (fullUrl.pathname.startsWith('/api/')) {
+        res.writeHead(404, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(JSON.stringify({ error: 'API endpoint not found.' }));
         return;
       }
 
@@ -143,6 +224,14 @@ export function createAppServer(options = {}) {
       }
       if (relPath === '/') relPath = '/index.html';
 
+      // Never expose Cloudflare Pages config files (_headers, _routes.json, _redirects) as static downloads (case-insensitive for APFS)
+      const relLower = relPath.toLowerCase();
+      if (relLower === '/_headers' || relLower === '/_routes.json' || relLower === '/_redirects') {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Not Found');
+        return;
+      }
+
       const targetPath = path.resolve(PUBLIC_DIR, `.${relPath}`);
       const relFromPublic = path.relative(PUBLIC_DIR, targetPath);
       if (relFromPublic.startsWith('..') || path.isAbsolute(relFromPublic)) {
@@ -168,6 +257,7 @@ export function createAppServer(options = {}) {
       }
 
       const headers = {
+        ...STATIC_SECURITY_HEADERS,
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       };
       if (relPath === '/sw.js') {
@@ -186,16 +276,17 @@ export function createAppServer(options = {}) {
 // Start standalone when executed directly (`node server/dev.mjs`)
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 8788);
-  const host = process.env.HOST || '0.0.0.0';
+  const host = process.env.HOST || '127.0.0.1';
   const fileEnv = await loadLocalEnvFiles();
   const runtimeEnv = {
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || fileEnv.GOOGLE_CLIENT_ID || '',
     AIRLABS_KEY: process.env.AIRLABS_KEY || fileEnv.AIRLABS_KEY || '',
     AVIATIONSTACK_KEY: process.env.AVIATIONSTACK_KEY || fileEnv.AVIATIONSTACK_KEY || '',
+    ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || fileEnv.ALLOWED_ORIGINS || '',
   };
   const server = createAppServer({ env: runtimeEnv });
   server.listen(port, host, () => {
     const airlabsStatus = runtimeEnv.AIRLABS_KEY ? 'AirLabs key loaded from env' : 'keyless mode';
-    console.log(`Skyline Flight Tracker dev server running at http://localhost:${port} (${airlabsStatus})`);
+    console.log(`Skyline Flight Tracker dev server running at http://${host}:${port} (${airlabsStatus})`);
   });
 }

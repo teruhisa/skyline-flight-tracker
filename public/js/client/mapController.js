@@ -190,15 +190,17 @@ export class MapController {
     if (typeof window === 'undefined' || !window.L) return;
     this.map = window.L.map(this.containerId, {
       zoomControl: false,
-      attributionControl: false,
+      attributionControl: true,
       worldCopyJump: true,
     }).setView([defaultLat, defaultLon], AIRPORT_RUNWAY_ZOOM);
+    this.map.attributionControl?.setPrefix(false);
 
     window.L.tileLayer(DEFAULT_TILE_TEMPLATE, {
       maxNativeZoom: 15,
       maxZoom: 16,
       minZoom: 2,
       crossOrigin: true,
+      attribution: 'Tiles © Esri',
     }).addTo(this.map);
 
     window.L.tileLayer(DEFAULT_LABEL_TILE_TEMPLATE, {
@@ -411,7 +413,7 @@ export class MapController {
 
       const labelIcon = window.L.divIcon({
         className: 'rwy-tag-marker',
-        html: `<span class="rwy-tag ${isSelected ? 'selected' : ''}">${rwy.id}</span>`,
+        html: `<span class="rwy-tag ${isSelected ? 'selected' : ''}">${escapeHtml(rwy.id)}</span>`,
         iconSize: [28, 14],
         iconAnchor: [14, 7],
       });

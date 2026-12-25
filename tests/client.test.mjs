@@ -126,10 +126,10 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
     assert.deepEqual(sanitized.cachedPacks, {});
     assert.equal(sanitized.settings.commercialOnly, true);
 
-    // Valid round-trip save (including explicit commercialOnly: false)
+    // Valid round-trip save (including explicit commercialOnly: false & stripping sensitive PNR confirmationCode)
     const ok = savePersistedState({
       primaryAirport: { iata: 'SFO' },
-      trips: [{ id: 'flt_UA1947_2026-12-24' }],
+      trips: [{ id: 'flt_UA1947_2026-12-24', confirmationCode: 'SECRET1' }],
       activeFlightId: 'flt_UA1947_2026-12-24',
       watchedFlightCode: 'UA1947',
       settings: { commercialOnly: false, airlabsKey: 'k' },
@@ -138,7 +138,19 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
     const loaded = loadPersistedState();
     assert.equal(loaded.primaryAirport.iata, 'SFO');
     assert.equal(loaded.trips.length, 1);
+    assert.equal(loaded.trips[0].confirmationCode, undefined, 'PNR confirmationCode must not persist in localStorage');
     assert.equal(loaded.settings.commercialOnly, false);
+
+    // Legacy PNR confirmationCode already present in localStorage is also stripped on read
+    globalThis.localStorage.setItem(
+      'skyline_flight_tracker_v1',
+      JSON.stringify({
+        trips: [{ id: 'flt_legacy', flightCode: 'UA1947', confirmationCode: 'LEGACY_PNR' }],
+      })
+    );
+    const legacyLoaded = loadPersistedState();
+    assert.equal(legacyLoaded.trips.length, 1);
+    assert.equal(legacyLoaded.trips[0].confirmationCode, undefined, 'Legacy PNR must be stripped on read');
 
     // QuotaExceededError returns false instead of crashing
     globalThis.localStorage = createFakeLocalStorage({ throwOnSet: true });
@@ -205,10 +217,11 @@ test('apiClient: handles non-JSON 502/503 gateway errors, query params, and opti
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('bad.ics')) {
-        return new Response('Bad Gateway', { status: 502 });
-      }
-      if (url.startsWith('/api/calendar-ics')) {
+      if (url === '/api/calendar-ics') {
+        const body = JSON.parse(init?.body || '{}');
+        if (String(body.url || '').includes('bad.ics')) {
+          return new Response('Bad Gateway', { status: 502 });
+        }
         return new Response(JSON.stringify({ flights: [{ flightCode: 'JL1' }] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -244,10 +257,17 @@ test('apiClient: handles non-JSON 502/503 gateway errors, query params, and opti
     assert.equal(lookupCall.init.headers['X-Airlabs-Key'], 'key1');
     assert.equal(lookupCall.init.headers['X-Aviationstack-Key'], 'key2');
 
-    // fetchFlightsFromIcsUrl happy & error paths
+    // fetchFlightsFromIcsUrl uses POST JSON body (never leaks secret .ics URL in query string)
     const flights = await fetchFlightsFromIcsUrl('https://calendar.google.com/calendar/ical/x/basic.ics', true);
     assert.equal(flights.length, 1);
     assert.equal(flights[0].flightCode, 'JL1');
+    const icsCall = captured.find((c) => c.url === '/api/calendar-ics');
+    assert.equal(icsCall.init.method, 'POST');
+    assert.equal(icsCall.init.headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(icsCall.init.body), {
+      url: 'https://calendar.google.com/calendar/ical/x/basic.ics',
+      includePast: true,
+    });
     await assert.rejects(() => fetchFlightsFromIcsUrl('https://calendar.google.com/bad.ics'), /HTTP 502/);
   } finally {
     globalThis.fetch = prevFetch;
@@ -271,7 +291,7 @@ test('tileCacheManager: reports accurate completion, aborts on QuotaExceededErro
     globalThis.caches = createFakeCaches();
     globalThis.fetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200 });
     const progressEvents = [];
-    const okMeta = await cacheFlightMapPack(flight, (p) => progressEvents.push(p));
+    const okMeta = await cacheFlightMapPack(flight, (p) => progressEvents.push(p), { breatherMs: 0 });
     assert.equal(okMeta.completed, true);
     assert.equal(okMeta.failedTiles, 0);
     assert.equal(okMeta.cachedTiles, okMeta.totalTiles);
@@ -281,15 +301,79 @@ test('tileCacheManager: reports accurate completion, aborts on QuotaExceededErro
     // 2. Total fetch outage (all 503) -> completed MUST be false (Round 1 P0 regression!)
     globalThis.caches = createFakeCaches();
     globalThis.fetch = async () => new Response('down', { status: 503 });
-    const failedMeta = await cacheFlightMapPack(flight);
+    const failedMeta = await cacheFlightMapPack(flight, null, { breatherMs: 0 });
     assert.equal(failedMeta.completed, false);
     assert.equal(failedMeta.cachedTiles, 0);
     assert.equal(failedMeta.failedTiles, failedMeta.totalTiles);
 
+    // 2b. HTTP 429 rate-limit aborts early and sets rateLimited: true, completed: false
+    globalThis.caches = createFakeCaches();
+    let fetchCallsOn429 = 0;
+    globalThis.fetch = async () => {
+      fetchCallsOn429 += 1;
+      return new Response('Too Many Requests', { status: 429 });
+    };
+    const rateLimitedMeta = await cacheFlightMapPack(flight, null, { breatherMs: 0, concurrency: 2 });
+    assert.equal(rateLimitedMeta.rateLimited, true);
+    assert.equal(rateLimitedMeta.completed, false);
+    assert.ok(fetchCallsOn429 <= 4, `Expected early abort on 429, got ${fetchCallsOn429} calls`);
+
+    // 2c. HTTP 403 also aborts early & sets rateLimited: true
+    globalThis.caches = createFakeCaches();
+    let fetchCallsOn403 = 0;
+    globalThis.fetch = async () => {
+      fetchCallsOn403 += 1;
+      return new Response('Forbidden', { status: 403 });
+    };
+    const forbiddenMeta = await cacheFlightMapPack(flight, null, { breatherMs: 0, concurrency: 2 });
+    assert.equal(forbiddenMeta.rateLimited, true);
+    assert.equal(forbiddenMeta.completed, false);
+    assert.ok(fetchCallsOn403 <= 4, `Expected early abort on 403, got ${fetchCallsOn403} calls`);
+
+    // 2d. SW synthetic 1x1 offline fallback PNG (X-Skyline-Offline-Tile: 1) MUST be rejected, never saved!
+    globalThis.caches = createFakeCaches();
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png', 'X-Skyline-Offline-Tile': '1' },
+      });
+    const swFallbackMeta = await cacheFlightMapPack(flight, null, { breatherMs: 0 });
+    assert.equal(swFallbackMeta.completed, false);
+    assert.equal(swFallbackMeta.cachedTiles, 0);
+    assert.equal(swFallbackMeta.failedTiles, swFallbackMeta.totalTiles);
+
+    // 2e. Cross-cache dedup copies already-cached runtime tiles without hitting network
+    globalThis.caches = createFakeCaches();
+    const runtimeBucket = await globalThis.caches.open('skyline-tiles-runtime-v3');
+    let dedupFetchCalls = 0;
+    globalThis.fetch = async (url) => {
+      dedupFetchCalls += 1;
+      return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200 });
+    };
+    const firstPass = await cacheFlightMapPack(flight, null, { breatherMs: 0 });
+    const firstPackBucket = globalThis.caches._buckets.get(`flight-tiles-${flight.id}`);
+    const firstTileUrl = Array.from(firstPackBucket.keys())[0];
+    await runtimeBucket.put(firstTileUrl, new Response(new Uint8Array([137, 80, 78, 71]), { status: 200 }));
+    await globalThis.caches.delete(`flight-tiles-${flight.id}`);
+    dedupFetchCalls = 0;
+    const secondPass = await cacheFlightMapPack(flight, null, { breatherMs: 0 });
+    assert.equal(secondPass.completed, true);
+    assert.equal(dedupFetchCalls, firstPass.totalTiles - 1, 'Tile already in runtime cache must be copied locally');
+
+    // 2f. Offline navigator fails fast before starting tile download
+    const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    try {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false } });
+      await assert.rejects(() => cacheFlightMapPack(flight, null, { breatherMs: 0 }), /offline/i);
+    } finally {
+      if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+      else delete globalThis.navigator;
+    }
+
     // 3. QuotaExceededError aborts early & sets quotaExceeded: true, completed: false
     globalThis.caches = createFakeCaches({ quotaAfter: 3 });
     globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 });
-    const quotaMeta = await cacheFlightMapPack(flight);
+    const quotaMeta = await cacheFlightMapPack(flight, null, { breatherMs: 0 });
     assert.equal(quotaMeta.quotaExceeded, true);
     assert.equal(quotaMeta.completed, false);
 
@@ -692,12 +776,13 @@ test('Service Worker (public/sw.js): behavioral install, activate, offline API 5
   const apiJson = await apiRes.json();
   assert.equal(apiJson.offline, true);
 
-  // 4. Offline uncached Esri tile returns valid 1x1 transparent PNG
+  // 4. Offline uncached Esri tile returns valid 1x1 transparent PNG tagged X-Skyline-Offline-Tile: 1
   const tileRes = await dispatchFetch(
     'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/5/10/12'
   );
   assert.equal(tileRes.status, 200);
   assert.equal(tileRes.headers.get('content-type'), 'image/png');
+  assert.equal(tileRes.headers.get('x-skyline-offline-tile'), '1');
   const tileBytes = new Uint8Array(await tileRes.arrayBuffer());
   assert.equal(tileBytes[0], 0x89);
   assert.equal(tileBytes[1], 0x50);

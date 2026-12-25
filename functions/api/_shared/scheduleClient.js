@@ -1,7 +1,16 @@
 /**
  * Optional free-tier flight schedule/gate enrichment adapter.
- * Only called when the user explicitly enters their own free API key in Settings.
+ * Only called when the user explicitly enters their own free API key in Settings
+ * (or configures a private server-side key).
  */
+
+const VALID_API_KEY_RE = /^[A-Za-z0-9._-]{6,128}$/;
+
+function sanitizeApiKey(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return VALID_API_KEY_RE.test(trimmed) ? trimmed : '';
+}
 
 async function fetchWithTimeout(url, fetchFn, timeoutMs = 6500) {
   const controller = new AbortController();
@@ -17,14 +26,15 @@ export async function fetchOptionalSchedule(
   { iataCode, icaoCode, date, aviationstackKey, airlabsKey, timeoutMs = 6500 },
   fetchFn = fetch
 ) {
-  if (airlabsKey) {
+  const safeAirlabsKey = sanitizeApiKey(airlabsKey);
+  if (safeAirlabsKey) {
     const queries = [];
     if (iataCode) queries.push(`flight_iata=${encodeURIComponent(iataCode)}`);
     if (icaoCode && icaoCode !== iataCode) queries.push(`flight_icao=${encodeURIComponent(icaoCode)}`);
 
     for (const q of queries) {
       try {
-        const url = `https://airlabs.co/api/v9/flight?${q}&api_key=${encodeURIComponent(airlabsKey)}`;
+        const url = `https://airlabs.co/api/v9/flight?${q}&api_key=${encodeURIComponent(safeAirlabsKey)}`;
         const res = await fetchWithTimeout(url, fetchFn, timeoutMs);
         if (res.ok) {
           const data = await res.json();
@@ -44,21 +54,23 @@ export async function fetchOptionalSchedule(
               destIata: r.arr_iata || null,
             };
           }
+        } else {
+          await res.body?.cancel?.().catch(() => {});
         }
       } catch {
-        // Gracefully fall back to keyless $0 stack
+        // Gracefully fall back to keyless stack
       }
     }
   }
 
-  if (aviationstackKey) {
+  const safeAvKey = sanitizeApiKey(aviationstackKey);
+  if (safeAvKey) {
     try {
       const params = new URLSearchParams({
-        access_key: aviationstackKey,
+        access_key: safeAvKey,
         flight_iata: iataCode,
       });
       if (date) params.set('flight_date', date);
-      // AviationStack free tier uses HTTP or HTTPS depending on plan; try HTTPS first
       const url = `https://api.aviationstack.com/v1/flights?${params.toString()}`;
       const res = await fetchWithTimeout(url, fetchFn, timeoutMs);
       if (res.ok) {
@@ -79,9 +91,11 @@ export async function fetchOptionalSchedule(
             destIata: item.arrival?.iata || null,
           };
         }
+      } else {
+        await res.body?.cancel?.().catch(() => {});
       }
     } catch {
-      // Gracefully fall back to keyless $0 stack
+      // Gracefully fall back to keyless stack
     }
   }
 

@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="theme-color" content="#EFECE6" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -231,7 +232,7 @@
 
           <div class="field-group">
             <label for="setting-google-ics-url">Google Calendar Private iCal URL (Zero API Keys)</label>
-            <input id="setting-google-ics-url" type="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
+            <input id="setting-google-ics-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
             <p class="hint">
               In Google Calendar (web) → Settings → your calendar → copy <em>Secret address in iCal format</em>. Saved locally for 1-tap sync.
             </p>
@@ -257,11 +258,11 @@
             </div>
             <div class="field-group">
               <label for="setting-airlabs-key">Optional: AirLabs Free-Tier Key</label>
-              <input id="setting-airlabs-key" type="password" placeholder="Optional — future gates & delays" />
+              <input id="setting-airlabs-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional — future gates & delays" />
             </div>
             <div class="field-group">
               <label for="setting-aviationstack-key">Optional: AviationStack Free-Tier Key</label>
-              <input id="setting-aviationstack-key" type="password" placeholder="Optional — 100 free req/mo" />
+              <input id="setting-aviationstack-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional — 100 free req/mo" />
             </div>
           </details>
 
@@ -281,7 +282,7 @@
         <div class="modal-body">
           <div class="field-group">
             <label for="cal-ics-url-input">Google Calendar Private iCal Link (No API Key)</label>
-            <input id="cal-ics-url-input" type="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
+            <input id="cal-ics-url-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
             <button id="btn-sync-ics-url" class="primary-btn full-width">Sync Google Calendar (.ics URL)</button>
             <p class="hint">Google Calendar → Settings → Integrate calendar → <em>Secret address in iCal format</em>.</p>
           </div>

@@ -1,6 +1,7 @@
-const SHELL_CACHE = 'skyline-shell-v30';
+const SHELL_CACHE = 'skyline-shell-v32';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
+const MAX_RUNTIME_TILES = 250;
 
 const SHELL_ASSETS = [
   '/',
@@ -71,20 +72,34 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-async function handleTileRequest(request) {
-  // Search all flight tile packs and runtime tile cache first (works offline in Airplane Mode)
+async function trimRuntimeTileCache(cache) {
+  if (typeof cache.keys !== 'function') return;
+  const keys = await cache.keys();
+  if (keys.length <= MAX_RUNTIME_TILES) return;
+  const excess = keys.length - MAX_RUNTIME_TILES;
+  for (let i = 0; i < excess; i += 1) {
+    await cache.delete(keys[i]).catch(() => {});
+  }
+}
+
+async function handleTileRequest(event, request) {
   const cached = await caches.match(request, { ignoreVary: true });
   if (cached) return cached;
 
   try {
     const response = await fetch(request);
     if (response && (response.ok || response.type === 'opaque')) {
-      const runtimeCache = await caches.open(RUNTIME_TILE_CACHE);
-      runtimeCache.put(request, response.clone()).catch(() => {});
+      const copy = response.clone();
+      const cacheWork = caches
+        .open(RUNTIME_TILE_CACHE)
+        .then((runtimeCache) =>
+          runtimeCache.put(request, copy).then(() => trimRuntimeTileCache(runtimeCache))
+        )
+        .catch(() => {});
+      if (typeof event?.waitUntil === 'function') event.waitUntil(cacheWork);
     }
     return response;
   } catch {
-    // Return transparent 1x1 PNG fallback when uncached tile is requested offline
     return new Response(
       Uint8Array.from([
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1,
@@ -92,7 +107,12 @@ async function handleTileRequest(request) {
         120, 156, 99, 96, 0, 2, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73,
         69, 78, 68, 174, 66, 96, 130,
       ]),
-      { headers: { 'Content-Type': 'image/png' } }
+      {
+        headers: {
+          'Content-Type': 'image/png',
+          'X-Skyline-Offline-Tile': '1',
+        },
+      }
     );
   }
 }
@@ -103,14 +123,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Map tiles: Cache-First across flight-tiles-* and runtime caches
+  // Map tiles: Cache-First across flight-tiles-* and bounded runtime tile cache
   if (url.hostname === 'server.arcgisonline.com') {
-    event.respondWith(handleTileRequest(request));
+    event.respondWith(handleTileRequest(event, request));
     return;
   }
 
-  // Airline logos (self-hosted /icons/airlines/* or pics.avs.io): Cache-First with safe offline fallback
-  if (url.pathname.startsWith('/icons/airlines/') || url.hostname === 'pics.avs.io') {
+  // Self-hosted airline logos: Cache-First with safe offline fallback
+  if (url.origin === self.location.origin && url.pathname.startsWith('/icons/airlines/')) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
@@ -119,7 +139,11 @@ self.addEventListener('fetch', (event) => {
             .then((res) => {
               if (res && res.ok) {
                 const copy = res.clone();
-                caches.open(AIRLINE_LOGO_CACHE).then((c) => c.put(request, copy)).catch(() => {});
+                const saveWork = caches
+                  .open(AIRLINE_LOGO_CACHE)
+                  .then((c) => c.put(request, copy))
+                  .catch(() => {});
+                if (typeof event.waitUntil === 'function') event.waitUntil(saveWork);
               }
               return res;
             })
@@ -130,7 +154,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // API endpoints: Network-First (never serve stale live radar silently)
-  if (url.pathname.startsWith('/api/')) {
+  if (url.origin === self.location.origin && url.pathname.startsWith('/api/')) {
     event.respondWith(
       fetch(request).catch(
         () =>
@@ -143,7 +167,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell & vendored assets: Cache-First with background refresh and safe offline fallback
+  // App shell & vendored assets: Cache-First with background refresh tracked via waitUntil
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.match(request).then((cached) => {
@@ -156,6 +180,9 @@ self.addEventListener('fetch', (event) => {
             return res;
           })
           .catch(() => cached || new Response('Offline', { status: 503 }));
+        if (cached && typeof event.waitUntil === 'function') {
+          event.waitUntil(networkFetch);
+        }
         return cached || networkFetch;
       })
     );

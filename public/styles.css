@@ -177,6 +177,19 @@ html.ios-standalone .topbar {
   background: #E4E0D7;
 }
 
+.leaflet-control-attribution {
+  font-size: 9px !important;
+  background: rgba(239, 236, 230, 0.72) !important;
+  color: rgba(24, 23, 21, 0.58) !important;
+  padding: 1px 5px !important;
+  border-top-left-radius: 4px;
+}
+
+.leaflet-control-attribution a {
+  color: inherit !important;
+  text-decoration: none;
+}
+
 /* M3 3-State Sliding Sheet Curtain (min / default / max) */
 .sheet-curtain {
   position: absolute;
