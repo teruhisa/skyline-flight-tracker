@@ -784,29 +784,34 @@ function scheduleLiveRadarPoll() {
   }, intervalMs);
 }
 
-async function refreshAirportActivity({ forceGround = true } = {}) {
-  if (!state.primaryAirport || state.radarPollInFlight) return;
+async function refreshAirportActivity({ forceGround = true, providerOverride = null, silent = false } = {}) {
+  if (!state.primaryAirport || state.radarPollInFlight) return false;
+  const effectiveProvider = providerOverride || state.radarSource;
   state.radarPollInFlight = true;
   if (!state.airportActivity) state.airportLoading = true;
   syncLoadingChrome();
-  if (!state.airportActivity || forceGround) {
+  if (!silent && (!state.airportActivity || forceGround)) {
     renderAll();
   }
+  let succeeded = false;
   try {
     const fresh = await fetchAirportActivity(state.primaryAirport, 25, {
-      provider: state.radarSource,
+      provider: effectiveProvider,
       airlabsKey: state.settings.airlabsKey,
     });
     state.lastRadarFetchMs = Date.now();
     if (fresh.provider === 'unavailable') {
       state.radarUpstreamUnavailable = true;
       if (state.airportActivity) {
-        // Retain last good live radar during transient upstream outage
-        state.airportProvider = 'unavailable (showing last fix)';
-        return;
+        // Retain last good live radar (e.g. initial AirLabs fix) during transient ADS-B outage
+        if (state.airportProvider !== 'airlabs') {
+          state.airportProvider = 'unavailable (showing last fix)';
+        }
+        return false;
       }
     } else {
       state.radarUpstreamUnavailable = false;
+      succeeded = true;
     }
     const nowMs = Date.now();
     const { activity, groundUpdated } = mergeAirportActivity(state.airportActivity, fresh, {
@@ -820,13 +825,41 @@ async function refreshAirportActivity({ forceGround = true } = {}) {
     state.airportProvider = fresh.provider;
   } catch (err) {
     state.radarUpstreamUnavailable = true;
-    state.airportProvider = err.message;
+    if (!state.airportActivity) {
+      state.airportProvider = err.message;
+    }
   } finally {
     state.radarPollInFlight = false;
     state.airportLoading = false;
     syncLoadingChrome();
     renderAll();
   }
+  return succeeded;
+}
+
+/**
+ * Initial airport load strategy:
+ * When the user has saved a personal AirLabs key, load first via AirLabs for instant
+ * rate-limit-free startup (1 credit), then refresh Free ADS-B in the background so
+ * ongoing polling stays free and picks up full ground-taxi telemetry.
+ */
+async function loadInitialAirportRadar() {
+  if (!state.primaryAirport) return;
+  const hasPersonalAirlabs = Boolean(state.settings.airlabsKey?.trim());
+  if (hasPersonalAirlabs && state.radarSource !== 'airlabs') {
+    const airlabsOk = await refreshAirportActivity({
+      forceGround: true,
+      providerOverride: 'airlabs',
+    });
+    // Kick off Free ADS-B silently in the background to hydrate ground taxi & keep ongoing polling free
+    refreshAirportActivity({
+      forceGround: true,
+      providerOverride: 'free',
+      silent: airlabsOk,
+    }).catch(() => {});
+    return;
+  }
+  await refreshAirportActivity({ forceGround: true });
 }
 
 async function locatePrimaryAirport() {
@@ -845,7 +878,7 @@ async function locatePrimaryAirport() {
       state.primaryAirport = nearest;
       persist();
       renderAll();
-      await refreshAirportActivity();
+      await loadInitialAirportRadar();
     } else {
       state.airportLoading = false;
       syncLoadingChrome();
@@ -859,7 +892,7 @@ async function locatePrimaryAirport() {
     }
     els.airportSubtitle.textContent = `${err.message} Using ${state.primaryAirport.iata}.`;
     renderAll();
-    await refreshAirportActivity();
+    await loadInitialAirportRadar();
   }
 }
 
@@ -893,7 +926,7 @@ function renderAirportSearchResults(query) {
       persist();
       syncLoadingChrome();
       renderAll();
-      await refreshAirportActivity();
+      await loadInitialAirportRadar();
     });
   });
 }
@@ -1360,6 +1393,7 @@ function bindEvents() {
   document.getElementById('settings-backdrop').addEventListener('click', closeSettingsModal);
 
   document.getElementById('btn-save-settings').addEventListener('click', () => {
+    const prevAirlabsKey = state.settings.airlabsKey;
     state.settings.googleIcsUrl = els.settingGoogleIcsUrl.value.trim();
     state.settings.googleClientId = els.settingGoogleClientId.value.trim();
     state.settings.airlabsKey = els.settingAirlabsKey.value.trim();
@@ -1374,6 +1408,14 @@ function bindEvents() {
     updateNetworkBadge();
     closeSettingsModal();
     renderAll();
+    if (
+      state.settings.airlabsKey &&
+      state.settings.airlabsKey !== prevAirlabsKey &&
+      state.primaryAirport &&
+      (state.radarUpstreamUnavailable || !state.airportActivity || (state.airportActivity.counts?.total ?? 0) === 0)
+    ) {
+      loadInitialAirportRadar().catch(() => {});
+    }
   });
 
   document.getElementById('btn-close-calendar').addEventListener('click', closeCalendarModal);
@@ -1506,7 +1548,7 @@ async function bootstrap() {
   if (!state.primaryAirport) {
     await locatePrimaryAirport();
   } else {
-    await refreshAirportActivity({ forceGround: true });
+    await loadInitialAirportRadar();
   }
   scheduleLiveRadarPoll();
 }

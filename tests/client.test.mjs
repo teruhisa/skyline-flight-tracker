@@ -752,7 +752,7 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   assert.equal(retried, true);
   assert.equal(switchedToAirlabs, true);
 
-  // Active AirLabs session shows 1-tap switch-back to Free ADS-B in activityMeta
+  // Active AirLabs session does NOT render the removed 'AirLabs · Use Free' chip in activityMeta
   const airlabsActiveVm = buildAirportViewModel({
     primaryAirport: sfo,
     airportActivity: { takingOff: [], taxiing: [], approaching: [], ground: [], counts: { total: 0, ground: 0 } },
@@ -767,7 +767,7 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
     onRunwayChange: () => {},
     onTrackCallsign: () => {},
   });
-  assert.ok(interactiveAirportEls.activityMeta.innerHTML.includes('data-testid="btn-back-to-free-adsb"'));
+  assert.equal(interactiveAirportEls.activityMeta.innerHTML.includes('btn-back-to-free-adsb'), false);
 
   // Empty DEP while ARR has active commercial arrivals suggests switching to ARR
   const arrOnlyVm = buildAirportViewModel({

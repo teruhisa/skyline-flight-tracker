@@ -94,13 +94,7 @@ export function renderAirportView(vm, elements, handlers) {
     vm.isRefreshing && !vm.isInitialLoading
       ? `<span class="meta-refreshing" data-testid="radar-refresh-indicator">${renderAzimuthScopeSvg('sm')}<span>Updating</span></span>`
       : '';
-  const airlabsSwitchBack = vm.usingAirlabsRadar
-    ? `<button type="button" class="meta-source-btn mono" data-testid="btn-back-to-free-adsb">AirLabs · Use Free</button>`
-    : '';
-  elements.activityMeta.innerHTML = `<span class="meta-left">${escapeHtml(updatedLabel)}${refreshingBadge}</span><span class="meta-right">${airlabsSwitchBack || escapeHtml(cadenceLabel)}</span>`;
-  elements.activityMeta
-    .querySelector?.('[data-testid="btn-back-to-free-adsb"]')
-    ?.addEventListener('click', () => handlers.onUseFreeRadar?.());
+  elements.activityMeta.innerHTML = `<span class="meta-left">${escapeHtml(updatedLabel)}${refreshingBadge}</span><span>${escapeHtml(cadenceLabel)}</span>`;
 
   if (vm.isInitialLoading && !vm.rows.length) {
     elements.activityList.innerHTML = `
