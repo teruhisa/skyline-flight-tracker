@@ -38,16 +38,27 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       'Route tab must be disabled on cold boot with no selected or saved flight'
     );
 
-    // 2. Commercial-only filter toggle hides GA tail N172SP
-    const beforeCommercial = await browser.evalJs(
+    // 2. Commercial-only defaults to ON (GA tail N172SP hidden on launch); toggling OFF reveals N172SP, toggling ON hides it again
+    assert.equal(
+      await browser.evalJs(`document.querySelector('#toggle-commercial-only').checked`),
+      true,
+      'Commercial-only toggle must default to ON on app launch'
+    );
+    const initialCallsigns = await browser.evalJs(
       `Array.from(document.querySelectorAll('.atc-callsign')).map((n) => n.textContent.trim())`
     );
-    assert.ok(beforeCommercial.includes('N172SP'), `Expected N172SP before filter: ${beforeCommercial}`);
+    assert.equal(initialCallsigns.includes('N172SP'), false, `GA tail N172SP must be hidden by default: ${initialCallsigns}`);
+
+    await browser.click('#toggle-commercial-only');
+    await browser.waitFor(
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'N172SP')`,
+      { label: 'turning commercial-only OFF reveals N172SP' }
+    );
 
     await browser.click('#toggle-commercial-only');
     await browser.waitFor(
       `!Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'N172SP')`,
-      { label: 'commercial-only hides N172SP' }
+      { label: 'turning commercial-only back ON hides N172SP' }
     );
 
     // 3. Phase chips (DEP -> ARR -> Parked -> DEP) AND Runway filter pills (RWY 01R -> All RWY)

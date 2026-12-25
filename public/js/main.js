@@ -38,10 +38,18 @@ import {
 } from './client/sduiRenderer.js';
 import { SheetCurtainController } from './client/sheetCurtain.js';
 
+if (typeof navigator !== 'undefined' && navigator.standalone === true) {
+  document.documentElement.classList.add('ios-standalone');
+}
+
 const persisted = loadPersistedState();
 
 const state = {
   ...persisted,
+  settings: {
+    ...persisted.settings,
+    commercialOnly: true,
+  },
   activeTab: 'airport',
   activityFilter: 'queue_dep',
   selectedRunway: 'ALL',

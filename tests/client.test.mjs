@@ -97,10 +97,10 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
   try {
     globalThis.localStorage = createFakeLocalStorage();
 
-    // Empty storage returns clean defaults
+    // Empty storage returns clean defaults (commercialOnly defaults to true)
     const empty = loadPersistedState();
     assert.deepEqual(empty.trips, []);
-    assert.equal(empty.settings.commercialOnly, false);
+    assert.equal(empty.settings.commercialOnly, true);
 
     // Corrupt JSON recovers without throwing
     globalThis.localStorage.setItem('skyline_flight_tracker_v1', '{broken-json');
@@ -124,21 +124,21 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
     assert.equal(sanitized.activeFlightId, null);
     assert.equal(sanitized.watchedFlightCode, '');
     assert.deepEqual(sanitized.cachedPacks, {});
-    assert.equal(sanitized.settings.commercialOnly, false);
+    assert.equal(sanitized.settings.commercialOnly, true);
 
-    // Valid round-trip save
+    // Valid round-trip save (including explicit commercialOnly: false)
     const ok = savePersistedState({
       primaryAirport: { iata: 'SFO' },
       trips: [{ id: 'flt_UA1947_2026-12-24' }],
       activeFlightId: 'flt_UA1947_2026-12-24',
       watchedFlightCode: 'UA1947',
-      settings: { commercialOnly: true, airlabsKey: 'k' },
+      settings: { commercialOnly: false, airlabsKey: 'k' },
     });
     assert.equal(ok, true);
     const loaded = loadPersistedState();
     assert.equal(loaded.primaryAirport.iata, 'SFO');
     assert.equal(loaded.trips.length, 1);
-    assert.equal(loaded.settings.commercialOnly, true);
+    assert.equal(loaded.settings.commercialOnly, false);
 
     // QuotaExceededError returns false instead of crashing
     globalThis.localStorage = createFakeLocalStorage({ throwOnSet: true });

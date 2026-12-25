@@ -12,7 +12,7 @@ const DEFAULT_PERSISTED = {
     googleIcsUrl: '',
     airlabsKey: '',
     aviationstackKey: '',
-    commercialOnly: false,
+    commercialOnly: true,
   },
 };
 
@@ -43,7 +43,8 @@ export function loadPersistedState() {
         airlabsKey: typeof rawSettings.airlabsKey === 'string' ? rawSettings.airlabsKey : '',
         aviationstackKey:
           typeof rawSettings.aviationstackKey === 'string' ? rawSettings.aviationstackKey : '',
-        commercialOnly: Boolean(rawSettings.commercialOnly),
+        commercialOnly:
+          typeof rawSettings.commercialOnly === 'boolean' ? rawSettings.commercialOnly : true,
       },
     };
   } catch {
