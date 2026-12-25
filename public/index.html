@@ -40,12 +40,22 @@
           </svg>
           <span class="btn-label mono" id="primary-airport-pill">Locate</span>
         </button>
-        <button id="btn-settings" class="icon-btn icon-only-btn" title="Settings" aria-label="Settings" data-testid="flat-settings-icon">
-          <svg class="flat-ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3.2"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
+        <div class="settings-trigger-wrap">
+          <button id="btn-settings" class="icon-btn icon-only-btn" title="Settings" aria-label="Settings" data-testid="flat-settings-icon">
+            <svg class="flat-ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3.2"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            <span id="settings-hint-dot" class="settings-hint-dot hidden" data-testid="settings-hint-dot" aria-hidden="true"></span>
+          </button>
+          <div id="settings-hint-bubble" class="settings-hint-bubble hidden" data-testid="settings-hint-bubble" role="status" aria-live="polite">
+            <span class="settings-hint-caret" aria-hidden="true"></span>
+            <button id="btn-open-key-hint" class="settings-hint-copy" type="button">
+              Add a free <strong>AirLabs key</strong> for live gates &amp; routes
+            </button>
+            <button id="btn-dismiss-key-hint" class="settings-hint-dismiss" type="button" aria-label="Dismiss API key hint">✕</button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -211,62 +221,81 @@
       </button>
     </nav>
 
-    <!-- Settings Modal -->
+    <!-- Settings Modal (S1 · Modular Instrument Rack) -->
     <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal-backdrop" id="settings-backdrop"></div>
-      <div class="modal-sheet">
-        <div class="modal-header">
-          <h2 id="settings-title">Settings &amp; Storage</h2>
-          <button id="btn-close-settings" class="icon-btn" aria-label="Close">✕</button>
+      <div class="modal-sheet s1-modal-sheet">
+        <div class="modal-header s1-modal-header">
+          <div class="s1-title-group">
+            <h2 id="settings-title">Settings</h2>
+            <span id="settings-mode-pill" class="s1-mode-pill mono" data-testid="settings-mode-pill">FREE KEYLESS</span>
+          </div>
+          <button id="btn-close-settings" class="icon-btn icon-only-btn" aria-label="Close">✕</button>
         </div>
-        <div class="modal-body">
-          <div class="card" style="padding:10px 12px;margin-bottom:12px;">
-            <div class="card-top">
-              <span class="badge emerald">$0 KEYLESS MODE ACTIVE</span>
-              <span class="muted small mono">No API Keys Needed</span>
+
+        <div class="s1-modal-scroll">
+          <!-- Card 1: Personal Flight Schedule & Gate Keys (Top Priority) -->
+          <section class="s1-rack-card">
+            <div class="s1-card-head">
+              <span class="s1-card-title">Flight Schedule &amp; Gate Keys</span>
+              <a class="s1-ext-link" href="https://airlabs.co/signup" target="_blank" rel="noopener noreferrer">Get free key ↗</a>
             </div>
-            <p class="hint" style="margin-top:6px;">
-              Live takeoff radar (<code>adsb.lol</code> / <code>adsb.fi</code>), flight routes (<code>adsbdb.com</code>), offline maps, and calendar <code>.ics</code> import all run free with zero API keys.
+            <p class="s1-card-desc">
+              Saved only on this device. Upgrades routes with live terminals, gates &amp; delays (1,000 free req/mo).
             </p>
-          </div>
-
-          <div class="field-group">
-            <label for="setting-google-ics-url">Google Calendar Private iCal URL (Zero API Keys)</label>
-            <input id="setting-google-ics-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
-            <p class="hint">
-              In Google Calendar (web) → Settings → your calendar → copy <em>Secret address in iCal format</em>. Saved locally for 1-tap sync.
-            </p>
-          </div>
-
-          <div class="field-group">
-            <label>Offline Flight Map Caches</label>
-            <div id="cache-storage-summary" class="muted small">Checking cached packs…</div>
-            <div class="btn-row">
-              <button id="btn-prune-caches" class="pill-btn small-btn">Prune Expired</button>
-              <button id="btn-clear-caches" class="pill-btn danger small-btn">Clear All Maps</button>
+            <div class="field-group s1-field-tight">
+              <label for="setting-airlabs-key">AirLabs API Key <span class="s1-label-opt">(Recommended)</span></label>
+              <div class="s1-input-wrap">
+                <input id="setting-airlabs-key" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Paste AirLabs free-tier key…" />
+                <button id="btn-toggle-airlabs-vis" class="s1-vis-btn mono" type="button" aria-label="Show AirLabs key">Show</button>
+              </div>
             </div>
-          </div>
+            <details class="s1-sub-details">
+              <summary>Fallback key · AviationStack (100 free req/mo)</summary>
+              <div class="field-group s1-field-tight" style="margin-top:8px;">
+                <label for="setting-aviationstack-key">AviationStack Access Key</label>
+                <input id="setting-aviationstack-key" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Optional — 100 free req/mo" />
+              </div>
+            </details>
+          </section>
 
-          <div class="boarding-divider"></div>
+          <!-- Card 2: Google Calendar Sync -->
+          <section class="s1-rack-card">
+            <div class="s1-card-head">
+              <span class="s1-card-title">Google Calendar Sync</span>
+              <span class="s1-mini-tag mono">ZERO-KEY</span>
+            </div>
+            <div class="field-group s1-field-tight">
+              <label for="setting-google-ics-url">Private iCal (.ics) URL</label>
+              <input id="setting-google-ics-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" />
+              <p class="hint">
+                Google Calendar (web) → Settings → Integrate calendar → <em>Secret address in iCal format</em>.
+              </p>
+            </div>
+            <details class="s1-sub-details">
+              <summary>Optional · Google OAuth Client ID</summary>
+              <div class="field-group s1-field-tight" style="margin-top:8px;">
+                <label for="setting-google-client-id">Web OAuth 2.0 Client ID</label>
+                <input id="setting-google-client-id" class="mono" type="text" autocomplete="off" spellcheck="false" placeholder="1234567890-xxxx.apps.googleusercontent.com" />
+              </div>
+            </details>
+          </section>
 
-          <details class="details-box" style="margin-bottom:12px;">
-            <summary>Advanced · Optional OAuth &amp; Gate/Delay Keys</summary>
-            <div class="field-group" style="margin-top:8px;">
-              <label for="setting-google-client-id">Optional: Google OAuth Client ID</label>
-              <input id="setting-google-client-id" type="text" placeholder="1234567890-xxxx.apps.googleusercontent.com" />
-              <p class="hint">Or set <code>GOOGLE_CLIENT_ID</code> in Cloudflare Pages env vars for zero-config 1-tap OAuth.</p>
+          <!-- Card 3: Offline Maps -->
+          <section class="s1-rack-card s1-storage-row">
+            <div class="s1-storage-info">
+              <div class="s1-card-title">Offline Maps</div>
+              <div id="cache-storage-summary" class="muted small mono">Checking cached packs…</div>
             </div>
-            <div class="field-group">
-              <label for="setting-airlabs-key">Optional: AirLabs Free-Tier Key</label>
-              <input id="setting-airlabs-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional — future gates & delays" />
+            <div class="s1-storage-actions">
+              <button id="btn-prune-caches" class="pill-btn small-btn" type="button">Prune</button>
+              <button id="btn-clear-caches" class="pill-btn danger small-btn" type="button">Clear</button>
             </div>
-            <div class="field-group">
-              <label for="setting-aviationstack-key">Optional: AviationStack Free-Tier Key</label>
-              <input id="setting-aviationstack-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional — 100 free req/mo" />
-            </div>
-          </details>
+          </section>
+        </div>
 
-          <button id="btn-save-settings" class="primary-btn full-width">Save Settings</button>
+        <div class="s1-modal-footer">
+          <button id="btn-save-settings" class="primary-btn full-width" type="button" style="margin-top:0;">Save Settings</button>
         </div>
       </div>
     </div>

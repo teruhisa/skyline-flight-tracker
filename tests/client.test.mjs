@@ -132,7 +132,7 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
       trips: [{ id: 'flt_UA1947_2026-12-24', confirmationCode: 'SECRET1' }],
       activeFlightId: 'flt_UA1947_2026-12-24',
       watchedFlightCode: 'UA1947',
-      settings: { commercialOnly: false, airlabsKey: 'k' },
+      settings: { commercialOnly: false, airlabsKey: 'k', keyHintDismissed: true },
     });
     assert.equal(ok, true);
     const loaded = loadPersistedState();
@@ -140,6 +140,7 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
     assert.equal(loaded.trips.length, 1);
     assert.equal(loaded.trips[0].confirmationCode, undefined, 'PNR confirmationCode must not persist in localStorage');
     assert.equal(loaded.settings.commercialOnly, false);
+    assert.equal(loaded.settings.keyHintDismissed, true);
 
     // Legacy PNR confirmationCode already present in localStorage is also stripped on read
     globalThis.localStorage.setItem(

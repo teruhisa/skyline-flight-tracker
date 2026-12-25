@@ -130,6 +130,10 @@ const els = {
   navRouteTab: document.querySelector('[data-testid="nav-route-tab"]'),
   unitedJsonInput: document.getElementById('united-json-input'),
   settingsModal: document.getElementById('settings-modal'),
+  settingsHintDot: document.getElementById('settings-hint-dot'),
+  settingsHintBubble: document.getElementById('settings-hint-bubble'),
+  settingsModePill: document.getElementById('settings-mode-pill'),
+  btnToggleAirlabsVis: document.getElementById('btn-toggle-airlabs-vis'),
   settingGoogleIcsUrl: document.getElementById('setting-google-ics-url'),
   settingGoogleClientId: document.getElementById('setting-google-client-id'),
   settingAirlabsKey: document.getElementById('setting-airlabs-key'),
@@ -222,6 +226,37 @@ function persist() {
   savePersistedState(state);
 }
 
+function hasConfiguredScheduleKey() {
+  return Boolean(
+    state.settings.airlabsKey ||
+      state.settings.aviationstackKey ||
+      state.runtimeConfig.hasServerScheduleKeys
+  );
+}
+
+function syncKeyHintUi() {
+  const hasKey = hasConfiguredScheduleKey();
+  const modalOpen = els.settingsModal && !els.settingsModal.classList.contains('hidden');
+  if (els.settingsHintDot) {
+    els.settingsHintDot.classList.toggle('hidden', hasKey);
+  }
+  if (els.settingsHintBubble) {
+    const showBubble = !hasKey && !state.settings.keyHintDismissed && !modalOpen;
+    els.settingsHintBubble.classList.toggle('hidden', !showBubble);
+  }
+  if (els.settingsModePill) {
+    const airlabsActive = Boolean(
+      state.settings.airlabsKey || state.runtimeConfig.hasServerScheduleKeys
+    );
+    els.settingsModePill.textContent = airlabsActive
+      ? 'AIRLABS ACTIVE'
+      : state.settings.aviationstackKey
+        ? 'KEY ACTIVE'
+        : 'FREE KEYLESS';
+    els.settingsModePill.classList.toggle('is-active', hasKey);
+  }
+}
+
 function updateNetworkBadge() {
   const online = navigator.onLine;
   const airlabsActive = Boolean(
@@ -233,6 +268,7 @@ function updateNetworkBadge() {
       ? 'Online · AirLabs Active'
       : 'Online · Free Tier'
     : 'Offline · Cached Map Mode';
+  syncKeyHintUi();
 }
 
 function switchTab(tabName) {
@@ -1080,22 +1116,29 @@ function checkUrlHashForUnitedTelemetry() {
   }
 }
 
-function openSettingsModal() {
+function openSettingsModal({ focusKeyInput = false } = {}) {
   els.settingGoogleIcsUrl.value = state.settings.googleIcsUrl || '';
   els.settingGoogleClientId.value = state.settings.googleClientId || '';
   els.settingAirlabsKey.value = state.settings.airlabsKey || '';
   els.settingAviationstackKey.value = state.settings.aviationstackKey || '';
+  els.settingAirlabsKey.type = 'password';
+  if (els.btnToggleAirlabsVis) els.btnToggleAirlabsVis.textContent = 'Show';
   const packCount = Object.keys(state.cachedPacks || {}).length;
   const totalTiles = Object.values(state.cachedPacks || {}).reduce(
     (sum, p) => sum + (p?.cachedTiles || 0),
     0
   );
-  els.cacheStorageSummary.textContent = `${packCount} cached flight map pack(s) · ${totalTiles} tiles stored offline.`;
+  els.cacheStorageSummary.textContent = `${packCount} pack${packCount === 1 ? '' : 's'} · ${totalTiles} tiles`;
   els.settingsModal.classList.remove('hidden');
+  syncKeyHintUi();
+  if (focusKeyInput) {
+    setTimeout(() => els.settingAirlabsKey?.focus(), 60);
+  }
 }
 
 function closeSettingsModal() {
   els.settingsModal.classList.add('hidden');
+  syncKeyHintUi();
 }
 
 function bindEvents() {
@@ -1251,7 +1294,20 @@ function bindEvents() {
     applyUnitedTelemetry(sample);
   });
 
-  document.getElementById('btn-settings').addEventListener('click', openSettingsModal);
+  document.getElementById('btn-settings').addEventListener('click', () => openSettingsModal());
+  document.getElementById('btn-open-key-hint')?.addEventListener('click', () => {
+    openSettingsModal({ focusKeyInput: true });
+  });
+  document.getElementById('btn-dismiss-key-hint')?.addEventListener('click', () => {
+    state.settings.keyHintDismissed = true;
+    persist();
+    syncKeyHintUi();
+  });
+  els.btnToggleAirlabsVis?.addEventListener('click', () => {
+    const showing = els.settingAirlabsKey.type === 'text';
+    els.settingAirlabsKey.type = showing ? 'password' : 'text';
+    els.btnToggleAirlabsVis.textContent = showing ? 'Show' : 'Hide';
+  });
   document.getElementById('btn-close-settings').addEventListener('click', closeSettingsModal);
   document.getElementById('settings-backdrop').addEventListener('click', closeSettingsModal);
 
@@ -1260,6 +1316,9 @@ function bindEvents() {
     state.settings.googleClientId = els.settingGoogleClientId.value.trim();
     state.settings.airlabsKey = els.settingAirlabsKey.value.trim();
     state.settings.aviationstackKey = els.settingAviationstackKey.value.trim();
+    if (state.settings.airlabsKey || state.settings.aviationstackKey) {
+      state.settings.keyHintDismissed = true;
+    }
     persist();
     updateNetworkBadge();
     closeSettingsModal();

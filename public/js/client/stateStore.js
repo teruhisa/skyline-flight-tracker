@@ -13,6 +13,7 @@ const DEFAULT_PERSISTED = {
     airlabsKey: '',
     aviationstackKey: '',
     commercialOnly: true,
+    keyHintDismissed: false,
   },
 };
 
@@ -51,6 +52,7 @@ export function loadPersistedState() {
           typeof rawSettings.aviationstackKey === 'string' ? rawSettings.aviationstackKey : '',
         commercialOnly:
           typeof rawSettings.commercialOnly === 'boolean' ? rawSettings.commercialOnly : true,
+        keyHintDismissed: Boolean(rawSettings.keyHintDismissed),
       },
     };
   } catch {

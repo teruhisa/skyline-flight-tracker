@@ -2170,3 +2170,300 @@ code {
     animation: none !important;
   }
 }
+
+/* ==========================================================================
+   S1 · Settings Icon Hint Bubble & Modular Instrument Rack Settings Sheet
+   ========================================================================== */
+.settings-trigger-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.settings-trigger-wrap .icon-btn {
+  position: relative;
+}
+
+@keyframes s1DotRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+@keyframes s1BubbleBob {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+.settings-hint-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  pointer-events: none;
+}
+
+.settings-hint-dot::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: s1DotRing 2.1s ease-out infinite;
+}
+
+.settings-hint-bubble {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 40;
+  width: 224px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 8px 22px rgba(24, 23, 21, 0.22);
+  animation: s1BubbleBob 2.6s ease-in-out infinite;
+}
+
+.settings-hint-caret {
+  position: absolute;
+  top: -5px;
+  right: 12px;
+  width: 10px;
+  height: 10px;
+  background: var(--text);
+  transform: rotate(45deg);
+  border-radius: 1px;
+}
+
+.settings-hint-copy {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.38;
+  text-align: left;
+  cursor: pointer;
+  flex: 1;
+}
+
+.settings-hint-copy strong {
+  color: #FFFFFF;
+}
+
+.settings-hint-dismiss {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: rgba(239, 236, 230, 0.65);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 3px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.settings-hint-dismiss:active {
+  color: #FFFFFF;
+}
+
+.modal-sheet.s1-modal-sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.s1-modal-header {
+  padding: 14px 16px 12px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.s1-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.s1-mode-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.s1-mode-pill.is-active {
+  background: var(--sage-bg);
+  color: var(--sage);
+}
+
+.s1-modal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.s1-rack-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px;
+  box-shadow: 0 1px 3px rgba(24, 23, 21, 0.04);
+}
+
+.s1-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.s1-card-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.s1-ext-link {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.s1-mini-tag {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.s1-card-desc {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--muted);
+}
+
+.s1-field-tight {
+  margin-bottom: 8px;
+}
+
+.s1-field-tight:last-child {
+  margin-bottom: 0;
+}
+
+.s1-label-opt {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.s1-input-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.s1-input-wrap input {
+  flex: 1;
+  min-width: 0;
+}
+
+.s1-vis-btn {
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.s1-sub-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.s1-sub-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.s1-storage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.s1-storage-info {
+  min-width: 0;
+}
+
+.s1-storage-info .s1-card-title {
+  margin-bottom: 2px;
+}
+
+.s1-storage-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.s1-modal-footer {
+  padding: 10px 16px calc(14px + var(--safe-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-hint-dot::after,
+  .settings-hint-bubble {
+    animation: none !important;
+  }
+}
