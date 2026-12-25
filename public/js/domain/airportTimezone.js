@@ -10,17 +10,25 @@ const IATA_TIMEZONE = Object.freeze({
   SNA: 'America/Los_Angeles', ONT: 'America/Los_Angeles', LGB: 'America/Los_Angeles',
   SAN: 'America/Los_Angeles', PSP: 'America/Los_Angeles', SEA: 'America/Los_Angeles',
   PAE: 'America/Los_Angeles', PDX: 'America/Los_Angeles', LAS: 'America/Los_Angeles',
-  RNO: 'America/Los_Angeles',
+  RNO: 'America/Los_Angeles', SBA: 'America/Los_Angeles', SBP: 'America/Los_Angeles',
+  MRY: 'America/Los_Angeles', FAT: 'America/Los_Angeles', BFL: 'America/Los_Angeles',
+  STS: 'America/Los_Angeles', ACV: 'America/Los_Angeles', RDD: 'America/Los_Angeles',
+  EUG: 'America/Los_Angeles', MFR: 'America/Los_Angeles', RDM: 'America/Los_Angeles',
+  GEG: 'America/Los_Angeles', YYJ: 'America/Vancouver',
   // US Mountain / Arizona / Hawaii / Alaska / Guam
-  PHX: 'America/Phoenix', SLC: 'America/Denver', DEN: 'America/Denver',
+  PHX: 'America/Phoenix', TUS: 'America/Phoenix', SLC: 'America/Denver', DEN: 'America/Denver',
+  BOI: 'America/Boise', SUN: 'America/Boise', BZN: 'America/Denver', MSO: 'America/Denver',
+  FCA: 'America/Denver', BIL: 'America/Denver', JAC: 'America/Denver', ASE: 'America/Denver',
+  EGE: 'America/Denver', COS: 'America/Denver', ABQ: 'America/Denver',
   HNL: 'Pacific/Honolulu', OGG: 'Pacific/Honolulu', KOA: 'Pacific/Honolulu',
-  LIH: 'Pacific/Honolulu', ANC: 'America/Anchorage', GUM: 'Pacific/Guam',
+  LIH: 'Pacific/Honolulu', ITO: 'Pacific/Honolulu', ANC: 'America/Anchorage', GUM: 'Pacific/Guam',
   // US Central
   ORD: 'America/Chicago', MDW: 'America/Chicago', DFW: 'America/Chicago',
   DAL: 'America/Chicago', IAH: 'America/Chicago', HOU: 'America/Chicago',
   AUS: 'America/Chicago', SAT: 'America/Chicago', MSP: 'America/Chicago',
   STL: 'America/Chicago', MCI: 'America/Chicago', BNA: 'America/Chicago',
-  MSY: 'America/Chicago',
+  MSY: 'America/Chicago', OMA: 'America/Chicago', MKE: 'America/Chicago',
+  OKC: 'America/Chicago', TUL: 'America/Chicago', MEM: 'America/Chicago',
   // US Eastern & PR
   DTW: 'America/Detroit', ATL: 'America/New_York', CLT: 'America/New_York',
   RDU: 'America/New_York', MIA: 'America/New_York', FLL: 'America/New_York',
@@ -29,9 +37,15 @@ const IATA_TIMEZONE = Object.freeze({
   PHL: 'America/New_York', IAD: 'America/New_York', DCA: 'America/New_York',
   BWI: 'America/New_York', PIT: 'America/New_York', CLE: 'America/New_York',
   CVG: 'America/New_York', IND: 'America/Indiana/Indianapolis', SJU: 'America/Puerto_Rico',
+  CMH: 'America/New_York', SDF: 'America/Kentucky/Louisville', BUF: 'America/New_York',
+  BDL: 'America/New_York', CHS: 'America/New_York', SAV: 'America/New_York',
+  JAX: 'America/New_York', RSW: 'America/New_York', PBI: 'America/New_York',
   // Canada, Mexico & LatAm
   YVR: 'America/Vancouver', YYZ: 'America/Toronto', YUL: 'America/Toronto',
-  YYC: 'America/Edmonton', MEX: 'America/Mexico_City', CUN: 'America/Cancun',
+  YYC: 'America/Edmonton', YEG: 'America/Edmonton', YOW: 'America/Toronto',
+  SJO: 'America/Costa_Rica', LIR: 'America/Costa_Rica', MBJ: 'America/Jamaica',
+  NAS: 'America/Nassau', PUJ: 'America/Santo_Domingo',
+  MEX: 'America/Mexico_City', CUN: 'America/Cancun',
   SJD: 'America/Mazatlan', PVR: 'America/Mexico_City', GDL: 'America/Mexico_City',
   GRU: 'America/Sao_Paulo', BOG: 'America/Bogota', LIM: 'America/Lima',
   SCL: 'America/Santiago', EZE: 'America/Argentina/Buenos_Aires', PTY: 'America/Panama',
@@ -65,7 +79,12 @@ export function resolveAirportTimeZone(airport) {
   if (IATA_TIMEZONE[code]) return IATA_TIMEZONE[code];
 
   // Deterministic longitude fallback (~15 deg per hour) when airport isn't in the static table
-  if (Number.isFinite(Number(airport.lon))) {
+  if (
+    airport.lon !== null &&
+    airport.lon !== undefined &&
+    airport.lon !== '' &&
+    Number.isFinite(Number(airport.lon))
+  ) {
     const hours = Math.max(-12, Math.min(14, Math.round(Number(airport.lon) / 15)));
     // POSIX Etc/GMT sign is inverted (Etc/GMT+8 = UTC-8, Etc/GMT-9 = UTC+9)
     if (hours === 0) return 'UTC';

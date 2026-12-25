@@ -425,8 +425,9 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     gps: state.gpsFix || null,
   };
   const position = resolveFlightPosition(flight, telemetry, nowMs);
+  const hasCoords = (a) => Boolean(a && Number.isFinite(a.lat) && Number.isFinite(a.lon));
   const tilePlan =
-    flight.origin && flight.destination
+    hasCoords(flight.origin) && hasCoords(flight.destination)
       ? planFlightTileCache(flight.origin, flight.destination, {
           arrivalIso: flight.arrivalIso,
           nowMs,

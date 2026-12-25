@@ -32,24 +32,57 @@ function isApproachingContext(liveAdsb, context = {}) {
   );
 }
 
+function hasCoords(airport) {
+  return Boolean(airport && Number.isFinite(airport.lat) && Number.isFinite(airport.lon));
+}
+
+function resolveScheduleAirport(iata, meta = {}) {
+  const clean = String(iata || '').trim().toUpperCase();
+  if (!/^[A-Z]{3,4}$/.test(clean)) return null;
+  const known = findAirportByCode(clean);
+  if (known) return known;
+  return {
+    iata: clean,
+    icao: null,
+    name: meta.name || `${clean} Airport`,
+    city: meta.city || clean,
+    country: meta.country || '',
+    lat: null,
+    lon: null,
+  };
+}
+
 /**
  * Checks whether a candidate (origin -> destination) route is geographically plausible
  * given an aircraft's live ADS-B position and/or the airport radar context where it was tapped.
  */
 export function isRouteConsistentWithPosition(origin, destination, liveAdsb, context = {}) {
   if (!origin || !destination) return false;
-  if (
-    !Number.isFinite(origin.lat) ||
-    !Number.isFinite(origin.lon) ||
-    !Number.isFinite(destination.lat) ||
-    !Number.isFinite(destination.lon)
-  ) {
-    return false;
+
+  const origHasCoords = hasCoords(origin);
+  const destHasCoords = hasCoords(destination);
+  const departing = isDepartingContext(liveAdsb, context);
+  const approaching = isApproachingContext(liveAdsb, context);
+
+  // If one endpoint is an unmapped regional/spoke IATA (no coords), still validate against the known anchor
+  if (!origHasCoords || !destHasCoords) {
+    const ctxCode = String(context.airportIata || '').trim().toUpperCase();
+    if (departing) {
+      if (origHasCoords && liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
+        return haversineKm(liveAdsb.lat, liveAdsb.lon, origin.lat, origin.lon) <= MAX_TERMINAL_MISMATCH_KM;
+      }
+      if (ctxCode) return String(origin.iata || '').toUpperCase() === ctxCode;
+    }
+    if (approaching) {
+      if (destHasCoords && liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
+        return haversineKm(liveAdsb.lat, liveAdsb.lon, destination.lat, destination.lon) <= MAX_TERMINAL_MISMATCH_KM;
+      }
+      if (ctxCode) return String(destination.iata || '').toUpperCase() === ctxCode;
+    }
+    return Boolean(origin.iata && destination.iata);
   }
 
   const routeKm = haversineKm(origin.lat, origin.lon, destination.lat, destination.lon);
-  const departing = isDepartingContext(liveAdsb, context);
-  const approaching = isApproachingContext(liveAdsb, context);
 
   // Check against live ADS-B coordinates if available
   if (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
@@ -136,8 +169,20 @@ export function resolveAuthoritativeRoute({
   let scheduleValid = Boolean(schedule);
 
   // 1. Prefer live schedule provider route (AirLabs / AviationStack) when consistent with live position/phase
-  const schedOrigin = schedule?.originIata ? findAirportByCode(schedule.originIata) : null;
-  const schedDest = schedule?.destIata ? findAirportByCode(schedule.destIata) : null;
+  const schedOrigin = schedule?.originIata
+    ? resolveScheduleAirport(schedule.originIata, {
+        name: schedule.originName,
+        city: schedule.originCity,
+        country: schedule.originCountry,
+      })
+    : null;
+  const schedDest = schedule?.destIata
+    ? resolveScheduleAirport(schedule.destIata, {
+        name: schedule.destName,
+        city: schedule.destCity,
+        country: schedule.destCountry,
+      })
+    : null;
   if (schedOrigin && schedDest) {
     if (isScheduleConsistentWithContext(schedOrigin, schedDest, schedule, liveAdsb, context)) {
       return {

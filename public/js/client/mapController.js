@@ -784,8 +784,9 @@ export class MapController {
 
     const origin = flight.origin;
     const dest = flight.destination;
+    const hasCoords = (a) => Boolean(a && Number.isFinite(a.lat) && Number.isFinite(a.lon));
 
-    if (origin && dest) {
+    if (hasCoords(origin) && hasCoords(dest)) {
       const gcPoints = greatCirclePath(origin, dest, 72);
       const unwrapped = unwrapPathForLeaflet(gcPoints);
       const latLngs = unwrapped.map((p) => [p.lat, p.lon]);

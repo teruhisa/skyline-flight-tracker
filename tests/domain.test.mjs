@@ -914,6 +914,53 @@ test('routeValidator: validates enroute corridor, rejects stale PHL->ATL for SFO
   );
   assert.equal(depVm.displayStatus, 'Departing');
 
+  // Expanded SFO spoke airports resolve coordinates & timezones cleanly
+  assert.equal(findAirportByCode('BOI')?.city, 'Boise');
+  assert.equal(findAirportByCode('BZN')?.city, 'Bozeman');
+  assert.equal(findAirportByCode('SBA')?.city, 'Santa Barbara');
+  assert.equal(resolveAirportTimeZone(findAirportByCode('BOI')), 'America/Boise');
+
+  // Unknown AirLabs spoke IATA (outside embedded AIRPORTS) is preserved instead of dropped to TBD,
+  // and safely handles null lat/lon across timezone, position estimator, and presenter!
+  const resolvedUnknownSpoke = resolveAuthoritativeRoute({
+    staticRoute: null,
+    schedule: {
+      provider: 'airlabs',
+      status: 'en-route',
+      originIata: 'SFO',
+      destIata: 'ZXY',
+      destName: 'Smalltown Regional',
+      destCity: 'Smalltown',
+      destCountry: 'US',
+    },
+    liveAdsb: liveClimbingSfo,
+    context: { airportIata: 'SFO', phase: 'taking_off' },
+  });
+  assert.equal(resolvedUnknownSpoke.routeStatus, 'live_schedule');
+  assert.equal(resolvedUnknownSpoke.origin.iata, 'SFO');
+  assert.equal(resolvedUnknownSpoke.destination.iata, 'ZXY');
+  assert.equal(resolvedUnknownSpoke.destination.city, 'Smalltown');
+  assert.equal(resolvedUnknownSpoke.destination.lat, null);
+  assert.equal(resolveAirportTimeZone(resolvedUnknownSpoke.destination), null);
+
+  const spokeVm = buildFlightDetailViewModel(
+    {
+      id: 'preview_UA574_2026-12-25',
+      flightCode: 'UA574',
+      date: '2026-12-25',
+      origin: resolvedUnknownSpoke.origin,
+      destination: resolvedUnknownSpoke.destination,
+      liveAdsb: { ...liveClimbingSfo, phase: 'taking_off', updatedAt: '2026-12-25T20:25:00Z' },
+    },
+    {},
+    Date.parse('2026-12-25T20:25:10Z')
+  );
+  assert.equal(spokeVm.route.destIata, 'ZXY');
+  assert.equal(spokeVm.route.destCity, 'Smalltown');
+  assert.equal(spokeVm.position.source, 'LIVE_ADSB');
+  assert.equal(spokeVm.position.lat, liveClimbingSfo.lat);
+  assert.equal(spokeVm.offlineMap.planSummary, null);
+
   // Approaching context rejects stale route and infers destination as SFO
   const liveApproachingSfo = { lat: 37.58, lon: -122.28, altFt: 1600, verticalRateFpm: -750, onGround: false };
   const resolvedApproaching = resolveAuthoritativeRoute({

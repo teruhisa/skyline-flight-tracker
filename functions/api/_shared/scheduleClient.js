@@ -98,7 +98,13 @@ function mapAirlabsRecord(r) {
     aircraftBuiltYear: Number.isFinite(Number(r.built)) ? Number(r.built) : null,
     delayMin: r.delayed ?? r.arr_delayed ?? r.dep_delayed ?? null,
     originIata: r.dep_iata || null,
+    originName: r.dep_name || null,
+    originCity: r.dep_city || null,
+    originCountry: r.dep_country || null,
     destIata: r.arr_iata || null,
+    destName: r.arr_name || null,
+    destCity: r.arr_city || null,
+    destCountry: r.arr_country || null,
     livePosition,
   };
 }
@@ -213,7 +219,13 @@ export async function fetchOptionalSchedule(
             aircraftBuiltYear: null,
             delayMin: item.arrival?.delay ?? item.departure?.delay ?? null,
             originIata: item.departure?.iata || null,
+            originName: item.departure?.airport || null,
+            originCity: null,
+            originCountry: null,
             destIata: item.arrival?.iata || null,
+            destName: item.arrival?.airport || null,
+            destCity: null,
+            destCountry: null,
           };
         }
       } else {

@@ -17,9 +17,13 @@ function isFresh(isoString, nowMs, maxAgeMs) {
  * 3. iPhone Airplane-Mode GPS
  * 4. Great-Circle Schedule Dead-Reckoning Fallback
  */
+function hasCoords(a) {
+  return Boolean(a && Number.isFinite(a.lat) && Number.isFinite(a.lon));
+}
+
 export function resolveFlightPosition(flight, telemetry = {}, nowMs = Date.now()) {
-  const origin = flight?.origin;
-  const dest = flight?.destination;
+  const origin = hasCoords(flight?.origin) ? flight.origin : null;
+  const dest = hasCoords(flight?.destination) ? flight.destination : null;
   const totalKm = origin && dest ? haversineKm(origin.lat, origin.lon, dest.lat, dest.lon) : 0;
 
   // 1. United Inflight Telemetry
