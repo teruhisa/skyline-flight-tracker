@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'skyline-shell-v33';
+const SHELL_CACHE = 'skyline-shell-v34';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
 const MAX_RUNTIME_TILES = 250;
@@ -167,24 +167,51 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell & vendored assets: Cache-First with background refresh tracked via waitUntil
+  // Vendored static assets & icons: Cache-First for instant offline loads
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/icons/'))
+  ) {
+    event.respondWith(
+      caches.match(request).then(
+        (cached) =>
+          cached ||
+          fetch(request)
+            .then((res) => {
+              if (res && res.ok) {
+                const copy = res.clone();
+                const saveWork = caches
+                  .open(SHELL_CACHE)
+                  .then((c) => c.put(request, copy))
+                  .catch(() => {});
+                if (typeof event.waitUntil === 'function') event.waitUntil(saveWork);
+              }
+              return res;
+            })
+            .catch(() => new Response('Offline', { status: 503 }))
+      )
+    );
+    return;
+  }
+
+  // App shell HTML/JS/CSS: Network-First so new deployments appear immediately, falling back to cache offline
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(request).then((cached) => {
-        const networkFetch = fetch(request)
-          .then((res) => {
-            if (res && res.ok) {
-              const copy = res.clone();
-              caches.open(SHELL_CACHE).then((c) => c.put(request, copy)).catch(() => {});
-            }
-            return res;
-          })
-          .catch(() => cached || new Response('Offline', { status: 503 }));
-        if (cached && typeof event.waitUntil === 'function') {
-          event.waitUntil(networkFetch);
-        }
-        return cached || networkFetch;
-      })
+      fetch(request)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            const saveWork = caches
+              .open(SHELL_CACHE)
+              .then((c) => c.put(request, copy))
+              .catch(() => {});
+            if (typeof event.waitUntil === 'function') event.waitUntil(saveWork);
+          }
+          return res;
+        })
+        .catch(() =>
+          caches.match(request).then((cached) => cached || new Response('Offline', { status: 503 }))
+        )
     );
   }
 });

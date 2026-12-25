@@ -231,6 +231,15 @@ export function createMockFetch(options = {}) {
       }
     }
 
+    // 2b. OpenSky Network 3rd keyless fallback (DEN fails all 3 to verify graceful outage)
+    if (origin === 'https://opensky-network.org' && pathname === '/api/states/all') {
+      const lamin = Number(searchParams.get('lamin'));
+      if (Number.isFinite(lamin) && Math.abs(lamin - 39.4) < 0.8) {
+        return new Response('OpenSky Unavailable', { status: 503 });
+      }
+      return jsonRes({ states: [] });
+    }
+
     // 3. adsbdb.com static routes
     if (origin === 'https://api.adsbdb.com') {
       if (pathname === '/v0/callsign/UAL1947') {

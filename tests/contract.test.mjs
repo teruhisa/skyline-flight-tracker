@@ -562,6 +562,31 @@ test('Round 2 adsbClient: 429/503 circuit-breaker cooldown skips cooling provide
   assert.equal(await fetchRouteByCallsigns(['ZZZ999'], mockFetch), null);
   assert.equal(await fetchRouteByCallsigns(['ZZZ999'], mockFetch), null);
   assert.equal(routeCalls, 1, '404 route miss must be negative-cached');
+
+  // OpenSky Network 3rd keyless fallback activates when both adsb.lol and adsb.fi fail
+  clearAdsbCache();
+  const openskyFallbackFetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://api.adsb.lol/') || u.startsWith('https://opendata.adsb.fi/')) {
+      return new Response('Rate limited', { status: 429 });
+    }
+    if (u.startsWith('https://opensky-network.org/api/states/all')) {
+      return new Response(
+        JSON.stringify({
+          states: [
+            ['a19470', 'UAL1947 ', 'US', 0, 0, -122.361, 37.638, 450, false, 95, 15, 11.4, null, 460, '1200'],
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+  const osRes = await fetchNearbyAircraft(37.62, -122.38, 25, openskyFallbackFetch);
+  assert.equal(osRes.provider, 'opensky-network.org');
+  assert.equal(osRes.aircraft.length, 1);
+  assert.equal(osRes.aircraft[0].flight, 'UAL1947');
+  assert.ok(osRes.aircraft[0].alt_baro > 1400 && osRes.aircraft[0].alt_baro < 1600);
 });
 
 test('Round 2 calendar-ics: multi-chunk stream cap, bad Content-Type, JSON array, timeout, and iCloud shards', async () => {

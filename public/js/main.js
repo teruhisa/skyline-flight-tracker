@@ -758,7 +758,7 @@ async function locatePrimaryAirport() {
   renderAll();
   try {
     els.airportSubtitle.textContent = 'Locating nearest airport…';
-    const coords = await getCurrentLocationOnce();
+    const coords = await getCurrentLocationOnce(4000);
     const nearest = findPrimaryAirport(coords.lat, coords.lon);
     if (nearest) {
       if (state.primaryAirport?.iata !== nearest.iata) {
@@ -1337,15 +1337,6 @@ async function bootstrap() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 
-  // Load non-secret runtime config (e.g., Cloudflare Pages env GOOGLE_CLIENT_ID)
-  state.runtimeConfig = await fetchRuntimeConfig();
-  updateNetworkBadge();
-
-  // Prune expired flight map packs automatically on launch
-  const { updatedPacks } = await pruneExpiredFlightCaches(state.cachedPacks);
-  state.cachedPacks = updatedPacks;
-  persist();
-
   const initialAirport = state.primaryAirport || findAirportByCode('SFO');
   sheetCurtain.init();
   mapCtrl.setVisibleMapHeightProvider(() => sheetCurtain.getVisibleMapHeightPx());
@@ -1354,7 +1345,26 @@ async function bootstrap() {
 
   bindEvents();
   checkUrlHashForUnitedTelemetry();
+  syncLoadingChrome();
   renderAll();
+
+  // Run non-critical startup housekeeping in parallel so live flight radar starts immediately
+  fetchRuntimeConfig()
+    .then((cfg) => {
+      state.runtimeConfig = cfg;
+      updateNetworkBadge();
+    })
+    .catch(() => {});
+
+  pruneExpiredFlightCaches(state.cachedPacks)
+    .then(({ updatedPacks, removedCount }) => {
+      state.cachedPacks = updatedPacks;
+      if (removedCount > 0) {
+        persist();
+        renderAll();
+      }
+    })
+    .catch(() => {});
 
   if (!state.primaryAirport) {
     await locatePrimaryAirport();

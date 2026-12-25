@@ -182,6 +182,7 @@ export function renderAnimatedStripBay(container, rows, bayKey, buildStripInnerH
       el.style.transition = 'none';
       el.style.opacity = '0';
       el.style.transform = 'translate3d(26px, 0, 0)';
+      void el.offsetWidth;
       requestAnimationFrame(() => {
         el.style.transition =
           `transform 240ms cubic-bezier(0.22, 1, 0.36, 1) ${delayMs}ms, ` +
@@ -198,16 +199,21 @@ export function renderAnimatedStripBay(container, rows, bayKey, buildStripInnerH
       el.style.transition = 'none';
       el.style.opacity = '0';
       el.style.transform = 'translate3d(102%, 0, 0)';
+      void el.offsetWidth;
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          el.style.transition =
-            `transform ${P2B_MOTION_SPEC.enterMs}ms cubic-bezier(0.22, 1, 0.36, 1) ${gapDelay}ms, ` +
-            `opacity 190ms ease ${gapDelay}ms`;
-          el.style.opacity = '1';
-          el.style.transform = 'translate3d(0, 0, 0)';
-        });
+        el.style.transition =
+          `transform ${P2B_MOTION_SPEC.enterMs}ms cubic-bezier(0.22, 1, 0.36, 1) ${gapDelay}ms, ` +
+          `opacity 190ms ease ${gapDelay}ms`;
+        el.style.opacity = '1';
+        el.style.transform = 'translate3d(0, 0, 0)';
       });
       continue;
+    }
+
+    // Ensure any strip interrupted mid-entrance never stays stuck at opacity: 0
+    if (el.style.opacity === '0') {
+      el.style.opacity = '1';
+      el.style.transform = 'translate3d(0, 0, 0)';
     }
 
     const nextRect = el.getBoundingClientRect();

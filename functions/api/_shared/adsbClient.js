@@ -12,9 +12,12 @@ const OUTAGE_CACHE_TTL_MS = 5_000;
 const LIVE_CALLSIGN_TTL_MS = 12_000;
 const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000;
 const ROUTE_MISS_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_COOLDOWN_MS = 30_000;
-const TIMEOUT_COOLDOWN_MS = 15_000;
-const MAX_COOLDOWN_MS = 120_000;
+const DEFAULT_COOLDOWN_MS = 10_000;
+const TIMEOUT_COOLDOWN_MS = 8_000;
+const MAX_COOLDOWN_MS = 45_000;
+const METERS_TO_FEET = 3.28084;
+const MPS_TO_KNOTS = 1.94384;
+const MPS_TO_FPM = 196.8504;
 
 const responseCache = new Map();
 const providerCooldownUntil = new Map();
@@ -114,6 +117,36 @@ function selectAdsbCallsigns(candidates = []) {
   return (icaoLike.length ? icaoLike : unique).slice(0, 2);
 }
 
+function normalizeOpenSkyStates(states) {
+  if (!Array.isArray(states)) return [];
+  const out = [];
+  for (const s of states) {
+    if (!Array.isArray(s) || s.length < 12) continue;
+    const lon = parseFiniteCoord(s[5]);
+    const lat = parseFiniteCoord(s[6]);
+    if (lat === null || lon === null) continue;
+    const onGround = Boolean(s[8]);
+    const baroM = parseFiniteCoord(s[7]);
+    const geomM = parseFiniteCoord(s[13]);
+    const velMps = parseFiniteCoord(s[9]);
+    const track = parseFiniteCoord(s[10]);
+    const vrateMps = parseFiniteCoord(s[11]);
+    out.push({
+      hex: String(s[0] || '').trim().toLowerCase(),
+      flight: typeof s[1] === 'string' ? s[1].trim().toUpperCase() : '',
+      lat,
+      lon,
+      alt_baro: onGround ? 'ground' : baroM !== null ? Math.round(baroM * METERS_TO_FEET) : null,
+      alt_geom: onGround ? 'ground' : geomM !== null ? Math.round(geomM * METERS_TO_FEET) : null,
+      gs: velMps !== null ? Math.round(velMps * MPS_TO_KNOTS) : null,
+      track: track !== null ? Math.round(track) : null,
+      baro_rate: vrateMps !== null ? Math.round(vrateMps * MPS_TO_FPM) : 0,
+      squawk: s[14] || null,
+    });
+  }
+  return out;
+}
+
 export async function fetchNearbyAircraft(
   lat,
   lon,
@@ -128,6 +161,14 @@ export async function fetchNearbyAircraft(
   const cached = getCached(cacheKey);
   if (cached.hit) return { ...cached.value, cached: true };
 
+  const degLat = safeRadius / 60;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const degLon = safeRadius / (60 * cosLat);
+  const lamin = Math.max(-90, lat - degLat).toFixed(4);
+  const lamax = Math.min(90, lat + degLat).toFixed(4);
+  const lomin = Math.max(-180, lon - degLon).toFixed(4);
+  const lomax = Math.min(180, lon + degLon).toFixed(4);
+
   const providers = [
     {
       name: 'adsb.lol',
@@ -138,6 +179,11 @@ export async function fetchNearbyAircraft(
       name: 'adsb.fi',
       url: `https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(4)}/lon/${lon.toFixed(4)}/dist/${safeRadius}`,
       extract: (d) => (Array.isArray(d?.aircraft) ? d.aircraft : Array.isArray(d?.ac) ? d.ac : []),
+    },
+    {
+      name: 'opensky-network.org',
+      url: `https://opensky-network.org/api/states/all?lamin=${lamin}&lomin=${lomin}&lamax=${lamax}&lomax=${lomax}`,
+      extract: (d) => normalizeOpenSkyStates(d?.states),
     },
   ];
 
