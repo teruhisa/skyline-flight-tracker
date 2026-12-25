@@ -194,7 +194,10 @@ export function renderAirportView(vm, elements, handlers) {
           <div class="atc-sub mono${valTick}">${escapeHtml(row.vrateText)}</div>
         </div>`;
     },
-    (callsign, phase) => handlers.onTrackCallsign(callsign, phase)
+    (callsign, phase) => handlers.onTrackCallsign(callsign, phase),
+    {
+      onSwipeDequeue: (stripId, callsign) => handlers.onSwipeDequeue?.(stripId, callsign),
+    }
   );
 }
 

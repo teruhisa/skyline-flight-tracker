@@ -256,6 +256,36 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       `document.querySelector('#airport-title').textContent.includes('HND') && document.querySelector('#activity-list').textContent.includes('NH851')`,
       { label: 'post-reload hydrates persisted HND airport & live strips' }
     );
+
+    // R3 Swipe-to-Reveal Sideways Flight Dequeue on departure strip (NH851)
+    await browser.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
+    const swipeResult = await browser.evalJs(`(() => {
+      const strip = document.querySelector('.atc-strip.is-swipeable[data-callsign="NH851"]');
+      if (!strip) return { found: false };
+      const rect = strip.getBoundingClientRect();
+      const y = Math.round(rect.top + rect.height / 2);
+      const x0 = Math.round(rect.left + 20);
+      strip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x0, clientY: y }));
+      strip.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x0 + 28, clientY: y }));
+      strip.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x0 + 86, clientY: y }));
+      const recessDuringDrag = Boolean(document.querySelector('[data-testid="atc-recess-runway"] [data-recess-plane="1"]'));
+      strip.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x0 + 86, clientY: y }));
+      const recessRolling = Boolean(document.querySelector('[data-testid="atc-recess-runway"][data-rolling="1"] .atc-recess-plane.is-rolling'));
+      return { found: true, recessDuringDrag, recessRolling };
+    })()`);
+    assert.equal(swipeResult.found, true, 'Departure strip NH851 must be swipeable');
+    assert.equal(swipeResult.recessDuringDrag, true, 'Swiping right must reveal recessed aircraft underneath');
+    assert.equal(swipeResult.recessRolling, true, 'Releasing swipe must trigger R3 horizontal aircraft rollout');
+    await browser.waitFor(
+      `!document.querySelector('.atc-strip[data-callsign="NH851"]')`,
+      { label: 'swiped departure strip NH851 cleanly dequeues after R3 rollout' }
+    );
+    await browser.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+
     await browser.click('[data-testid="nav-route-tab"]');
     await browser.waitFor(
       `document.querySelectorAll('#saved-flights-list .trip-card').length >= 3`,

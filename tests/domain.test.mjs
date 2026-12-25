@@ -73,7 +73,12 @@ import {
   filterTowerAirborneAircraft,
   isHandedOffFromTower,
 } from '../public/js/domain/towerHandoffTracker.js';
-import { computeStripDiff, P2B_MOTION_SPEC } from '../public/js/client/stripMotion.js';
+import {
+  buildRecessedRunwayHtml,
+  computeStripDiff,
+  P2B_MOTION_SPEC,
+  R3_DEPARTURE_MOTION_SPEC,
+} from '../public/js/client/stripMotion.js';
 import {
   computeCurtainBounds,
   computeCurtainMetrics,
@@ -987,6 +992,46 @@ test('stripMotion & towerHandoffTracker: detects diffs and prevents altitude jit
   assert.equal(promoted.rankChanged, true);
   assert.equal(promoted.metricChanged, true);
   assert.equal(P2B_MOTION_SPEC.unlatchMs, 360);
+  assert.ok(R3_DEPARTURE_MOTION_SPEC.planeRollMs >= 950, 'R3 plane rollout must be slowed for readability');
+  assert.ok(R3_DEPARTURE_MOTION_SPEC.gapDelayMs >= 700);
+  const idleRecess = buildRecessedRunwayHtml('01R', { rolling: false });
+  assert.ok(idleRecess.includes('01R'));
+  assert.ok(idleRecess.includes('data-recess-plane="1"'));
+  assert.equal(idleRecess.includes('is-rolling'), false);
+  const rollingRecess = buildRecessedRunwayHtml('28L<script>', { rolling: true });
+  assert.ok(rollingRecess.includes('is-rolling'));
+  assert.ok(rollingRecess.includes('atc-recess-slipstream'));
+  assert.equal(rollingRecess.includes('<script>'), false);
+
+  // buildAirportViewModel filters user-swiped dismissedDepartureIds cleanly
+  const sfo = findAirportByCode('SFO');
+  const depActivity = {
+    takingOff: [
+      { hex: 'dep1', callsign: 'UAL1947', iataCode: 'UA1947', isCommercial: true, phase: 'taking_off', altFt: 1100, distanceNm: 0.9, lat: 37.62, lon: -122.37 },
+    ],
+    taxiing: [
+      { hex: 'dep2', callsign: 'DAL1421', iataCode: 'DL1421', isCommercial: true, phase: 'taxiing', groundSpeedKt: 8, distanceNm: 0.3, lat: 37.618, lon: -122.38 },
+    ],
+    approaching: [],
+    ground: [],
+    counts: { takingOff: 1, taxiing: 1, approaching: 0, ground: 0, total: 2 },
+  };
+  const beforeSwipeVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: depActivity,
+    activityFilter: 'queue_dep',
+    settings: { commercialOnly: true },
+  });
+  assert.equal(beforeSwipeVm.rows.length, 2);
+  const afterSwipeVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: depActivity,
+    activityFilter: 'queue_dep',
+    dismissedDepartureIds: new Set(['dep1']),
+    settings: { commercialOnly: true },
+  });
+  assert.equal(afterSwipeVm.rows.length, 1);
+  assert.equal(afterSwipeVm.rows[0].callsign, 'DL1421');
 
   const seen = new Map();
   const justLiftedOff = { hex: 'a1', callsign: 'UAL1947', altFt: 900, distanceNm: 1.1 };

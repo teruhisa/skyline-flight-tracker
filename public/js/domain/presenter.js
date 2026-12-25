@@ -61,10 +61,23 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     ? filterTowerAirborneAircraft(queues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
     : { kept: queues.enrichedTakingOff || [], nextExpiryMs: null };
 
+  const dismissedSet =
+    state.dismissedDepartureIds instanceof Set
+      ? state.dismissedDepartureIds
+      : Array.isArray(state.dismissedDepartureIds)
+        ? new Set(state.dismissedDepartureIds)
+        : null;
+
+  const isDismissedDep = (ac) => {
+    if (!dismissedSet || !dismissedSet.size) return false;
+    const id = String(ac?.hex || ac?.callsign || '');
+    return Boolean(id && dismissedSet.has(id));
+  };
+
   const activeDepartureQueue = [
     ...towerWindow.kept,
     ...(queues.enrichedTaxiing || []),
-  ];
+  ].filter((ac) => !isDismissedDep(ac));
 
   const enrichedActivity = filteredActivity
     ? {

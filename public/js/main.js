@@ -75,6 +75,7 @@ const state = {
   routeLookupFlightId: null,
   routeClockTimer: null,
   airborneSeenMap: new Map(),
+  dismissedDepartureIds: new Set(),
   handoffExpiryTimer: null,
   watchedFlightCode: persisted.watchedFlightCode || '',
   gpsFix: null,
@@ -604,6 +605,7 @@ function renderAll() {
       renderAll();
     },
     onRetryRadar: () => {
+      state.dismissedDepartureIds.clear();
       refreshAirportActivity({ forceGround: true });
     },
     onUseAirlabsRadar: async () => {
@@ -631,6 +633,21 @@ function renderAll() {
     onShowAllTraffic: () => {
       state.settings.commercialOnly = false;
       persist();
+      renderAll();
+    },
+    onSwipeDequeue: (stripId, callsign) => {
+      if (stripId) {
+        state.dismissedDepartureIds.add(String(stripId));
+      }
+      if (
+        state.selectedStripCallsign &&
+        callsign &&
+        state.selectedStripCallsign.toUpperCase() === String(callsign).trim().toUpperCase()
+      ) {
+        state.selectedStripCallsign = '';
+        state.previewFlight = null;
+        state.previewRequestSeq += 1;
+      }
       renderAll();
     },
     onTrackCallsign: async (callsign, phase) => {
@@ -930,6 +947,7 @@ function renderAirportSearchResults(query) {
       state.routeLookupInFlight = false;
       state.routeLookupFlightId = null;
       state.airborneSeenMap.clear();
+      state.dismissedDepartureIds.clear();
       els.airportPicker.classList.add('hidden');
       persist();
       syncLoadingChrome();
@@ -1274,9 +1292,10 @@ function bindEvents() {
     sheetCurtain.expand(true);
     locatePrimaryAirport();
   });
-  document.getElementById('btn-refresh-radar').addEventListener('click', () =>
-    refreshAirportActivity({ forceGround: true })
-  );
+  document.getElementById('btn-refresh-radar').addEventListener('click', () => {
+    state.dismissedDepartureIds.clear();
+    refreshAirportActivity({ forceGround: true });
+  });
   document.getElementById('btn-fit-map').addEventListener('click', () => {
     sheetCurtain.expand(true);
     mapCtrl.fitLastBounds();
