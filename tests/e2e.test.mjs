@@ -106,6 +106,10 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
     await browser.waitFor(`Boolean(document.querySelector('.f3-micro-card'))`, {
       label: 'F3 focused flight micro-card opens on map',
     });
+    await browser.waitFor(
+      `document.querySelector('[data-testid="highlighted-runway-tag"]')?.textContent?.includes('RWY 01R')`,
+      { label: 'assigned departure runway 01R highlights on map when departure flight is selected' }
+    );
     assert.equal(
       await browser.evalJs(`document.querySelector('[data-testid="nav-route-tab"]').disabled`),
       false,

@@ -10,6 +10,7 @@ import {
 import { selectDefaultActiveAircraft } from '../domain/airportActivityClassifier.js';
 import { renderAirlineIconSvg } from '../domain/airlineIcon.js';
 import { getPhaseBadgeMeta, renderPhaseIconSvg } from '../domain/phaseIcon.js';
+import { resolveDepartureRunwayHighlight } from '../domain/runwayQueueManager.js';
 import { getAirportRunways } from '../data/runways.js';
 
 export { getPhaseBadgeMeta, renderPhaseIconSvg };
@@ -390,36 +391,189 @@ export class MapController {
       fillOpacity: 0.02,
     }).addTo(this.radarStaticLayer);
 
+    const visibleAircraft = getVisibleRadarAircraft(activity, {
+      includeParked: Boolean(options.includeParked),
+      watchedCodes: options.watchedCodes || [],
+      selectedCodes: options.selectedCodes || [],
+      selectedRunway: options.selectedRunway || 'ALL',
+    });
+
+    const selectedAc =
+      (reopenHex && visibleAircraft.find((a) => (a.hex || a.callsign) === reopenHex)) ||
+      options.selectedAircraft ||
+      null;
+
     const runways = getAirportRunways(airport.iata);
+    const depHighlight = resolveDepartureRunwayHighlight(
+      selectedAc,
+      runways,
+      options.selectedRunway || 'ALL'
+    );
     const activeSet = new Set([
       ...(options.activeRunways?.departures || []),
       ...(options.activeRunways?.arrivals || []),
     ]);
-    for (const rwy of runways) {
-      const isSelected = options.selectedRunway && options.selectedRunway === rwy.id;
-      const isActive = activeSet.has(rwy.id);
-      if (!isActive && !isSelected && runways.length > 4) continue;
-      window.L.polyline(
-        [
-          [rwy.threshLat, rwy.threshLon],
-          [rwy.endLat, rwy.endLon],
-        ],
-        {
-          color: isSelected ? '#D9531E' : '#181715',
-          weight: isSelected ? 3 : 1.5,
-          opacity: isSelected ? 0.7 : 0.25,
-        }
-      ).addTo(this.radarStaticLayer);
 
-      const labelIcon = window.L.divIcon({
-        className: 'rwy-tag-marker',
-        html: `<span class="rwy-tag ${isSelected ? 'selected' : ''}">${escapeHtml(rwy.id)}</span>`,
-        iconSize: [28, 14],
-        iconAnchor: [14, 7],
-      });
-      window.L.marker([rwy.threshLat, rwy.threshLon], { icon: labelIcon, interactive: false }).addTo(
-        this.radarStaticLayer
-      );
+    for (const rwy of runways) {
+      const isHighlighted = Boolean(depHighlight && depHighlight.runwayId === rwy.id);
+      const isActive = activeSet.has(rwy.id);
+      if (!isActive && !isHighlighted && runways.length > 4) continue;
+
+      if (isHighlighted) {
+        const st = depHighlight.ribbonStyle;
+        const dimCls = depHighlight.isOnRunway ? ' is-dimmed' : '';
+
+        // W2 Lead-In Tether linking queued taxiing aircraft to assigned threshold
+        if (depHighlight.showTether && selectedAc) {
+          const midLat = (selectedAc.lat + rwy.threshLat) / 2 - (rwy.endLon - rwy.threshLon) * 0.04;
+          const midLon = (selectedAc.lon + rwy.threshLon) / 2 + (rwy.endLat - rwy.threshLat) * 0.04;
+          window.L.polyline(
+            [
+              [selectedAc.lat, selectedAc.lon],
+              [midLat, midLon],
+              [rwy.threshLat, rwy.threshLon],
+            ],
+            {
+              color: '#B57614',
+              weight: 2.2,
+              opacity: 0.88,
+              dashArray: '4 6',
+              lineCap: 'round',
+              interactive: false,
+              className: 'rwy-tether-flow',
+            }
+          ).addTo(this.radarStaticLayer);
+        }
+
+        // W2 Climb-Out Extension Vector past departure end while taking off
+        if (depHighlight.showClimbVector) {
+          const extLat = rwy.endLat + (rwy.endLat - rwy.threshLat) * 0.28;
+          const extLon = rwy.endLon + (rwy.endLon - rwy.threshLon) * 0.28;
+          window.L.polyline(
+            [
+              [rwy.endLat, rwy.endLon],
+              [extLat, extLon],
+            ],
+            {
+              color: '#D9531E',
+              weight: 2,
+              opacity: depHighlight.isOnRunway ? 0.32 : 0.55,
+              dashArray: '4 6',
+              lineCap: 'round',
+              interactive: false,
+            }
+          ).addTo(this.radarStaticLayer);
+        }
+
+        // W1 Signal Ribbon: Soft outer corridor halo
+        window.L.polyline(
+          [
+            [rwy.threshLat, rwy.threshLon],
+            [rwy.endLat, rwy.endLon],
+          ],
+          {
+            color: '#D9531E',
+            weight: st.haloWeight,
+            opacity: st.haloOpacity,
+            lineCap: 'round',
+            interactive: false,
+          }
+        ).addTo(this.radarStaticLayer);
+
+        // W1 Signal Ribbon: Solid runway bar
+        window.L.polyline(
+          [
+            [rwy.threshLat, rwy.threshLon],
+            [rwy.endLat, rwy.endLon],
+          ],
+          {
+            color: '#D9531E',
+            weight: st.coreWeight,
+            opacity: st.coreOpacity,
+            lineCap: 'round',
+            interactive: false,
+          }
+        ).addTo(this.radarStaticLayer);
+
+        // W1 Signal Ribbon: Slow marching takeoff centerline
+        window.L.polyline(
+          [
+            [rwy.threshLat, rwy.threshLon],
+            [rwy.endLat, rwy.endLon],
+          ],
+          {
+            color: '#FFFFFF',
+            weight: 1.6,
+            opacity: st.centerlineOpacity,
+            dashArray: '6 7',
+            lineCap: 'round',
+            interactive: false,
+            className: `rwy-ribbon-march${dimCls}`,
+          }
+        ).addTo(this.radarStaticLayer);
+
+        // W2 Pulsing Threshold Hold-Short Halo (hidden when aircraft is already on the runway)
+        if (depHighlight.showThresholdHalo) {
+          const threshIcon = window.L.divIcon({
+            className: 'rwy-thresh-marker',
+            html: '<span class="rwy-thresh-ring"></span><span class="rwy-thresh-dot"></span>',
+            iconSize: [14, 14],
+            iconAnchor: [7, 7],
+          });
+          window.L.marker([rwy.threshLat, rwy.threshLon], {
+            icon: threshIcon,
+            interactive: false,
+          }).addTo(this.radarStaticLayer);
+        }
+
+        // W2 Departure End Directional Arrow aligned to true geographic bearing
+        const rawArrowDeg = depHighlight.trueHeadingDeg ?? rwy.headingDeg;
+        const arrowRot = Number.isFinite(Number(rawArrowDeg)) ? Math.round(Number(rawArrowDeg)) : 0;
+        const arrowOpacity = depHighlight.isOnRunway ? 0.5 : 0.92;
+        const arrowIcon = window.L.divIcon({
+          className: 'rwy-arrow-marker',
+          html: `<svg width="14" height="14" viewBox="0 0 14 14" style="display:block;transform:rotate(${arrowRot}deg);opacity:${arrowOpacity};" aria-hidden="true"><polygon points="7,1 12,11 7,8.5 2,11" fill="#D9531E"/></svg>`,
+          iconSize: [14, 14],
+          iconAnchor: [7, 7],
+        });
+        window.L.marker([rwy.endLat, rwy.endLon], {
+          icon: arrowIcon,
+          interactive: false,
+        }).addTo(this.radarStaticLayer);
+
+        const labelIcon = window.L.divIcon({
+          className: 'rwy-tag-marker',
+          html: `<span class="rwy-tag selected${dimCls}" data-testid="highlighted-runway-tag">RWY ${escapeHtml(rwy.id)}</span>`,
+          iconSize: [52, 16],
+          iconAnchor: [26, -6],
+        });
+        window.L.marker([rwy.threshLat, rwy.threshLon], { icon: labelIcon, interactive: false }).addTo(
+          this.radarStaticLayer
+        );
+      } else {
+        window.L.polyline(
+          [
+            [rwy.threshLat, rwy.threshLon],
+            [rwy.endLat, rwy.endLon],
+          ],
+          {
+            color: '#181715',
+            weight: 1.5,
+            opacity: depHighlight ? 0.14 : 0.25,
+            interactive: false,
+          }
+        ).addTo(this.radarStaticLayer);
+
+        const labelIcon = window.L.divIcon({
+          className: 'rwy-tag-marker',
+          html: `<span class="rwy-tag${depHighlight ? ' is-muted' : ''}">${escapeHtml(rwy.id)}</span>`,
+          iconSize: [28, 14],
+          iconAnchor: [14, 7],
+        });
+        window.L.marker([rwy.threshLat, rwy.threshLon], { icon: labelIcon, interactive: false }).addTo(
+          this.radarStaticLayer
+        );
+      }
     }
 
     if (hardReset) {
@@ -430,13 +584,6 @@ export class MapController {
       for (const cm of this.clusterMarkers) this.radarLayer.removeLayer(cm);
       this.clusterMarkers = [];
     }
-
-    const visibleAircraft = getVisibleRadarAircraft(activity, {
-      includeParked: Boolean(options.includeParked),
-      watchedCodes: options.watchedCodes || [],
-      selectedCodes: options.selectedCodes || [],
-      selectedRunway: options.selectedRunway || 'ALL',
-    });
 
     const currentZoom = this.map.getZoom();
     const excludeKeys = reopenHex ? new Set([reopenHex]) : null;

@@ -65,7 +65,10 @@ import {
   isRouteConsistentWithPosition,
   resolveAuthoritativeRoute,
 } from '../public/js/domain/routeValidator.js';
-import { buildRunwayQueues } from '../public/js/domain/runwayQueueManager.js';
+import {
+  buildRunwayQueues,
+  resolveDepartureRunwayHighlight,
+} from '../public/js/domain/runwayQueueManager.js';
 import {
   filterTowerAirborneAircraft,
   isHandedOffFromTower,
@@ -905,6 +908,41 @@ test('runwayQueueManager: assigns SFO runways and synthesizes virtual runways fo
   const ausQ = buildRunwayQueues(ausClassified, aus);
   assert.equal(ausQ.departureQueue.length, 1);
   assert.match(ausQ.departureQueue[0].runwayId, /^\d{2}$/);
+
+  // W1+W2 hybrid departure runway highlight: queued taxiing shows tether + full ribbon; on-runway dims ribbon & hides tether
+  const sfoRunways = q.runways;
+  const queuedHighlight = resolveDepartureRunwayHighlight(
+    { phase: 'taxiing', runwayId: '01R', lat: 37.6115, lon: -122.382, onGround: true, altFt: 0 },
+    sfoRunways
+  );
+  assert.equal(queuedHighlight.runwayId, '01R');
+  assert.equal(queuedHighlight.isOnRunway, false);
+  assert.equal(queuedHighlight.showTether, true);
+  assert.equal(queuedHighlight.showThresholdHalo, true);
+  assert.ok(queuedHighlight.ribbonStyle.coreOpacity >= 0.8);
+
+  const onRunwayHighlight = resolveDepartureRunwayHighlight(
+    { phase: 'taxiing', runwayId: '01R', lat: 37.6204, lon: -122.37055, onGround: true, altFt: 0 },
+    sfoRunways
+  );
+  assert.equal(onRunwayHighlight.runwayId, '01R');
+  assert.equal(onRunwayHighlight.isOnRunway, true);
+  assert.equal(onRunwayHighlight.showTether, false);
+  assert.equal(onRunwayHighlight.showThresholdHalo, false);
+  assert.ok(onRunwayHighlight.ribbonStyle.coreOpacity < 0.5, 'Signal ribbon must dim when aircraft is on the runway');
+
+  const airborneHighlight = resolveDepartureRunwayHighlight(
+    { phase: 'taking_off', runwayId: '01R', lat: 37.638, lon: -122.361, onGround: false, altFt: 1450 },
+    sfoRunways
+  );
+  assert.equal(airborneHighlight.showClimbVector, true);
+  assert.equal(airborneHighlight.showTether, false);
+
+  // Approaching aircraft does not trigger departure runway highlight when filter is ALL
+  assert.equal(
+    resolveDepartureRunwayHighlight({ phase: 'approaching', runwayId: '28R', lat: 37.595, lon: -122.305 }, sfoRunways),
+    null
+  );
 });
 
 test('stripMotion & towerHandoffTracker: detects diffs and prevents altitude jitter re-insertion', () => {

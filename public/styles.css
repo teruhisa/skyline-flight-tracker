@@ -765,7 +765,9 @@ html.ios-standalone .topbar {
   margin-bottom: 3px;
 }
 
-.rwy-tag-marker {
+.rwy-tag-marker,
+.rwy-thresh-marker,
+.rwy-arrow-marker {
   background: transparent;
   border: none;
 }
@@ -780,12 +782,91 @@ html.ios-standalone .topbar {
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.rwy-tag.is-muted {
+  opacity: 0.55;
 }
 
 .rwy-tag.selected {
+  padding: 2px 6px;
+  border-radius: 4px;
   background: #D9531E;
   color: #FFFFFF;
   border-color: #D9531E;
+  font-size: 9.5px;
+  box-shadow: 0 2px 6px rgba(217, 83, 30, 0.28);
+}
+
+.rwy-tag.selected.is-dimmed {
+  opacity: 0.68;
+  box-shadow: none;
+}
+
+@keyframes rwyRibbonMarch {
+  from {
+    stroke-dashoffset: 26;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes rwyTetherFlow {
+  from {
+    stroke-dashoffset: 20;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes rwyThreshPulse {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+.rwy-ribbon-march {
+  animation: rwyRibbonMarch 2.5s linear infinite;
+}
+
+.rwy-ribbon-march.is-dimmed {
+  animation-duration: 3.4s;
+}
+
+.rwy-tether-flow {
+  animation: rwyTetherFlow 2.6s linear infinite;
+}
+
+.rwy-thresh-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid #D9531E;
+  animation: rwyThreshPulse 2.3s ease-out infinite;
+}
+
+.rwy-thresh-dot {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 2px solid #D9531E;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rwy-ribbon-march,
+  .rwy-tether-flow,
+  .rwy-thresh-ring {
+    animation: none !important;
+  }
 }
 
 .toggle-pill {

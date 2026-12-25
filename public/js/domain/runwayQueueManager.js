@@ -230,3 +230,112 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     enrichedApproaching: arrivalQueue,
   };
 }
+
+const ON_RUNWAY_CROSS_TRACK_M = 70;
+const ON_RUNWAY_ALONG_PAD_NM = 0.08;
+
+/**
+ * Pure W1+W2 departure runway highlight resolver.
+ * When a departure-queue aircraft (taxiing or taking_off) is selected, resolves its assigned runway,
+ * detects whether the aircraft is physically on the runway (to dim the signal ribbon for clarity),
+ * and computes lead-in tether / threshold halo / climb-out flags.
+ */
+export function resolveDepartureRunwayHighlight(
+  selectedAircraft,
+  runways = [],
+  selectedRunwayFilter = 'ALL'
+) {
+  const list = Array.isArray(runways) ? runways : [];
+  if (!list.length) return null;
+
+  const isDepartureAc =
+    selectedAircraft &&
+    (selectedAircraft.phase === 'taxiing' || selectedAircraft.phase === 'taking_off') &&
+    selectedAircraft.runwayId;
+
+  if (isDepartureAc) {
+    const rwy = list.find((r) => r.id === selectedAircraft.runwayId);
+    if (rwy) {
+      const rwyLenNm = haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+      const trueHeadingDeg = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+      const hasCoords =
+        Number.isFinite(Number(selectedAircraft.lat)) &&
+        Number.isFinite(Number(selectedAircraft.lon));
+      let isOnRunway = false;
+      if (hasCoords) {
+        const distNm = haversineNm(rwy.threshLat, rwy.threshLon, selectedAircraft.lat, selectedAircraft.lon);
+        const bearingFromThresh = initialBearingDeg(
+          rwy.threshLat,
+          rwy.threshLon,
+          selectedAircraft.lat,
+          selectedAircraft.lon
+        );
+        const relAngle = toRadians(bearingFromThresh - trueHeadingDeg);
+        const alongNm = distNm * Math.cos(relAngle);
+        const crossTrackM = Math.abs(distNm * Math.sin(relAngle)) * 1852;
+        const withinLength =
+          alongNm >= -ON_RUNWAY_ALONG_PAD_NM &&
+          alongNm <= rwyLenNm + ON_RUNWAY_ALONG_PAD_NM;
+        const lowAlt =
+          selectedAircraft.onGround ||
+          selectedAircraft.altFt === null ||
+          selectedAircraft.altFt === undefined ||
+          Number(selectedAircraft.altFt) <= 600;
+        isOnRunway = withinLength && crossTrackM <= ON_RUNWAY_CROSS_TRACK_M && lowAlt;
+      }
+
+      return {
+        runwayId: rwy.id,
+        runway: rwy,
+        trueHeadingDeg,
+        mode: 'aircraft_departure',
+        phase: selectedAircraft.phase,
+        isOnRunway,
+        showTether: selectedAircraft.phase === 'taxiing' && !isOnRunway && hasCoords,
+        showClimbVector: selectedAircraft.phase === 'taking_off',
+        showThresholdHalo: !isOnRunway,
+        ribbonStyle: isOnRunway
+          ? {
+              haloWeight: 10,
+              haloOpacity: 0.1,
+              coreWeight: 4,
+              coreOpacity: 0.42,
+              centerlineOpacity: 0.45,
+            }
+          : {
+              haloWeight: 13,
+              haloOpacity: 0.2,
+              coreWeight: 4.5,
+              coreOpacity: 0.86,
+              centerlineOpacity: 0.9,
+            },
+      };
+    }
+  }
+
+  if (selectedRunwayFilter && selectedRunwayFilter !== 'ALL') {
+    const rwy = list.find((r) => r.id === selectedRunwayFilter);
+    if (rwy) {
+      return {
+        runwayId: rwy.id,
+        runway: rwy,
+        trueHeadingDeg: initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon),
+        mode: 'filter_only',
+        phase: null,
+        isOnRunway: false,
+        showTether: false,
+        showClimbVector: false,
+        showThresholdHalo: true,
+        ribbonStyle: {
+          haloWeight: 12,
+          haloOpacity: 0.18,
+          coreWeight: 4,
+          coreOpacity: 0.8,
+          centerlineOpacity: 0.85,
+        },
+      };
+    }
+  }
+
+  return null;
+}
