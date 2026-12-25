@@ -1312,6 +1312,37 @@ code {
   margin-top: 2px;
 }
 
+/* G3-C Whisper Micro-Capsule Attribution (above bottom nav) */
+.gh-attribution-bar {
+  display: flex;
+  justify-content: center;
+  padding: 4px 12px 6px;
+  background: var(--bg);
+  z-index: 20;
+  flex-shrink: 0;
+}
+
+.gh-whisper-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(24, 23, 21, 0.055);
+  color: rgba(24, 23, 21, 0.52);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.gh-whisper-pill:hover,
+.gh-whisper-pill:active {
+  background: rgba(24, 23, 21, 0.09);
+  color: var(--text);
+}
+
 /* Bottom Navigation (2-Tab: Airport | Route) */
 .bottom-nav {
   display: grid;

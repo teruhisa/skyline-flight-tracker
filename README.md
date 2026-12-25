@@ -1,12 +1,13 @@
 # Skyline — Free Mobile Flight Tracker & Offline Radar PWA
 
 [![CI](https://github.com/teruhisa/skyline-flight-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/teruhisa/skyline-flight-tracker/actions/workflows/ci.yml)
+[![Live App](https://img.shields.io/badge/Live_App-skyline--flight--tracker.pages.dev-D9531E)](https://skyline-flight-tracker.pages.dev)
 
 Track your flight from **runway takeoff queue to touchdown** — **free, with zero extra dependencies**, no paid inflight Wi-Fi, no subscriptions, and no API keys required.
 
-Skyline is a fast, installable **mobile Progressive Web App (PWA)** built for free self-hosting on Cloudflare Pages. Watch live airport departures at the gate, import trips from Google Calendar, cache smart offline maps, and follow your live position in **Airplane Mode** on any phone.
+Skyline is a fast, installable **mobile Progressive Web App (PWA)** hosted live at **[skyline-flight-tracker.pages.dev](https://skyline-flight-tracker.pages.dev)** and built for free self-hosting on Cloudflare Pages. Watch live airport departures at the gate, import trips from Google Calendar, cache smart offline maps, and follow your live position in **Airplane Mode** on any phone.
 
-[01 · At the Airport](#step-1--at-the-airport) · [02 · Before Boarding](#step-2--before-boarding) · [03 · At 35,000 ft (Offline)](#step-3--at-35000-ft-airplane-mode) · [Free API Keys](#live-flight-route--schedule-api-keys-optional-free-tier) · [Deploy Free](#deploying-free-on-cloudflare-pages)
+**[Try Live App ↗](https://skyline-flight-tracker.pages.dev)** · [01 · At the Airport](#step-1--at-the-airport) · [02 · Before Boarding](#step-2--before-boarding) · [03 · At 35,000 ft (Offline)](#step-3--at-35000-ft-airplane-mode) · [Free API Keys](#live-flight-route--schedule-api-keys-optional-free-tier) · [Deploy Free](#deploying-free-on-cloudflare-pages)
 
 ---
 

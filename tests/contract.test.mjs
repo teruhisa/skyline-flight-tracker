@@ -421,6 +421,7 @@ test('DOM, Cloudflare edge config & PWA offline shell audit: _headers, _routes.j
       'data-testid="settings-hint-dot"',
       'data-testid="settings-hint-bubble"',
       'data-testid="settings-mode-pill"',
+      'data-testid="github-attribution"',
       'data-testid="nav-route-tab"',
       '<span>Route</span>',
       'data-testid="r2-add-flight-drawer"',
