@@ -207,12 +207,119 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
 
   const isInitialLoading = Boolean(state.airportLoading && !state.airportActivity);
   const isRefreshing = Boolean(state.radarPollInFlight || state.airportLoading);
+  const isFeedUnavailable = Boolean(
+    airport &&
+      !isInitialLoading &&
+      (state.radarUpstreamUnavailable || state.airportProvider === 'unavailable') &&
+      (!state.airportActivity || (state.airportActivity.counts?.total ?? 0) === 0)
+  );
+
+  // Compute exact hidden non-commercial count for the active tab (never blame Commercial-only unless GA is actually hidden)
+  let hiddenNonCommercialCount = 0;
+  if (commercialOnly && state.airportActivity && !isFeedUnavailable) {
+    const rawQueues = buildRunwayQueues(state.airportActivity, airport);
+    const rawTowerKept = state.airborneSeenMap
+      ? filterTowerAirborneAircraft(rawQueues.enrichedTakingOff || [], new Map(state.airborneSeenMap), nowMs).kept
+      : rawQueues.enrichedTakingOff || [];
+    const rawAllForTab =
+      activeFilter === 'queue_dep'
+        ? [...rawTowerKept, ...(rawQueues.enrichedTaxiing || [])]
+        : activeFilter === 'queue_arr'
+          ? rawQueues.arrivalQueue || []
+          : state.airportActivity?.[activeFilter] || [];
+    const rawForRunway =
+      selectedRunway === 'ALL'
+        ? rawAllForTab
+        : rawAllForTab.filter((ac) => ac.runwayId === selectedRunway);
+    hiddenNonCommercialCount = Math.max(0, rawForRunway.length - items.length);
+  }
+
+  const depCount = activeDepartureQueue.length;
+  const arrCount = queues.arrivalQueue?.length ?? 0;
+  const groundCount = enrichedActivity?.counts?.ground ?? 0;
+
+  let emptyState;
+  if (!airport) {
+    emptyState = {
+      kind: 'no_airport',
+      title: null,
+      message: 'Tap Locate or pick an airport to view live takeoffs.',
+      action: null,
+    };
+  } else if (isFeedUnavailable) {
+    emptyState = {
+      kind: 'unavailable',
+      title: 'Live ADS-B feed temporarily busy',
+      message:
+        'Public radar providers briefly rate-limited this edge server. Retrying automatically — or tap Retry now.',
+      action: { type: 'retry', label: 'Retry now' },
+    };
+  } else if (selectedRunway !== 'ALL' && rawItems.length > 0) {
+    emptyState = {
+      kind: 'runway_empty',
+      title: null,
+      message: `No flights on RWY ${selectedRunway} right now · ${rawItems.length} active on other runways.`,
+      action: { type: 'clear_runway', label: 'Show All RWY' },
+    };
+  } else if (commercialOnly && hiddenNonCommercialCount > 0) {
+    const otherNote =
+      activeFilter === 'queue_dep' && arrCount > 0
+        ? ` · ${arrCount} commercial arrival${arrCount === 1 ? '' : 's'} active`
+        : '';
+    emptyState = {
+      kind: 'filtered_commercial',
+      title: null,
+      message: `No commercial flights in this phase right now (${hiddenNonCommercialCount} private/GA hidden)${otherNote}.`,
+      action: { type: 'show_all', label: 'Show private/GA' },
+    };
+  } else if (activeFilter === 'queue_dep' && arrCount > 0) {
+    emptyState = {
+      kind: 'empty_with_alt',
+      title: null,
+      message: `No ${commercialOnly ? 'commercial ' : ''}departures in the queue right now · ${arrCount} arrival${arrCount === 1 ? '' : 's'} active.`,
+      action: {
+        type: 'switch_filter',
+        filter: 'queue_arr',
+        label: `View ${arrCount} Arrival${arrCount === 1 ? '' : 's'}`,
+      },
+    };
+  } else if (activeFilter === 'queue_arr' && depCount > 0) {
+    emptyState = {
+      kind: 'empty_with_alt',
+      title: null,
+      message: `No ${commercialOnly ? 'commercial ' : ''}arrivals on approach right now · ${depCount} departure${depCount === 1 ? '' : 's'} active.`,
+      action: {
+        type: 'switch_filter',
+        filter: 'queue_dep',
+        label: `View ${depCount} Departure${depCount === 1 ? '' : 's'}`,
+      },
+    };
+  } else if (activeFilter !== 'ground' && groundCount > 0) {
+    emptyState = {
+      kind: 'empty_with_alt',
+      title: null,
+      message: `No active runway movement right now · ${groundCount} aircraft parked at gates.`,
+      action: {
+        type: 'switch_filter',
+        filter: 'ground',
+        label: `View Parked (${groundCount})`,
+      },
+    };
+  } else {
+    emptyState = {
+      kind: 'empty',
+      title: null,
+      message: 'No aircraft detected in this phase right now.',
+      action: { type: 'retry', label: 'Refresh radar' },
+    };
+  }
 
   return {
     schema: 'uibuilder.v1',
     screen: 'airport_radar',
     isInitialLoading,
     isRefreshing,
+    isFeedUnavailable,
     loadingAirportCode: airport ? airport.icao || airport.iata : null,
     loadingMessage: airport
       ? `SCANNING ${airport.icao || airport.iata} · 25 NM`
@@ -238,11 +345,8 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     summaryChips,
     commercialOnly,
     rows,
-    emptyMessage: airport
-      ? commercialOnly
-        ? 'No commercial flights detected in this phase right now. Turn off "Commercial only" to include private/GA traffic.'
-        : 'No live aircraft detected in this phase right now. Tap Refresh to poll ADS-B.'
-      : 'Tap Locate Me or pick an airport to view live takeoffs.',
+    emptyState,
+    emptyMessage: emptyState.message,
   };
 }
 

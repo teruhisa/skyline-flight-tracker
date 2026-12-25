@@ -124,7 +124,28 @@ export function renderAirportView(vm, elements, handlers) {
   }
 
   if (!vm.rows.length) {
-    elements.activityList.innerHTML = `<div class="empty-state">${escapeHtml(vm.emptyMessage)}</div>`;
+    const es = vm.emptyState || { kind: 'empty', title: null, message: vm.emptyMessage, action: null };
+    const isUnavailable = es.kind === 'unavailable';
+    const actionBtn = es.action
+      ? `<button type="button" class="pill-btn small-btn empty-state-btn" data-testid="empty-state-action" data-action-type="${escapeHtml(es.action.type)}"${es.action.filter ? ` data-action-filter="${escapeHtml(es.action.filter)}"` : ''}>${escapeHtml(es.action.label)}</button>`
+      : '';
+    elements.activityList.innerHTML = `
+      <div class="empty-state ${isUnavailable ? 'is-unavailable' : ''}" data-testid="airport-empty-state" data-empty-kind="${escapeHtml(es.kind || 'empty')}">
+        ${es.title ? `<div class="empty-state-title mono">${escapeHtml(es.title)}</div>` : ''}
+        <div class="empty-state-msg">${escapeHtml(es.message || vm.emptyMessage)}</div>
+        ${actionBtn}
+      </div>`;
+    const btn = elements.activityList.querySelector?.('[data-testid="empty-state-action"]');
+    if (btn && es.action) {
+      btn.addEventListener('click', () => {
+        if (es.action.type === 'retry') handlers.onRetryRadar?.();
+        else if (es.action.type === 'show_all') handlers.onShowAllTraffic?.();
+        else if (es.action.type === 'clear_runway') handlers.onRunwayChange?.('ALL');
+        else if (es.action.type === 'switch_filter' && es.action.filter) {
+          handlers.onFilterChange?.(es.action.filter);
+        }
+      });
+    }
     return;
   }
 

@@ -1195,6 +1195,33 @@ code {
   background: var(--surface);
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.empty-state.is-unavailable {
+  border-style: solid;
+  border-color: rgba(217, 83, 30, 0.35);
+  background: rgba(217, 83, 30, 0.05);
+}
+
+.empty-state-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.empty-state-msg {
+  line-height: 1.45;
+  max-width: 340px;
+}
+
+.empty-state-btn {
+  margin-top: 2px;
 }
 
 /* Bottom Navigation (2-Tab: Airport | Route) */

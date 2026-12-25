@@ -591,6 +591,14 @@ function renderAll() {
       state.selectedRunway = rwy || 'ALL';
       renderAll();
     },
+    onRetryRadar: () => {
+      refreshAirportActivity({ forceGround: true });
+    },
+    onShowAllTraffic: () => {
+      state.settings.commercialOnly = false;
+      persist();
+      renderAll();
+    },
     onTrackCallsign: async (callsign, phase) => {
       // Drop any previous flight's temporary preview immediately when selecting a different flight
       const prevCode = state.selectedStripCallsign;

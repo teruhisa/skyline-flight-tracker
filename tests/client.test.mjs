@@ -694,6 +694,83 @@ test('sduiRenderer: renders scheduled dep/arr times from schedule.departureTime 
   assert.ok(airportEls.activityMeta.innerHTML.includes('data-testid="radar-refresh-indicator"'));
   assert.ok(airportEls.activityMeta.innerHTML.includes('l2-scope-svg-sm'));
 
+  // Empty-state accuracy: upstream unavailable shows honest retry state (never blames Commercial-only)
+  const unavailVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: { takingOff: [], taxiing: [], approaching: [], ground: [], counts: { total: 0, ground: 0 } },
+    airportProvider: 'unavailable',
+    radarUpstreamUnavailable: true,
+    airportLoading: false,
+    settings: { commercialOnly: true },
+  });
+  assert.equal(unavailVm.emptyState.kind, 'unavailable');
+  assert.equal(unavailVm.emptyState.action.type, 'retry');
+  assert.equal(unavailVm.emptyMessage.toLowerCase().includes('commercial'), false);
+
+  let retried = false;
+  let emptyBtnCb = null;
+  const interactiveAirportEls = {
+    ...airportEls,
+    activityList: {
+      innerHTML: '',
+      querySelector(sel) {
+        if (sel === '[data-testid="empty-state-action"]') {
+          return { addEventListener: (_evt, fn) => { emptyBtnCb = fn; } };
+        }
+        return null;
+      },
+    },
+  };
+  renderAirportView(unavailVm, interactiveAirportEls, {
+    onFilterChange: () => {},
+    onRunwayChange: () => {},
+    onTrackCallsign: () => {},
+    onRetryRadar: () => { retried = true; },
+  });
+  assert.ok(interactiveAirportEls.activityList.innerHTML.includes('Live ADS-B feed temporarily busy'));
+  emptyBtnCb?.();
+  assert.equal(retried, true);
+
+  // Empty DEP while ARR has active commercial arrivals suggests switching to ARR
+  const arrOnlyVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: {
+      takingOff: [],
+      taxiing: [],
+      ground: [],
+      approaching: [
+        { hex: 'a1', callsign: 'UAL100', iataCode: 'UA100', isCommercial: true, phase: 'approaching', distanceNm: 4.2, lat: 37.6, lon: -122.3 },
+      ],
+      counts: { takingOff: 0, taxiing: 0, approaching: 1, ground: 0, total: 1 },
+    },
+    airportProvider: 'adsb.lol',
+    airportLoading: false,
+    settings: { commercialOnly: true },
+  });
+  assert.equal(arrOnlyVm.emptyState.kind, 'empty_with_alt');
+  assert.equal(arrOnlyVm.emptyState.action.filter, 'queue_arr');
+  assert.match(arrOnlyVm.emptyMessage, /1 arrival active/i);
+
+  // Empty DEP when private/GA aircraft are genuinely hidden offers Show private/GA
+  const hiddenGaVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: {
+      takingOff: [],
+      taxiing: [
+        { hex: 'g1', callsign: 'N172SP', isCommercial: false, phase: 'taxiing', groundSpeedKt: 10, distanceNm: 0.4, lat: 37.62, lon: -122.38 },
+      ],
+      approaching: [],
+      ground: [],
+      counts: { takingOff: 0, taxiing: 1, approaching: 0, ground: 0, total: 1 },
+    },
+    airportProvider: 'adsb.lol',
+    airportLoading: false,
+    settings: { commercialOnly: true },
+  });
+  assert.equal(hiddenGaVm.emptyState.kind, 'filtered_commercial');
+  assert.equal(hiddenGaVm.emptyState.action.type, 'show_all');
+  assert.match(hiddenGaVm.emptyMessage, /1 private\/GA hidden/i);
+
   const loadingRouteVm = buildFlightDetailViewModel(
     flight,
     { localTimeZone: 'America/Los_Angeles', routeLookupInFlight: true, routeLookupFlightId: flight.id },
