@@ -2,6 +2,11 @@ import { haversineKm } from './geoMath.js';
 import { findAirportByCode, findPrimaryAirport } from './airportLocator.js';
 
 const MAX_TERMINAL_MISMATCH_KM = 120;
+const MAX_GROUND_MISMATCH_KM = 12;
+const MAX_CONTEXT_ANCHOR_KM = 65;
+const MAX_LOW_ALT_TERMINAL_KM = 12;
+const MAX_LOW_ALT_TERMINAL_FT = 3500;
+const PEER_ENDPOINT_BYPASS_RATIO = 0.7;
 const MAX_CORRIDOR_DETOUR_KM = 400;
 const MAX_CORRIDOR_DETOUR_RATIO = 0.28;
 
@@ -18,8 +23,115 @@ function isDepartingContext(liveAdsb, context = {}) {
   );
 }
 
-function isTaxiingContext(liveAdsb, context = {}) {
-  return context.phase === 'taxiing' || Boolean(liveAdsb?.onGround);
+function isSurfacePhaseContext(context = {}) {
+  return context.phase === 'taxiing' || context.phase === 'ground';
+}
+
+function isSurfaceLiveAdsb(liveAdsb) {
+  return Boolean(
+    liveAdsb &&
+      (liveAdsb.onGround ||
+        (Number.isFinite(liveAdsb.altFt) &&
+          liveAdsb.altFt <= 150 &&
+          (liveAdsb.groundSpeedKt ?? 0) < 75))
+  );
+}
+
+function hasLiveCoords(liveAdsb) {
+  return Boolean(liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon));
+}
+
+function getAirportCode(airport) {
+  return String(airport?.iata || '').trim().toUpperCase();
+}
+
+/**
+ * Checks whether a candidate terminal endpoint (origin or destination) matches the aircraft's
+ * physical terminal when on the ground or in a low-altitude/contextual terminal phase,
+ * preventing neighboring metro airports (e.g. OAK/SJC at SFO, LGA/EWR at JFK, NRT at HND)
+ * from passing the wide 120 km terminal radius.
+ */
+function isEndpointConsistentWithTerminal(endpoint, liveAdsb, context = {}, mode = 'ground') {
+  const endpointCode = getAirportCode(endpoint);
+  if (!endpointCode) return false;
+
+  const ctxCode = String(context.airportIata || '').trim().toUpperCase();
+  const ctxAirport = ctxCode ? findAirportByCode(ctxCode) : null;
+  const endpointHasCoords = hasCoords(endpoint);
+
+  if (hasLiveCoords(liveAdsb)) {
+    const nearest = findPrimaryAirport(liveAdsb.lat, liveAdsb.lon);
+    const distToNearest = nearest
+      ? haversineKm(liveAdsb.lat, liveAdsb.lon, nearest.lat, nearest.lon)
+      : Infinity;
+    const distToCtx = ctxAirport
+      ? haversineKm(liveAdsb.lat, liveAdsb.lon, ctxAirport.lat, ctxAirport.lon)
+      : Infinity;
+
+    if (!endpointHasCoords) {
+      if (ctxCode) return endpointCode === ctxCode;
+      if (mode === 'ground' && nearest && distToNearest <= MAX_GROUND_MISMATCH_KM) {
+        return endpointCode === getAirportCode(nearest);
+      }
+      if (
+        (mode === 'departing' || mode === 'approaching') &&
+        nearest &&
+        distToNearest <= MAX_LOW_ALT_TERMINAL_KM &&
+        Number.isFinite(liveAdsb.altFt) &&
+        liveAdsb.altFt <= MAX_LOW_ALT_TERMINAL_FT
+      ) {
+        return endpointCode === getAirportCode(nearest);
+      }
+      return true;
+    }
+
+    const distToEndpoint = haversineKm(liveAdsb.lat, liveAdsb.lon, endpoint.lat, endpoint.lon);
+    const maxDistKm = mode === 'ground' ? MAX_GROUND_MISMATCH_KM : MAX_TERMINAL_MISMATCH_KM;
+    if (distToEndpoint > maxDistKm) return false;
+
+    // On the airfield surface, reject any peer metro airport when anchored at a different field
+    if (mode === 'ground') {
+      if (nearest && distToNearest <= MAX_GROUND_MISMATCH_KM && endpointCode !== getAirportCode(nearest)) {
+        return false;
+      }
+      if (ctxAirport && distToCtx <= MAX_GROUND_MISMATCH_KM && endpointCode !== ctxCode) {
+        return false;
+      }
+      return true;
+    }
+
+    // In explicit takeoff/approach radar context, reject neighboring metro endpoints unless clearly closer to the peer
+    const explicitMatchingPhase =
+      (mode === 'departing' && context.phase === 'taking_off') ||
+      (mode === 'approaching' && context.phase === 'approaching');
+    if (
+      explicitMatchingPhase &&
+      ctxAirport &&
+      distToCtx <= MAX_CONTEXT_ANCHOR_KM &&
+      endpointCode !== ctxCode &&
+      distToEndpoint >= distToCtx * PEER_ENDPOINT_BYPASS_RATIO
+    ) {
+      return false;
+    }
+
+    // Even without radar context (e.g. direct flight lookup), reject peer metro endpoints at low terminal altitude
+    if (
+      nearest &&
+      distToNearest <= MAX_LOW_ALT_TERMINAL_KM &&
+      Number.isFinite(liveAdsb.altFt) &&
+      liveAdsb.altFt <= MAX_LOW_ALT_TERMINAL_FT &&
+      endpointCode !== getAirportCode(nearest) &&
+      distToNearest < distToEndpoint * PEER_ENDPOINT_BYPASS_RATIO
+    ) {
+      return false;
+    }
+
+    return true;
+  }
+
+  // No live ADS-B coords: anchor strictly to the radar context airport when known
+  if (ctxCode) return endpointCode === ctxCode;
+  return Boolean(endpointHasCoords);
 }
 
 function isApproachingContext(liveAdsb, context = {}) {
@@ -66,49 +178,29 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
   const destHasCoords = hasCoords(destination);
   const departing = isDepartingContext(liveAdsb, context);
   const approaching = isApproachingContext(liveAdsb, context);
+  const liveHasCoords = hasLiveCoords(liveAdsb);
+  const surface = liveHasCoords
+    ? isSurfaceLiveAdsb(liveAdsb)
+    : isSurfacePhaseContext(context);
 
-  // If one endpoint is an unmapped regional/spoke IATA (no coords), still validate against the known anchor
-  if (!origHasCoords || !destHasCoords) {
-    const ctxCode = String(context.airportIata || '').trim().toUpperCase();
-    if (departing) {
-      if (origHasCoords && liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
-        return haversineKm(liveAdsb.lat, liveAdsb.lon, origin.lat, origin.lon) <= MAX_TERMINAL_MISMATCH_KM;
-      }
-      if (ctxCode) return String(origin.iata || '').toUpperCase() === ctxCode;
-    }
-    if (approaching) {
-      if (destHasCoords && liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
-        return haversineKm(liveAdsb.lat, liveAdsb.lon, destination.lat, destination.lon) <= MAX_TERMINAL_MISMATCH_KM;
-      }
-      if (ctxCode) return String(destination.iata || '').toUpperCase() === ctxCode;
-    }
-    if (isTaxiingContext(liveAdsb, context) && ctxCode) {
-      return (
-        String(origin.iata || '').toUpperCase() === ctxCode ||
-        String(destination.iata || '').toUpperCase() === ctxCode
-      );
-    }
-    return Boolean(origin.iata && destination.iata);
+  if (departing) {
+    return isEndpointConsistentWithTerminal(origin, liveAdsb, context, 'departing');
+  }
+  if (approaching) {
+    return isEndpointConsistentWithTerminal(destination, liveAdsb, context, 'approaching');
+  }
+  if (surface) {
+    return (
+      isEndpointConsistentWithTerminal(origin, liveAdsb, context, 'ground') ||
+      isEndpointConsistentWithTerminal(destination, liveAdsb, context, 'ground')
+    );
   }
 
-  const routeKm = haversineKm(origin.lat, origin.lon, destination.lat, destination.lon);
-
-  // Check against live ADS-B coordinates if available
-  if (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)) {
+  // Enroute check when both endpoints and live position have coordinates
+  if (origHasCoords && destHasCoords && liveHasCoords) {
+    const routeKm = haversineKm(origin.lat, origin.lon, destination.lat, destination.lon);
     const distToOrigin = haversineKm(liveAdsb.lat, liveAdsb.lon, origin.lat, origin.lon);
     const distToDest = haversineKm(liveAdsb.lat, liveAdsb.lon, destination.lat, destination.lon);
-
-    if (departing) {
-      return distToOrigin <= MAX_TERMINAL_MISMATCH_KM;
-    }
-    if (approaching) {
-      return distToDest <= MAX_TERMINAL_MISMATCH_KM;
-    }
-    if (liveAdsb.onGround) {
-      return Math.min(distToOrigin, distToDest) <= MAX_TERMINAL_MISMATCH_KM;
-    }
-
-    // Enroute check: aircraft should lie near the great-circle corridor between origin & destination
     const detourKm = distToOrigin + distToDest - routeKm;
     const allowedDetour = Math.max(MAX_CORRIDOR_DETOUR_KM, routeKm * MAX_CORRIDOR_DETOUR_RATIO);
     if (detourKm > allowedDetour) {
@@ -116,21 +208,8 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
     }
   }
 
-  // Fallback check if no live ADS-B fix, but user tapped from a specific airport's radar
-  if (context.airportIata) {
-    const ctxAirport = findAirportByCode(context.airportIata);
-    if (ctxAirport) {
-      const distOrig = haversineKm(ctxAirport.lat, ctxAirport.lon, origin.lat, origin.lon);
-      const distDest = haversineKm(ctxAirport.lat, ctxAirport.lon, destination.lat, destination.lon);
-      if (context.phase === 'taking_off') {
-        return distOrig <= MAX_TERMINAL_MISMATCH_KM;
-      }
-      if (context.phase === 'taxiing') {
-        // Taxiing on the airfield can be either taxi-out (origin) OR taxi-in after landing (destination)
-        return Math.min(distOrig, distDest) <= MAX_TERMINAL_MISMATCH_KM;
-      }
-      if (context.phase === 'approaching') return distDest <= MAX_TERMINAL_MISMATCH_KM;
-    }
+  if (!origHasCoords || !destHasCoords) {
+    return Boolean(origin.iata && destination.iata);
   }
 
   return true;
@@ -269,7 +348,7 @@ export function resolveAuthoritativeRoute({
     const departing = isDepartingContext(liveAdsb, context);
     const approaching = isApproachingContext(liveAdsb, context);
 
-    const origin = departing || (!approaching && liveAdsb?.onGround) ? inferredLocal : null;
+    const origin = departing || (!approaching && isSurfaceLiveAdsb(liveAdsb)) ? inferredLocal : null;
     const destination = approaching ? inferredLocal : null;
 
     return {

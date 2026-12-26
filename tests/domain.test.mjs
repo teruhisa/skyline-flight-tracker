@@ -1861,3 +1861,102 @@ test('QA-002: shared-runway rollouts, TIS-B filtering, contiguous DEP queue re-r
   assert.equal(hydrated.has('AA1430'), true);
   assert.equal(hydrated.has('OLD'), false);
 });
+
+test('routeValidator (QA-003): rejects neighboring metro airport routes (OAK/SJC at SFO, LGA at JFK, NRT at HND) while keeping valid flights', () => {
+  const sfo = findAirportByCode('SFO');
+  const oak = findAirportByCode('OAK');
+  const sjc = findAirportByCode('SJC');
+  const las = findAirportByCode('LAS');
+  const bur = findAirportByCode('BUR');
+  const ewr = findAirportByCode('EWR');
+  const jfk = findAirportByCode('JFK');
+  const lga = findAirportByCode('LGA');
+  const mia = findAirportByCode('MIA');
+  const hnd = findAirportByCode('HND');
+  const nrt = findAirportByCode('NRT');
+  const lax = findAirportByCode('LAX');
+
+  // 1. WN2936 on short final to SFO RWY 28L (0.9 nm & 3.4 nm from SFO, ~8.9 nm from OAK)
+  const wn2936ShortFinal = { lat: 37.612, lon: -122.357, altFt: 575, verticalRateFpm: -700, groundSpeedKt: 138, onGround: false };
+  const wn2936MidFinal = { lat: 37.595, lon: -122.305, altFt: 1200, verticalRateFpm: -750, groundSpeedKt: 145, onGround: false };
+  const wn2936Final12nm = { lat: 37.545, lon: -122.145, altFt: 3600, verticalRateFpm: -700, groundSpeedKt: 170, onGround: false };
+  const wn2936Touchdown = { lat: 37.616, lon: -122.369, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 90, onGround: true };
+
+  for (const pos of [wn2936ShortFinal, wn2936MidFinal, wn2936Final12nm, wn2936Touchdown]) {
+    const res = resolveAuthoritativeRoute({
+      staticRoute: { provider: 'adsbdb.com', origin: las, destination: oak },
+      schedule: null,
+      liveAdsb: pos,
+      context: { airportIata: 'SFO', phase: 'approaching' },
+    });
+    assert.equal(res.routeStatus, 'stale_rejected', `Expected LAS->OAK rejected at (${pos.lat}, ${pos.lon})`);
+    assert.equal(res.rejectedRoute, 'LAS → OAK');
+    assert.equal(res.origin, null);
+    assert.equal(res.destination.iata, 'SFO');
+  }
+  assert.equal(
+    isRouteConsistentWithPosition(las, sjc, wn2936ShortFinal, { airportIata: 'SFO', phase: 'approaching' }),
+    false,
+    'Stale LAS->SJC on SFO short final must be rejected'
+  );
+  // Even without radar context, short final at SFO rejects LAS->OAK
+  assert.equal(isRouteConsistentWithPosition(las, oak, wn2936ShortFinal, {}), false);
+  assert.equal(isRouteConsistentWithPosition(las, oak, wn2936MidFinal, {}), false);
+
+  // 2. WN3547 parked at SFO gate (0.3-0.5 nm from SFO, ~9.9 nm from OAK, alt 0, gs 0)
+  const wn3547Parked = { lat: 37.616, lon: -122.386, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
+  const wn3547ParkedBaroZero = { ...wn3547Parked, onGround: false };
+  for (const pos of [wn3547Parked, wn3547ParkedBaroZero]) {
+    for (const ctx of [{ airportIata: 'SFO', phase: 'ground' }, { airportIata: 'SFO', phase: 'taxiing' }, {}]) {
+      const res = resolveAuthoritativeRoute({
+        staticRoute: { provider: 'adsbdb.com', origin: oak, destination: bur },
+        schedule: null,
+        liveAdsb: pos,
+        context: ctx,
+      });
+      assert.equal(res.routeStatus, 'stale_rejected', 'Parked WN3547 at SFO must reject OAK->BUR');
+      assert.equal(res.rejectedRoute, 'OAK → BUR');
+      assert.equal(res.origin.iata, 'SFO');
+      assert.equal(res.destination, null);
+    }
+  }
+  assert.equal(isRouteConsistentWithPosition(sjc, las, wn3547Parked, { airportIata: 'SFO', phase: 'ground' }), false);
+  assert.equal(isRouteConsistentWithPosition(oak, bur, null, { airportIata: 'SFO', phase: 'ground' }), false);
+  assert.equal(isRouteConsistentWithPosition(oak, bur, null, { airportIata: 'SFO', phase: 'approaching' }), false);
+
+  // 3. SFO departure rejects stale OAK->BUR and unmapped OAK->ZXY
+  const sfoDeparture = { lat: 37.638, lon: -122.361, altFt: 1400, verticalRateFpm: 2200, groundSpeedKt: 180, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(oak, bur, sfoDeparture, { airportIata: 'SFO', phase: 'taking_off' }), false);
+  assert.equal(isRouteConsistentWithPosition(oak, bur, sfoDeparture, {}), false);
+  assert.equal(
+    isRouteConsistentWithPosition(oak, { iata: 'ZXY', lat: null, lon: null }, sfoDeparture, { airportIata: 'SFO', phase: 'taking_off' }),
+    false
+  );
+  assert.equal(
+    isRouteConsistentWithPosition(oak, { iata: 'ZXY', lat: null, lon: null }, wn3547Parked, {}),
+    false
+  );
+
+  // 4. Other metro airport pairs (JFK/LGA, HND/NRT)
+  const parkedJfk = { lat: 40.6413, lon: -73.7781, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
+  assert.equal(isRouteConsistentWithPosition(lga, mia, parkedJfk, { airportIata: 'JFK', phase: 'ground' }), false);
+  const approachingHnd = { lat: 35.535, lon: 139.81, altFt: 900, verticalRateFpm: -700, groundSpeedKt: 140, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(lax, nrt, approachingHnd, { airportIata: 'HND', phase: 'approaching' }), false);
+
+  // 5. Valid routes remain accepted (no false rejections)
+  assert.equal(isRouteConsistentWithPosition(las, sfo, wn2936ShortFinal, { airportIata: 'SFO', phase: 'approaching' }), true);
+  assert.equal(isRouteConsistentWithPosition(las, sfo, wn2936Final12nm, { airportIata: 'SFO', phase: 'approaching' }), true);
+  const sfoFinal18nmOverSjc = { lat: 37.5, lon: -122.03, altFt: 5500, verticalRateFpm: -1200, groundSpeedKt: 210, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(las, sfo, sfoFinal18nmOverSjc, { airportIata: 'SFO', phase: 'approaching' }), true);
+  assert.equal(isRouteConsistentWithPosition(las, sfo, sfoFinal18nmOverSjc, {}), true);
+
+  const parkedOak = { lat: 37.7213, lon: -122.2208, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
+  assert.equal(isRouteConsistentWithPosition(oak, bur, parkedOak, {}), true);
+  assert.equal(isRouteConsistentWithPosition(oak, bur, parkedOak, { airportIata: 'OAK', phase: 'ground' }), true);
+  const oakFinalEast = { lat: 37.63, lon: -122.02, altFt: 3500, verticalRateFpm: -700, groundSpeedKt: 175, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(las, oak, oakFinalEast, { airportIata: 'SFO', phase: 'approaching' }), true);
+  const sfoClimbingHighOverOak = { lat: 37.72, lon: -122.25, altFt: 14000, verticalRateFpm: 2500, groundSpeedKt: 310, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(sfo, ewr, sfoClimbingHighOverOak, {}), true);
+  const parkedUnmappedSpoke = { lat: 39.0, lon: -120.5, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
+  assert.equal(isRouteConsistentWithPosition(sfo, { iata: 'ZXY', lat: null, lon: null }, parkedUnmappedSpoke, {}), true);
+});

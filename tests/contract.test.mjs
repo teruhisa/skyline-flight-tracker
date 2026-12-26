@@ -1138,3 +1138,79 @@ test('API contract (QA-002): matchesLiveContext accepts landed taxi-in arrival &
     }
   );
 });
+
+test('API contract (QA-003): /api/flight-lookup rejects stale OAK routes for SFO short-final and parked aircraft', async () => {
+  clearAdsbCache();
+  await withServer(
+    async ({ baseUrl }) => {
+      // WN2936 on short final to SFO RWY 28L with stale adsbdb LAS -> OAK
+      const arrRes = await (
+        await fetch(`${baseUrl}/api/flight-lookup?code=WN2936&date=2026-12-25&airport=SFO&phase=approaching`)
+      ).json();
+      assert.equal(arrRes.flight.routeStatus, 'stale_rejected');
+      assert.equal(arrRes.flight.rejectedRoute, 'LAS → OAK');
+      assert.equal(arrRes.flight.origin, null);
+      assert.equal(arrRes.flight.destination.iata, 'SFO');
+
+      // WN3547 parked at SFO gate with stale adsbdb OAK -> BUR
+      const gndRes = await (
+        await fetch(`${baseUrl}/api/flight-lookup?code=WN3547&date=2026-12-25&airport=SFO&phase=ground`)
+      ).json();
+      assert.equal(gndRes.flight.routeStatus, 'stale_rejected');
+      assert.equal(gndRes.flight.rejectedRoute, 'OAK → BUR');
+      assert.equal(gndRes.flight.origin.iata, 'SFO');
+      assert.equal(gndRes.flight.destination, null);
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://api.adsbdb.com' && parsed.pathname.includes('SWA2936')) {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  flightroute: {
+                    airline: { name: 'Southwest Airlines' },
+                    origin: { iata_code: 'LAS', icao_code: 'KLAS', name: 'Harry Reid', municipality: 'Las Vegas', country_iso_name: 'US', latitude: 36.084, longitude: -115.1537 },
+                    destination: { iata_code: 'OAK', icao_code: 'KOAK', name: 'Oakland International', municipality: 'Oakland', country_iso_name: 'US', latitude: 37.7213, longitude: -122.2208 },
+                  },
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://api.adsb.lol' && parsed.pathname.includes('SWA2936')) {
+            return new Response(
+              JSON.stringify({
+                ac: [{ hex: 'a29360', flight: 'SWA2936 ', lat: 37.612, lon: -122.357, alt_baro: 575, baro_rate: -700, gs: 138, track: 284, t: 'B737', category: 'A3' }],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://api.adsbdb.com' && parsed.pathname.includes('SWA3547')) {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  flightroute: {
+                    airline: { name: 'Southwest Airlines' },
+                    origin: { iata_code: 'OAK', icao_code: 'KOAK', name: 'Oakland International', municipality: 'Oakland', country_iso_name: 'US', latitude: 37.7213, longitude: -122.2208 },
+                    destination: { iata_code: 'BUR', icao_code: 'KBUR', name: 'Hollywood Burbank', municipality: 'Burbank', country_iso_name: 'US', latitude: 34.2007, longitude: -118.3585 },
+                  },
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://api.adsb.lol' && parsed.pathname.includes('SWA3547')) {
+            return new Response(
+              JSON.stringify({
+                ac: [{ hex: 'a35470', flight: 'SWA3547 ', lat: 37.616, lon: -122.386, alt_baro: 'ground', baro_rate: 0, gs: 0, track: 90, t: 'B737', category: 'A3' }],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});
