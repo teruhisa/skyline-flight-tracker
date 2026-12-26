@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 
 import { AIRPORTS } from '../public/js/data/airports.js';
 import { AIRLINES } from '../public/js/data/airlines.js';
-import { AIRPORT_RUNWAYS } from '../public/js/data/runways.js';
+import { AIRPORT_RUNWAYS, PEER_CORRIDOR_RUNWAYS, getCorridorRunways } from '../public/js/data/runways.js';
 import {
   angularDiffDeg,
   greatCirclePath,
   haversineKm,
   initialBearingDeg,
   latLonToTile,
+  toDegrees,
+  toRadians,
   unwrapPathForLeaflet,
 } from '../public/js/domain/geoMath.js';
 import {
@@ -3740,4 +3742,152 @@ test('QA-014: departure lineup / hold-short / early takeoff rolls reject stale i
     shouldRecordArrivingFromLookup({ routeStatus: 'live_schedule', origin: sfo, destination: ord }, 'SFO'),
     false
   );
+});
+
+test('QA-015: extended-centerline corridor filtering (5-12 NM) excludes peer metro traffic across SFO/OAK/SJC, JFK/LGA/EWR, CDG/ORY/LBG, and HND/NRT', () => {
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  const sfo = findAirportByCode('SFO');
+  const oak = findAirportByCode('OAK');
+  const sjc = findAirportByCode('SJC');
+  const jfk = findAirportByCode('JFK');
+  const ewr = findAirportByCode('EWR');
+
+  // 1. Live SFO QA-015 reproduction cases (magnetic-heading aligned 6.5 NM off OAK/SJC)
+  const oak30FinalPt = destPoint(oak.lat, oak.lon, 118, 6.5);
+  const wn1234 = { hex: 'wn1234', flight: 'WN1234  ', lat: oak30FinalPt.lat, lon: oak30FinalPt.lon, alt_baro: 2000, baro_rate: -800, gs: 145, track: 298, category: 'A3' };
+  const oak30ClimbPt = destPoint(oak.lat, oak.lon, 298, 6.5);
+  const wn5678 = { hex: 'wn5678', flight: 'WN5678  ', lat: oak30ClimbPt.lat, lon: oak30ClimbPt.lon, alt_baro: 3000, baro_rate: 1800, gs: 195, track: 298, category: 'A3' };
+  const sjc30LClimbPt = destPoint(sjc.lat, sjc.lon, 306, 6.5);
+  const wn9012 = { hex: 'wn9012', flight: 'WN9012  ', lat: sjc30LClimbPt.lat, lon: sjc30LClimbPt.lon, alt_baro: 2800, baro_rate: 1600, gs: 190, track: 306, category: 'A3' };
+
+  const sfoFiltered = classifyAirportAircraft([wn1234, wn5678, wn9012], sfo);
+  assert.equal(sfoFiltered.approaching.length, 0, 'OAK 30 final and SJC 30L climb must not leak into SFO approaching');
+  assert.equal(sfoFiltered.takingOff.length, 0, 'OAK 30 and SJC 30L climbs must not leak into SFO takingOff');
+  assert.deepEqual(sfoFiltered.overflight.map((a) => a.hex).sort(), ['wn1234', 'wn5678', 'wn9012']);
+
+  // Still classified properly when viewing their own airport
+  assert.equal(classifyAirportAircraft([wn1234], oak).approaching.length, 1);
+  assert.equal(classifyAirportAircraft([wn5678], oak).takingOff.length, 1);
+  assert.equal(classifyAirportAircraft([wn9012], sjc).takingOff.length, 1);
+
+  // 2. Reviewer note: UA2215 climbing off EWR 22R at ~20.8 NM from JFK (both true 206° and mag 208°)
+  for (const hdg of [206, 208]) {
+    const ewr22RPt = destPoint(ewr.lat, ewr.lon, hdg, 6.0);
+    const ua2215 = { hex: `ua22${hdg}`, flight: 'UA2215  ', lat: ewr22RPt.lat, lon: ewr22RPt.lon, alt_baro: 3200, baro_rate: 2100, gs: 210, track: hdg, category: 'A3' };
+    const jfkRes = classifyAirportAircraft([ua2215], jfk);
+    assert.equal(jfkRes.takingOff.length, 0, `EWR 22R climb (${hdg}°) must not leak into JFK takingOff`);
+    assert.equal(jfkRes.approaching.length, 0);
+    assert.equal(classifyAirportAircraft([ua2215], ewr).takingOff.length, 1);
+  }
+
+  // 3. Exhaustive 5-12 NM corridor sweep across all 4 multi-airport metros
+  const lbg = { iata: 'LBG', icao: 'LFPB', name: 'Paris-Le Bourget', city: 'Paris', country: 'FR', lat: 48.9694, lon: 2.4414 };
+  const byIata = (code) => (code === 'LBG' ? lbg : findAirportByCode(code));
+  const metros = [
+    ['SFO', 'OAK', 'SJC'],
+    ['JFK', 'LGA', 'EWR'],
+    ['CDG', 'ORY', 'LBG'],
+    ['HND', 'NRT'],
+  ];
+  for (const metro of metros) {
+    for (const primaryCode of metro) {
+      if (primaryCode === 'LBG') continue;
+      const primary = byIata(primaryCode);
+      for (const rwy of getCorridorRunways(primaryCode)) {
+        const th = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+        for (const d of [2, 6, 10]) {
+          const depPt = destPoint(rwy.endLat, rwy.endLon, th, d);
+          assert.equal(
+            classifyAirportAircraft([{ hex: 'pd', flight: 'UAL1', lat: depPt.lat, lon: depPt.lon, alt_baro: 2500, baro_rate: 1800, gs: 190, track: th, category: 'A3' }], primary).takingOff.length,
+            1,
+            `Primary ${primaryCode} ${rwy.id} +${d}nm departure must stay in takingOff`
+          );
+          const arrPt = destPoint(rwy.threshLat, rwy.threshLon, (th + 180) % 360, d);
+          assert.equal(
+            classifyAirportAircraft([{ hex: 'pa', flight: 'UAL2', lat: arrPt.lat, lon: arrPt.lon, alt_baro: 2000, baro_rate: -800, gs: 145, track: th, category: 'A3' }], primary).approaching.length,
+            1,
+            `Primary ${primaryCode} ${rwy.id} -${d}nm arrival must stay in approaching`
+          );
+        }
+      }
+      for (const peerCode of metro) {
+        if (peerCode === primaryCode) continue;
+        for (const rwy of getCorridorRunways(peerCode)) {
+          const th = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+          for (const d of [6.5, 9, 11]) {
+            const depPt = destPoint(rwy.endLat, rwy.endLon, th, d);
+            assert.equal(
+              classifyAirportAircraft([{ hex: 'xd', flight: 'SWA1', lat: depPt.lat, lon: depPt.lon, alt_baro: 3000, baro_rate: 1800, gs: 200, track: th, category: 'A3' }], primary).takingOff.length,
+              0,
+              `Peer ${peerCode} ${rwy.id} +${d}nm departure must not leak into ${primaryCode}`
+            );
+            const arrPt = destPoint(rwy.threshLat, rwy.threshLon, (th + 180) % 360, d);
+            assert.equal(
+              classifyAirportAircraft([{ hex: 'xa', flight: 'SWA2', lat: arrPt.lat, lon: arrPt.lon, alt_baro: 2000, baro_rate: -800, gs: 145, track: th, category: 'A3' }], primary).approaching.length,
+              0,
+              `Peer ${peerCode} ${rwy.id} -${d}nm arrival must not leak into ${primaryCode}`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Boundary guards: >12 NM, >1.5 NM cross-track, >6500 ft altitude, reciprocal end (OAK 10L), and SFO 28R arrival near SJC
+  const oak30 = AIRPORT_RUNWAYS.OAK[0];
+  const oak30True = initialBearingDeg(oak30.threshLat, oak30.threshLon, oak30.endLat, oak30.endLon);
+  const beyond12Pt = destPoint(oak30.endLat, oak30.endLon, oak30True, 14.5);
+  assert.equal(
+    classifyAirportAircraft([{ hex: 'b14', flight: 'SWA3', lat: beyond12Pt.lat, lon: beyond12Pt.lon, alt_baro: 3000, baro_rate: 1500, gs: 210, track: oak30True, category: 'A3' }], sfo).takingOff.length,
+    1,
+    'Aircraft >12 NM past peer runway end is outside the corridor capture cap'
+  );
+  const crossBase = destPoint(oak30.endLat, oak30.endLon, oak30True, 7.0);
+  const offAxisPt = destPoint(crossBase.lat, crossBase.lon, (oak30True + 90) % 360, 2.5);
+  assert.equal(
+    classifyAirportAircraft([{ hex: 'x25', flight: 'SWA4', lat: offAxisPt.lat, lon: offAxisPt.lon, alt_baro: 3000, baro_rate: 1500, gs: 210, track: oak30True, category: 'A3' }], sfo).takingOff.length,
+    1,
+    'Aircraft >1.5 NM cross-track from peer centerline must not be suppressed'
+  );
+  const highPt = destPoint(oak30.endLat, oak30.endLon, oak30True, 6.5);
+  assert.equal(
+    classifyAirportAircraft([{ hex: 'h75', flight: 'SWA5', lat: highPt.lat, lon: highPt.lon, alt_baro: 7500, baro_rate: 1800, gs: 250, track: oak30True, category: 'A3' }], sfo).takingOff.length,
+    1,
+    'Aircraft above 6500 ft ceiling must not be suppressed by peer takeoff corridor'
+  );
+  // Reciprocal end OAK 10L (not explicitly listed in AIRPORT_RUNWAYS.OAK) climbing at 110° true
+  const oak28R = AIRPORT_RUNWAYS.OAK[2];
+  const oak10LTrue = (initialBearingDeg(oak28R.threshLat, oak28R.threshLon, oak28R.endLat, oak28R.endLon) + 180) % 360;
+  const oak10LPt = destPoint(oak28R.threshLat, oak28R.threshLon, oak10LTrue, 7.0);
+  assert.equal(
+    classifyAirportAircraft([{ hex: 'r10l', flight: 'SWA6', lat: oak10LPt.lat, lon: oak10LPt.lon, alt_baro: 3000, baro_rate: 1700, gs: 200, track: oak10LTrue, category: 'A3' }], sfo).takingOff.length,
+    0,
+    'Reciprocal OAK 10L departure corridor must also be filtered from SFO'
+  );
+  // SFO 28R arrival descending -800 fpm at 18 NM SE (near NW of SJC) stays in SFO approaching
+  const sfo28R = AIRPORT_RUNWAYS.SFO[0];
+  const sfo28RTrue = initialBearingDeg(sfo28R.threshLat, sfo28R.threshLon, sfo28R.endLat, sfo28R.endLon);
+  const sfo18ArrPt = destPoint(sfo28R.threshLat, sfo28R.threshLon, (sfo28RTrue + 180) % 360, 18.0);
+  assert.equal(
+    classifyAirportAircraft([{ hex: 'sfo18', flight: 'UAL90', lat: sfo18ArrPt.lat, lon: sfo18ArrPt.lon, alt_baro: 4500, baro_rate: -900, gs: 210, track: sfo28RTrue, category: 'A3' }], sfo).approaching.length,
+    1,
+    'Descending SFO 28R arrival passing NW of SJC must stay in SFO approaching'
+  );
+
+  // 5. PEER_CORRIDOR_RUNWAYS integrity and LBG kept out of commercial AIRPORTS catalog
+  assert.equal(AIRPORTS.some((a) => a.iata === 'LBG'), false);
+  assert.equal(AIRPORT_RUNWAYS.CDG, undefined);
+  for (const code of ['LGA', 'CDG', 'ORY', 'LBG']) {
+    assert.ok(PEER_CORRIDOR_RUNWAYS[code]?.length >= 4, `Expected >=4 corridor runways for ${code}`);
+  }
 });

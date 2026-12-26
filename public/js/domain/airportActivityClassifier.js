@@ -1,7 +1,8 @@
-import { angularDiffDeg, haversineNm, initialBearingDeg } from './geoMath.js';
+import { angularDiffDeg, haversineNm, initialBearingDeg, toRadians } from './geoMath.js';
 import { parseFlightCode } from './flightCodeParser.js';
 import { AIRLINE_BY_IATA, AIRLINE_BY_ICAO } from '../data/airlines.js';
 import { AIRPORTS } from '../data/airports.js';
+import { getCorridorRunways } from '../data/runways.js';
 
 const NON_COMMERCIAL_PREFIXES = new Set([
   'EJA', // NetJets
@@ -34,6 +35,149 @@ const TAXIING_MIN_SPEED_KT = 3;
 const MAX_AIRFIELD_SURFACE_NM = 3.8;
 const PEER_AIRPORT_SEARCH_NM = 45;
 const PEER_TERMINAL_CAPTURE_NM = 5.0;
+const PEER_CORRIDOR_MAX_NM = 12.0;
+const PEER_CORRIDOR_MAX_CROSS_NM = 1.5;
+const PEER_CORRIDOR_MAX_HDG_DIFF_DEG = 25;
+const PEER_TAKEOFF_MAX_ALT_FT = 6500;
+const PEER_APPROACH_MAX_ALT_FT = 5500;
+
+/**
+ * Non-hub peer airfields excluded from the commercial airport selector so they still
+ * filter neighboring metro corridor traffic (e.g. LBG business jets near CDG/ORY).
+ */
+const PEER_ONLY_AIRPORTS = Object.freeze([
+  { iata: 'LBG', icao: 'LFPB', name: 'Paris-Le Bourget', city: 'Paris', country: 'FR', lat: 48.9694, lon: 2.4414 },
+]);
+
+const ALL_PEER_CANDIDATES = Object.freeze([...AIRPORTS, ...PEER_ONLY_AIRPORTS]);
+
+function getRunwayTrueHeading(rwy) {
+  if (
+    Number.isFinite(rwy?.threshLat) &&
+    Number.isFinite(rwy?.threshLon) &&
+    Number.isFinite(rwy?.endLat) &&
+    Number.isFinite(rwy?.endLon) &&
+    haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon) > 0.01
+  ) {
+    return initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+  }
+  return rwy?.headingDeg ?? 0;
+}
+
+/**
+ * Expands runway axes bidirectionally so one-way entries (e.g. OAK 28R/28L, JFK 31L/31R,
+ * EWR 29, HND 05/22) still define extended-centerline corridors for reciprocal ends.
+ */
+function expandBidirectionalRunways(runways) {
+  if (!runways.length) return [];
+  const expanded = runways.map((r) => ({
+    threshLat: r.threshLat,
+    threshLon: r.threshLon,
+    endLat: r.endLat,
+    endLon: r.endLon,
+    trueHeadingDeg: getRunwayTrueHeading(r),
+    lengthNm:
+      Number.isFinite(r.endLat) && Number.isFinite(r.endLon)
+        ? haversineNm(r.threshLat, r.threshLon, r.endLat, r.endLon)
+        : 0,
+  }));
+
+  const extras = [];
+  for (const r of expanded) {
+    if (r.lengthNm <= 0.01) continue;
+    const recipHeading = (r.trueHeadingDeg + 180) % 360;
+    const hasRecip = expanded.some(
+      (other) =>
+        angularDiffDeg(other.trueHeadingDeg, recipHeading) <= 5 &&
+        haversineNm(other.threshLat, other.threshLon, r.endLat, r.endLon) <= 0.15
+    );
+    if (!hasRecip) {
+      extras.push({
+        threshLat: r.endLat,
+        threshLon: r.endLon,
+        endLat: r.threshLat,
+        endLon: r.threshLon,
+        trueHeadingDeg: recipHeading,
+        lengthNm: r.lengthNm,
+      });
+    }
+  }
+  return extras.length ? [...expanded, ...extras] : expanded;
+}
+
+function matchRunwayCorridor(ac, runways, mode) {
+  if (!runways.length || ac.headingDeg === null) return null;
+  let best = null;
+  for (const rwy of runways) {
+    const hdgDiffDeg = angularDiffDeg(ac.headingDeg, rwy.trueHeadingDeg);
+    if (hdgDiffDeg > PEER_CORRIDOR_MAX_HDG_DIFF_DEG) continue;
+
+    const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const relRad = toRadians(brg - rwy.trueHeadingDeg);
+    const alongNm = distNm * Math.cos(relRad);
+    const crossNm = Math.abs(distNm * Math.sin(relRad));
+    if (crossNm > PEER_CORRIDOR_MAX_CROSS_NM) continue;
+
+    let anchorAlongNm;
+    if (mode === 'taking_off') {
+      if (alongNm < -0.5 || alongNm > rwy.lengthNm + PEER_CORRIDOR_MAX_NM) continue;
+      anchorAlongNm = Math.max(0, alongNm - rwy.lengthNm);
+    } else if (mode === 'approaching') {
+      if (alongNm < -PEER_CORRIDOR_MAX_NM || alongNm > 0.8) continue;
+      anchorAlongNm = Math.max(0, -alongNm);
+    } else {
+      continue;
+    }
+
+    const score = crossNm * 2.0 + hdgDiffDeg / 10 + anchorAlongNm * 0.15;
+    if (!best || score < best.score) {
+      best = { score, crossNm, alongNm, hdgDiffDeg };
+    }
+  }
+  return best;
+}
+
+function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways) {
+  if (!peerAirports.length) return false;
+
+  if (mode === 'surface') {
+    return peerAirports.some((peer) => {
+      const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
+      return peerDistNm <= PEER_TERMINAL_CAPTURE_NM && peerDistNm < distanceNm * 0.7;
+    });
+  }
+
+  const maxAltFt = mode === 'taking_off' ? PEER_TAKEOFF_MAX_ALT_FT : PEER_APPROACH_MAX_ALT_FT;
+  if ((ac.altFt ?? 99999) > maxAltFt) return false;
+
+  const primaryMatch = matchRunwayCorridor(ac, primaryRunways, mode);
+
+  for (const peer of peerAirports) {
+    const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
+    const peerMatch = matchRunwayCorridor(ac, peer.runways, mode);
+
+    if (peerMatch && (!primaryMatch || peerMatch.score < primaryMatch.score)) {
+      return true;
+    }
+
+    if (peerDistNm > PEER_TERMINAL_CAPTURE_NM || peerDistNm >= distanceNm * 0.7) continue;
+    if (primaryMatch && (!peerMatch || primaryMatch.score <= peerMatch.score)) continue;
+
+    const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
+    const brgToPeer = (brgFromPeer + 180) % 360;
+    if (mode === 'taking_off') {
+      const headingAwayFromPeer =
+        ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
+      if (headingAwayFromPeer) return true;
+    } else if (mode === 'approaching') {
+      const headingTowardPeer =
+        ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgToPeer) <= 65;
+      if (headingTowardPeer) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Classifies whether an ADS-B aircraft is a scheduled commercial airline flight
@@ -180,31 +324,18 @@ export function classifyAirportAircraft(aircraftList, airport) {
   }
 
   const airportIata = airport?.iata ? String(airport.iata).trim().toUpperCase() : null;
-  const peerAirports = AIRPORTS.filter(
+  const primaryRunways = expandBidirectionalRunways(getCorridorRunways(airportIata));
+  const peerAirports = ALL_PEER_CANDIDATES.filter(
     (peer) =>
       peer.iata !== airportIata &&
       haversineNm(airport.lat, airport.lon, peer.lat, peer.lon) <= PEER_AIRPORT_SEARCH_NM
-  );
+  ).map((peer) => ({
+    ...peer,
+    runways: expandBidirectionalRunways(getCorridorRunways(peer.iata)),
+  }));
 
-  const belongsToPeerAirport = (ac, distanceNm, mode) => {
-    for (const peer of peerAirports) {
-      const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
-      if (peerDistNm > PEER_TERMINAL_CAPTURE_NM || peerDistNm >= distanceNm * 0.7) continue;
-      if (mode === 'surface') return true;
-      const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
-      const brgToPeer = (brgFromPeer + 180) % 360;
-      if (mode === 'taking_off') {
-        const headingAwayFromPeer =
-          ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
-        if (headingAwayFromPeer && (ac.altFt ?? 99999) <= 6500) return true;
-      } else if (mode === 'approaching') {
-        const headingTowardPeer =
-          ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgToPeer) <= 65;
-        if (headingTowardPeer && (ac.altFt ?? 99999) <= 5500) return true;
-      }
-    }
-    return false;
-  };
+  const belongsToPeerAirport = (ac, distanceNm, mode) =>
+    isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways);
 
   for (const raw of aircraftList) {
     const ac = raw?.hex && 'onGround' in raw ? raw : normalizeAdsbAircraft(raw);
@@ -279,12 +410,12 @@ export function classifyAirportAircraft(aircraftList, airport) {
       ac.altFt !== null &&
       ac.altFt <= 16000 &&
       !isOtherAirportDeparture &&
-      !belongsToPeerAirport(ac, distanceNm, 'taking_off') &&
       (ac.verticalRateFpm >= 250 ||
         (isHighSpeedSurfaceRoll && !isKnownArrivalByRoute && ac.verticalRateFpm >= 0) ||
         (ac.altFt <= 3500 && (ac.groundSpeedKt ?? 0) >= 95 && headingAway && ac.verticalRateFpm >= 0))
     ) {
-      phase = 'taking_off';
+      // Prevent peer-airport climbs aimed toward the primary hub (e.g. SJC 30L -> SFO) from falling through into approaching.
+      phase = belongsToPeerAirport(ac, distanceNm, 'taking_off') ? 'overflight' : 'taking_off';
     } else if (
       distanceNm <= 24 &&
       ac.altFt !== null &&
