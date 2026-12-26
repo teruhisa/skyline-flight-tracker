@@ -5694,3 +5694,241 @@ test('QA-030: African commercial hub catalog, timezones, arrival guides, and hig
     '5,600 ft MSL above sea-level SFO is not a surface lineup'
   );
 });
+
+test('QA-031: adds SIN/AMS/SYD/JNB runway catalogs and peer airports, gates virtual runway votes AGL, and disables unmapped holdingShort', () => {
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  // 1. Mapped runway catalog integrity for SIN, AMS, SYD, JNB
+  const expectedRunwayIds = {
+    SIN: ['02L', '20R', '02C', '20C', '02R', '20L'],
+    AMS: ['18R', '36L', '18C', '36C', '18L', '36R', '06', '24', '09', '27', '04', '22'],
+    SYD: ['16R', '34L', '16L', '34R', '07', '25'],
+    JNB: ['03L', '21R', '03R', '21L'],
+  };
+  for (const [iata, ids] of Object.entries(expectedRunwayIds)) {
+    const rwys = AIRPORT_RUNWAYS[iata];
+    assert.ok(Array.isArray(rwys), `Expected AIRPORT_RUNWAYS.${iata}`);
+    assert.deepEqual(rwys.map((r) => r.id), ids, `Expected exact runway IDs for ${iata}`);
+    for (const r of rwys) {
+      const lenNm = haversineKm(r.threshLat, r.threshLon, r.endLat, r.endLon) / 1.852;
+      const trueHdg = initialBearingDeg(r.threshLat, r.threshLon, r.endLat, r.endLon);
+      assert.ok(lenNm >= 1.0 && lenNm <= 2.5, `${iata} ${r.id} length ${lenNm.toFixed(2)} nm out of range`);
+      assert.ok(angularDiffDeg(trueHdg, r.headingDeg) <= 1.5, `${iata} ${r.id} true ${trueHdg.toFixed(1)} vs declared ${r.headingDeg}`);
+    }
+  }
+
+  // 2. Peer metro airports & timezone integrity
+  for (const [iata, icao, tz] of [
+    ['JHB', 'WMKJ', 'Asia/Kuala_Lumpur'],
+    ['RTM', 'EHRD', 'Europe/Amsterdam'],
+    ['EIN', 'EHEH', 'Europe/Amsterdam'],
+    ['HLA', 'FALA', 'Africa/Johannesburg'],
+  ]) {
+    const ap = findAirportByCode(iata);
+    assert.equal(ap?.icao, icao, `Expected ${iata} -> ${icao} in AIRPORTS`);
+    assert.equal(resolveAirportTimeZone(ap), tz, `Expected timezone ${tz} for ${iata}`);
+  }
+  for (const [iata, icao, tz] of [
+    ['XSP', 'WSSL', 'Asia/Singapore'],
+    ['BWU', 'YSBK', 'Australia/Sydney'],
+  ]) {
+    assert.equal(AIRPORTS.some((a) => a.iata === iata), false, `${iata} should stay in PEER_ONLY_AIRPORTS`);
+    const ap = PEER_ONLY_AIRPORTS.find((a) => a.iata === iata);
+    assert.equal(ap?.icao, icao, `Expected ${iata} -> ${icao} in PEER_ONLY_AIRPORTS`);
+    assert.equal(resolveAirportTimeZone(ap), tz, `Expected timezone ${tz} for ${iata}`);
+  }
+  for (const code of ['XSP', 'JHB', 'RTM', 'EIN', 'BWU', 'HLA']) {
+    assert.ok(PEER_CORRIDOR_RUNWAYS[code]?.length >= 2, `Expected peer corridor runways for ${code}`);
+    assert.ok(getCorridorRunways(code)?.length >= 2, `Expected getCorridorRunways for ${code}`);
+  }
+
+  // 3. SIN live probe: JL35 (4,400 ft) & NH843 (6,850 ft) never produce bogus 28/27 runways
+  const sin = findAirportByCode('SIN');
+  const sin02L = AIRPORT_RUNWAYS.SIN.find((r) => r.id === '02L');
+  const sin02C = AIRPORT_RUNWAYS.SIN.find((r) => r.id === '02C');
+  const sinHdg = initialBearingDeg(sin02L.threshLat, sin02L.threshLon, sin02L.endLat, sin02L.endLon);
+  const sinArrPt = destPoint(sin02L.threshLat, sin02L.threshLon, (sinHdg + 180) % 360, 2.5);
+  const sinDepPt = destPoint(sin02C.endLat, sin02C.endLon, sinHdg, 1.5);
+  const jl35Pt = destPoint(sin.lat, sin.lon, 100, 12.0);
+  const nh843Pt = destPoint(sin.lat, sin.lon, 90, 15.0);
+  const sinClassified = classifyAirportAircraft(
+    [
+      { hex: 'sinarr', flight: 'SIA305', lat: sinArrPt.lat, lon: sinArrPt.lon, alt_baro: 800, baro_rate: -700, gs: 140, track: Math.round(sinHdg), category: 'A3' },
+      { hex: 'sindep', flight: 'SIA308', lat: sinDepPt.lat, lon: sinDepPt.lon, alt_baro: 1400, baro_rate: 1800, gs: 180, track: Math.round(sinHdg), category: 'A3' },
+      { hex: 'jl3500', flight: 'JAL35 ', lat: jl35Pt.lat, lon: jl35Pt.lon, alt_baro: 4400, baro_rate: -800, gs: 210, track: 280, category: 'A5' },
+      { hex: 'nh8430', flight: 'ANA843', lat: nh843Pt.lat, lon: nh843Pt.lon, alt_baro: 6850, baro_rate: -900, gs: 230, track: 270, category: 'A5' },
+    ],
+    sin
+  );
+  const sinQ = buildRunwayQueues(sinClassified, sin);
+  assert.deepEqual(sinQ.activeRunways.arrivals, ['02L']);
+  assert.deepEqual(sinQ.activeRunways.departures, ['02C']);
+  assert.equal(sinQ.arrivalQueue.some((a) => a.runwayId === '28' || a.runwayId === '27'), false);
+  // XSP peer climb is filtered out of SIN takingOff
+  const xsp = PEER_ONLY_AIRPORTS.find((a) => a.iata === 'XSP');
+  const xspDepPt = destPoint(xsp.lat, xsp.lon, 34, 1.2);
+  assert.equal(
+    classifyAirportAircraft(
+      [{ hex: 'xspdep', flight: 'FFM101', lat: xspDepPt.lat, lon: xspDepPt.lon, alt_baro: 800, baro_rate: 1200, gs: 140, track: 34, category: 'A2' }],
+      sin
+    ).takingOff.length,
+    0,
+    'Seletar XSP takeoff must not leak into SIN takingOff'
+  );
+
+  // 4. AMS live probe: TRA69V (11,200 ft) never blocks TRA67J (325 ft / 2.1 nm -> RWY 27 FINAL #1),
+  //    and arriving taxi-in TRA28Z (BRI->AMS) & TRA59F (LIS->AMS) stay out of DEP queue / validate cleanly
+  const ams = findAirportByCode('AMS');
+  const ams27 = AIRPORT_RUNWAYS.AMS.find((r) => r.id === '27');
+  const ams27Hdg = initialBearingDeg(ams27.threshLat, ams27.threshLon, ams27.endLat, ams27.endLon);
+  const tra67Pt = destPoint(ams27.threshLat, ams27.threshLon, (ams27Hdg + 180) % 360, 2.1);
+  const tra69Pt = destPoint(ams.lat, ams.lon, 250, 14.0);
+  const amsClassified = classifyAirportAircraft(
+    [
+      { hex: 'tra67j', flight: 'TRA67J', lat: tra67Pt.lat, lon: tra67Pt.lon, alt_baro: 325, baro_rate: -650, gs: 135, track: 267, category: 'A3' },
+      { hex: 'tra69v', flight: 'TRA69V', lat: tra69Pt.lat, lon: tra69Pt.lon, alt_baro: 11200, baro_rate: -1100, gs: 260, track: 80, category: 'A3' },
+      { hex: 'tra28z', flight: 'TRA28Z', lat: ams.lat + 0.002, lon: ams.lon, alt_baro: 'ground', gs: 12, track: 90, category: 'A3', arrIata: 'AMS', depIata: 'BRI' },
+      { hex: 'tra59f', flight: 'TRA59F', lat: ams.lat, lon: ams.lon + 0.004, alt_baro: 'ground', gs: 10, track: 180, category: 'A3', arrIata: 'AMS', depIata: 'LIS' },
+    ],
+    ams
+  );
+  const amsQ = buildRunwayQueues(amsClassified, ams);
+  assert.deepEqual(amsQ.activeRunways.arrivals, ['27']);
+  const tra67Q = amsQ.arrivalQueue.find((a) => a.hex === 'tra67j');
+  const tra69Q = amsQ.arrivalQueue.find((a) => a.hex === 'tra69v');
+  assert.equal(tra67Q?.runwayId, '27');
+  assert.equal(tra67Q?.queueLabel, 'FINAL #1');
+  assert.equal(tra69Q?.runwayId, null);
+  assert.equal(tra69Q?.queueLabel, 'INBOUND');
+  assert.equal(amsQ.departureQueue.some((a) => a.hex === 'tra28z' || a.hex === 'tra59f'), false);
+  assert.equal(amsClassified.ground.filter((a) => a.isArrivingTaxi).length, 2);
+
+  // RTM peer takeoff filtered out of AMS takingOff
+  const rtm = findAirportByCode('RTM');
+  const rtmDepPt = destPoint(rtm.lat, rtm.lon, 237, 1.5);
+  assert.equal(
+    classifyAirportAircraft(
+      [{ hex: 'rtmdep', flight: 'TRA202', lat: rtmDepPt.lat, lon: rtmDepPt.lon, alt_baro: 1500, baro_rate: 1600, gs: 175, track: 237, category: 'A3' }],
+      ams
+    ).takingOff.length,
+    0,
+    'Rotterdam RTM takeoff must not leak into AMS takingOff'
+  );
+
+  // 5. SYD live probe: QF107 lifting off 34L (1,675 ft, hdg 347°) is NOT blocked by CXA801 (7,400 ft) or QF143 (7,125 ft);
+  //    Bankstown GA P28A departing BWU is filtered out of SYD takingOff
+  const syd = findAirportByCode('SYD');
+  const syd34L = AIRPORT_RUNWAYS.SYD.find((r) => r.id === '34L');
+  const syd34LHdg = initialBearingDeg(syd34L.threshLat, syd34L.threshLon, syd34L.endLat, syd34L.endLon);
+  const qf107Pt = destPoint(syd34L.endLat, syd34L.endLon, syd34LHdg, 1.2);
+  const cxa801Pt = destPoint(syd.lat, syd.lon, 110, 10.0);
+  const qf143Pt = destPoint(syd.lat, syd.lon, 350, 14.0);
+  const bwu = PEER_ONLY_AIRPORTS.find((a) => a.iata === 'BWU');
+  const bwuDepPt = destPoint(bwu.lat, bwu.lon, 304, 1.0);
+  const sydClassified = classifyAirportAircraft(
+    [
+      { hex: 'qf1070', flight: 'QFA107', lat: qf107Pt.lat, lon: qf107Pt.lon, alt_baro: 1675, baro_rate: 1900, gs: 185, track: 347, category: 'A5' },
+      { hex: 'cxa801', flight: 'CXA801', lat: cxa801Pt.lat, lon: cxa801Pt.lon, alt_baro: 7400, baro_rate: 1600, gs: 250, track: 110, category: 'A4' },
+      { hex: 'qf1430', flight: 'QFA143', lat: qf143Pt.lat, lon: qf143Pt.lon, alt_baro: 7125, baro_rate: -900, gs: 230, track: 170, category: 'A3' },
+      { hex: 'bwuga1', flight: 'VH-ABC', lat: bwuDepPt.lat, lon: bwuDepPt.lon, alt_baro: 900, baro_rate: 700, gs: 95, track: 304, t: 'P28A', category: 'A1' },
+    ],
+    syd
+  );
+  assert.equal(sydClassified.takingOff.some((a) => a.hex === 'bwuga1'), false, 'Bankstown BWU P28A must not leak into SYD takingOff');
+  const sydQ = buildRunwayQueues(sydClassified, syd);
+  assert.deepEqual(sydQ.activeRunways.departures, ['34L']);
+  const qf107Q = sydQ.departureQueue.find((a) => a.hex === 'qf1070');
+  assert.equal(qf107Q?.runwayId, '34L');
+  assert.equal(qf107Q?.queueLabel, 'AIRBORNE');
+
+  // 6. JNB mapped runways (03L DEP / 03R ARR) work cleanly at 5,558 ft elevation AGL
+  const jnb = findAirportByCode('JNB');
+  const jnb03L = AIRPORT_RUNWAYS.JNB.find((r) => r.id === '03L');
+  const jnb03R = AIRPORT_RUNWAYS.JNB.find((r) => r.id === '03R');
+  const jnb03LHdg = initialBearingDeg(jnb03L.threshLat, jnb03L.threshLon, jnb03L.endLat, jnb03L.endLon);
+  const jnb03RHdg = initialBearingDeg(jnb03R.threshLat, jnb03R.threshLon, jnb03R.endLat, jnb03R.endLon);
+  const jnbDepPt = destPoint(jnb03L.endLat, jnb03L.endLon, jnb03LHdg, 1.5);
+  const jnbArrPt = destPoint(jnb03R.threshLat, jnb03R.threshLon, (jnb03RHdg + 180) % 360, 2.5);
+  const jnbClassified = classifyAirportAircraft(
+    [
+      { hex: 'jnbdep', flight: 'SAA203', lat: jnbDepPt.lat, lon: jnbDepPt.lon, alt_baro: jnb.elevationFt + 1200, baro_rate: 1800, gs: 185, track: Math.round(jnb03LHdg), category: 'A5' },
+      { hex: 'jnbarr', flight: 'SAA204', lat: jnbArrPt.lat, lon: jnbArrPt.lon, alt_baro: jnb.elevationFt + 800, baro_rate: -750, gs: 145, track: Math.round(jnb03RHdg), category: 'A3' },
+    ],
+    jnb
+  );
+  const jnbQ = buildRunwayQueues(jnbClassified, jnb);
+  assert.deepEqual(jnbQ.activeRunways, { departures: ['03L'], arrivals: ['03R'] });
+  assert.equal(jnbQ.arrivalQueue[0]?.runwayId, '03R');
+  assert.equal(jnbQ.arrivalQueue[0]?.queueLabel, 'FINAL #1');
+
+  // 7. Unmapped airport virtual runway voting AGL gate & holdingShort disabled
+  const aus = findAirportByCode('AUS');
+  const ausArrLowPt = destPoint(aus.lat, aus.lon, 87, 2.1);
+  const ausArrHighPt = destPoint(aus.lat, aus.lon, 260, 12.0);
+  const ausDepLowPt = destPoint(aus.lat, aus.lon, 347, 2.0);
+  const ausDepHighPt = destPoint(aus.lat, aus.lon, 110, 9.0);
+  const ausArrHighOppPt = destPoint(aus.lat, aus.lon, 350, 13.0);
+  const ausTaxi1Pt = destPoint(aus.lat, aus.lon, 90, 0.2);
+  const ausTaxi2Pt = destPoint(aus.lat, aus.lon, 180, 0.3);
+  const ausClassified = classifyAirportAircraft(
+    [
+      { hex: 'vlowar', flight: 'TRA67J', lat: ausArrLowPt.lat, lon: ausArrLowPt.lon, alt_baro: 325, baro_rate: -650, gs: 135, track: 267, category: 'A3' },
+      { hex: 'vhiarr', flight: 'TRA69V', lat: ausArrHighPt.lat, lon: ausArrHighPt.lon, alt_baro: 11200, baro_rate: -1100, gs: 260, track: 80, category: 'A3' },
+      { hex: 'vlowdp', flight: 'QFA107', lat: ausDepLowPt.lat, lon: ausDepLowPt.lon, alt_baro: 1675, baro_rate: 1900, gs: 185, track: 347, category: 'A5' },
+      { hex: 'vhidep', flight: 'CXA801', lat: ausDepHighPt.lat, lon: ausDepHighPt.lon, alt_baro: 7400, baro_rate: 1600, gs: 250, track: 110, category: 'A4' },
+      { hex: 'vhiopp', flight: 'QFA143', lat: ausArrHighOppPt.lat, lon: ausArrHighOppPt.lon, alt_baro: 7125, baro_rate: -900, gs: 230, track: 170, category: 'A3' },
+      { hex: 'vtax01', flight: 'SWA28Z', lat: ausTaxi1Pt.lat, lon: ausTaxi1Pt.lon, alt_baro: 'ground', gs: 12, track: 90, category: 'A3' },
+      { hex: 'vtax02', flight: 'SWA59F', lat: ausTaxi2Pt.lat, lon: ausTaxi2Pt.lon, alt_baro: 'ground', gs: 10, track: 180, category: 'A3' },
+    ],
+    aus
+  );
+  const ausQ = buildRunwayQueues(ausClassified, aus);
+  assert.deepEqual(ausQ.activeRunways.arrivals, ['27']);
+  assert.deepEqual(ausQ.activeRunways.departures, ['35']);
+  assert.equal(ausQ.arrivalQueue.find((a) => a.hex === 'vlowar')?.runwayId, '27');
+  assert.equal(ausQ.arrivalQueue.find((a) => a.hex === 'vlowar')?.queueLabel, 'FINAL #1');
+  assert.equal(ausQ.arrivalQueue.find((a) => a.hex === 'vhiarr')?.runwayId, null);
+  assert.equal(ausQ.arrivalQueue.find((a) => a.hex === 'vhiarr')?.queueLabel, 'INBOUND');
+  assert.equal(ausQ.arrivalQueue.find((a) => a.hex === 'vhiopp')?.runwayId, null);
+  assert.equal(ausQ.departureQueue.find((a) => a.hex === 'vlowdp')?.runwayId, '35');
+  // Unmapped center distance (0.2 / 0.3 nm) must NEVER set holdingShort=true or NEXT #1
+  for (const hex of ['vtax01', 'vtax02']) {
+    const t = ausQ.departureQueue.find((a) => a.hex === hex);
+    assert.equal(t?.holdingShort, false, `${hex} must not be marked holdingShort on unmapped airport`);
+    assert.notEqual(t?.queueLabel, 'NEXT #1', `${hex} must not be labeled NEXT #1 on unmapped airport`);
+  }
+  const lax = findAirportByCode('LAX');
+  const arrivingUnmappedRoute = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: lax, destination: aus },
+    liveAdsb: { lat: ausTaxi1Pt.lat, lon: ausTaxi1Pt.lon, altFt: 0, onGround: true, groundSpeedKt: 12 },
+    context: { airportIata: 'AUS', phase: 'taxiing', holdingShort: ausQ.departureQueue.find((a) => a.hex === 'vtax01')?.holdingShort },
+  });
+  assert.equal(arrivingUnmappedRoute.routeStatus, 'verified_static', 'Unmapped taxi-in arrival route must not be rejected as stale');
+
+  // High-elevation unmapped airport (DEN 5,434 ft) evaluates virtual vote altitude gates AGL
+  const den = findAirportByCode('DEN');
+  const denLowPt = destPoint(den.lat, den.lon, 170, 2.0);
+  const denHighPt = destPoint(den.lat, den.lon, 350, 12.0);
+  const denQ = buildRunwayQueues(
+    classifyAirportAircraft(
+      [
+        { hex: 'denlow', flight: 'UAL101', lat: denLowPt.lat, lon: denLowPt.lon, alt_baro: den.elevationFt + 325, baro_rate: -650, gs: 138, track: 350, category: 'A3' },
+        { hex: 'denhi1', flight: 'UAL102', lat: denHighPt.lat, lon: denHighPt.lon, alt_baro: den.elevationFt + 5500, baro_rate: -1100, gs: 250, track: 170, category: 'A3' },
+      ],
+      den
+    ),
+    den
+  );
+  assert.deepEqual(denQ.activeRunways.arrivals, ['35'], 'DEN +325 ft AGL arrival must win virtual vote over +5,500 ft AGL arrival');
+  assert.equal(denQ.arrivalQueue.find((a) => a.hex === 'denlow')?.runwayId, '35');
+  assert.equal(denQ.arrivalQueue.find((a) => a.hex === 'denhi1')?.runwayId, null);
+});

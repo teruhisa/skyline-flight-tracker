@@ -106,6 +106,7 @@ export const AIRPORTS = Object.freeze([
   { iata: 'SIN', icao: 'WSSS', name: 'Singapore Changi', city: 'Singapore', country: 'SG', lat: 1.3644, lon: 103.9915 },
   { iata: 'BKK', icao: 'VTBS', name: 'Suvarnabhumi Airport', city: 'Bangkok', country: 'TH', lat: 13.6900, lon: 100.7501 },
   { iata: 'KUL', icao: 'WMKK', name: 'Kuala Lumpur International', city: 'Kuala Lumpur', country: 'MY', lat: 2.7456, lon: 101.7072 },
+  { iata: 'JHB', icao: 'WMKJ', name: 'Senai International Airport', city: 'Johor Bahru', country: 'MY', lat: 1.6413, lon: 103.6696 },
   { iata: 'MNL', icao: 'RPLL', name: 'Ninoy Aquino International', city: 'Manila', country: 'PH', lat: 14.5086, lon: 121.0194 },
   { iata: 'SGN', icao: 'VVTS', name: 'Tan Son Nhat International', city: 'Ho Chi Minh City', country: 'VN', lat: 10.8188, lon: 106.6519 },
   { iata: 'HAN', icao: 'VVNB', name: 'Noi Bai International', city: 'Hanoi', country: 'VN', lat: 21.2212, lon: 105.8072 },
@@ -130,6 +131,8 @@ export const AIRPORTS = Object.freeze([
   { iata: 'CDG', icao: 'LFPG', name: 'Paris Charles de Gaulle', city: 'Paris', country: 'FR', lat: 49.0097, lon: 2.5479 },
   { iata: 'ORY', icao: 'LFPO', name: 'Paris Orly', city: 'Paris', country: 'FR', lat: 48.7262, lon: 2.3652 },
   { iata: 'AMS', icao: 'EHAM', name: 'Amsterdam Schiphol', city: 'Amsterdam', country: 'NL', lat: 52.3105, lon: 4.7683 },
+  { iata: 'RTM', icao: 'EHRD', name: 'Rotterdam The Hague Airport', city: 'Rotterdam', country: 'NL', lat: 51.9569, lon: 4.4372 },
+  { iata: 'EIN', icao: 'EHEH', name: 'Eindhoven Airport', city: 'Eindhoven', country: 'NL', lat: 51.4501, lon: 5.3745 },
   { iata: 'FRA', icao: 'EDDF', name: 'Frankfurt Airport', city: 'Frankfurt', country: 'DE', lat: 50.0379, lon: 8.5622 },
   { iata: 'MUC', icao: 'EDDM', name: 'Munich Airport', city: 'Munich', country: 'DE', lat: 48.3537, lon: 11.7750 },
   { iata: 'BER', icao: 'EDDB', name: 'Berlin Brandenburg', city: 'Berlin', country: 'DE', lat: 52.3667, lon: 13.5033 },
@@ -239,4 +242,6 @@ export const AIRPORTS = Object.freeze([
  */
 export const PEER_ONLY_AIRPORTS = Object.freeze([
   { iata: 'LBG', icao: 'LFPB', name: 'Paris-Le Bourget', city: 'Paris', country: 'FR', lat: 48.9694, lon: 2.4414 },
+  { iata: 'XSP', icao: 'WSSL', name: 'Seletar Airport', city: 'Singapore', country: 'SG', lat: 1.4169, lon: 103.8679 },
+  { iata: 'BWU', icao: 'YSBK', name: 'Sydney Bankstown Airport', city: 'Sydney', country: 'AU', lat: -33.9244, lon: 150.9883 },
 ]);

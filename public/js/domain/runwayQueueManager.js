@@ -319,6 +319,24 @@ function computeCorridorVoteWeight(ac, runway, isApproach, airport = null) {
   return 1;
 }
 
+function computeVirtualVoteWeight(ac, isApproach, airport = null) {
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+  const hasAlt = altAglFt !== null;
+  const distNm = Number.isFinite(ac.distanceNm) ? ac.distanceNm : 99;
+  if (isApproach) {
+    if (hasAlt && altAglFt > MAX_APPROACH_ASSIGN_ALT_FT) return 0;
+    if (!hasAlt) return 1;
+    if (distNm <= 6 && altAglFt <= 2500) return 3;
+    if (distNm <= 12 && altAglFt <= 4000) return 2;
+    return 1;
+  }
+  if (hasAlt && altAglFt > MAX_DEP_VOTE_ALT_FT) return 0;
+  if (!hasAlt) return 1;
+  if (altAglFt <= 1800 && distNm <= 3.5) return 3;
+  if (altAglFt <= 3500) return 2;
+  return 1;
+}
+
 /**
  * Elects a single physically coherent airfield flow (no mutually opposing runways >= 135° apart)
  * using parallel-heading cluster weight so noise votes cannot poison taxi/departure assignment.
@@ -564,7 +582,9 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     const initial = assignRunwayForAircraft(ac, airport, runways);
     if (initial.runwayId) {
       const rwy = runwayById.get(initial.runwayId);
-      const weight = rwy ? computeCorridorVoteWeight(ac, rwy, false, airport) : 1;
+      const weight = rwy
+        ? computeCorridorVoteWeight(ac, rwy, false, airport)
+        : computeVirtualVoteWeight(ac, false, airport);
       if (weight > 0) depWeights.set(initial.runwayId, (depWeights.get(initial.runwayId) || 0) + weight);
     }
     return { ac, initial };
@@ -574,7 +594,9 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     const initial = assignRunwayForAircraft(ac, airport, runways);
     if (initial.runwayId) {
       const rwy = runwayById.get(initial.runwayId);
-      const weight = rwy ? computeCorridorVoteWeight(ac, rwy, true, airport) : 1;
+      const weight = rwy
+        ? computeCorridorVoteWeight(ac, rwy, true, airport)
+        : computeVirtualVoteWeight(ac, true, airport);
       if (weight > 0) arrWeights.set(initial.runwayId, (arrWeights.get(initial.runwayId) || 0) + weight);
     }
     return { ac, initial };
@@ -715,7 +737,8 @@ export function buildRunwayQueues(classifiedActivity, airport) {
       activeArrIds,
       airborneAnchorHeadings
     );
-    const holdingShort = distToThreshNm !== null && distToThreshNm <= LINEUP_LOCK_MAX_ALONG_NM;
+    const holdingShort =
+      runways.length > 0 && distToThreshNm !== null && distToThreshNm <= LINEUP_LOCK_MAX_ALONG_NM;
     departureTaxiing.push({ ...ac, runwayId, distToThreshNm, holdingShort });
   }
 
@@ -751,7 +774,8 @@ export function buildRunwayQueues(classifiedActivity, airport) {
         activeArrIds,
         coherentTaxiHeadings
       );
-      const holdingShort = distToThreshNm !== null && distToThreshNm <= LINEUP_LOCK_MAX_ALONG_NM;
+      const holdingShort =
+        runways.length > 0 && distToThreshNm !== null && distToThreshNm <= LINEUP_LOCK_MAX_ALONG_NM;
       return { ...ac, runwayId, distToThreshNm, holdingShort };
     });
   }

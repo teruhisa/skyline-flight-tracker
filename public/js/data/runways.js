@@ -107,11 +107,48 @@ export const AIRPORT_RUNWAYS = Object.freeze({
     { id: '02', headingDeg: 18, threshLat: 48.7175, threshLon: 2.3767, endLat: 48.7380, endLon: 2.3870, role: 'both' },
     { id: '20', headingDeg: 198, threshLat: 48.7380, threshLon: 2.3870, endLat: 48.7175, endLon: 2.3767, role: 'both' },
   ],
+  SIN: [
+    { id: '02L', headingDeg: 23, threshLat: 1.3490, threshLon: 103.9774, endLat: 1.3822, endLon: 103.9915, role: 'arrival' },
+    { id: '20R', headingDeg: 203, threshLat: 1.3822, threshLon: 103.9915, endLat: 1.3490, endLon: 103.9774, role: 'arrival' },
+    { id: '02C', headingDeg: 23, threshLat: 1.3288, threshLon: 103.9850, endLat: 1.3620, endLon: 103.9990, role: 'departure' },
+    { id: '20C', headingDeg: 203, threshLat: 1.3620, threshLon: 103.9990, endLat: 1.3288, endLon: 103.9850, role: 'departure' },
+    { id: '02R', headingDeg: 23, threshLat: 1.3224, threshLon: 103.9998, endLat: 1.3557, endLon: 104.0139, role: 'both' },
+    { id: '20L', headingDeg: 203, threshLat: 1.3557, threshLon: 104.0139, endLat: 1.3224, endLon: 103.9998, role: 'both' },
+  ],
+  AMS: [
+    { id: '18R', headingDeg: 183, threshLat: 52.3602, threshLon: 4.7117, endLat: 52.3286, endLon: 4.7088, role: 'arrival' },
+    { id: '36L', headingDeg: 3, threshLat: 52.3286, threshLon: 4.7088, endLat: 52.3602, endLon: 4.7117, role: 'departure' },
+    { id: '18C', headingDeg: 183, threshLat: 52.3314, threshLon: 4.7400, endLat: 52.3058, endLon: 4.7377, role: 'both' },
+    { id: '36C', headingDeg: 3, threshLat: 52.3058, threshLon: 4.7377, endLat: 52.3314, endLon: 4.7400, role: 'both' },
+    { id: '18L', headingDeg: 183, threshLat: 52.3162, threshLon: 4.7797, endLat: 52.2908, endLon: 4.7773, role: 'departure' },
+    { id: '36R', headingDeg: 3, threshLat: 52.2908, threshLon: 4.7773, endLat: 52.3162, endLon: 4.7797, role: 'arrival' },
+    { id: '06', headingDeg: 58, threshLat: 52.2891, threshLon: 4.7373, endLat: 52.3046, endLon: 4.7775, role: 'arrival' },
+    { id: '24', headingDeg: 238, threshLat: 52.3046, threshLon: 4.7775, endLat: 52.2891, endLon: 4.7373, role: 'departure' },
+    { id: '09', headingDeg: 87, threshLat: 52.3167, threshLon: 4.7477, endLat: 52.3184, endLon: 4.7969, role: 'departure' },
+    { id: '27', headingDeg: 267, threshLat: 52.3184, threshLon: 4.7969, endLat: 52.3167, endLon: 4.7477, role: 'arrival' },
+    { id: '04', headingDeg: 41, threshLat: 52.3004, threshLon: 4.7835, endLat: 52.3140, endLon: 4.8030, role: 'both' },
+    { id: '22', headingDeg: 221, threshLat: 52.3140, threshLon: 4.8030, endLat: 52.3004, endLon: 4.7835, role: 'both' },
+  ],
+  SYD: [
+    { id: '16R', headingDeg: 168, threshLat: -33.9301, threshLon: 151.1718, endLat: -33.9643, endLon: 151.1807, role: 'both' },
+    { id: '34L', headingDeg: 348, threshLat: -33.9643, threshLon: 151.1807, endLat: -33.9301, endLon: 151.1718, role: 'both' },
+    { id: '16L', headingDeg: 168, threshLat: -33.9517, threshLon: 151.1888, endLat: -33.9708, endLon: 151.1938, role: 'both' },
+    { id: '34R', headingDeg: 348, threshLat: -33.9708, threshLon: 151.1938, endLat: -33.9517, endLon: 151.1888, role: 'both' },
+    { id: '07', headingDeg: 74, threshLat: -33.9438, threshLon: 151.1636, endLat: -33.9378, endLon: 151.1889, role: 'both' },
+    { id: '25', headingDeg: 254, threshLat: -33.9378, threshLon: 151.1889, endLat: -33.9438, endLon: 151.1636, role: 'both' },
+  ],
+  JNB: [
+    { id: '03L', headingDeg: 16, threshLat: -26.1465, threshLon: 28.2343, endLat: -26.1118, endLon: 28.2450, role: 'departure' },
+    { id: '21R', headingDeg: 196, threshLat: -26.1118, threshLon: 28.2450, endLat: -26.1465, endLon: 28.2343, role: 'departure' },
+    { id: '03R', headingDeg: 15, threshLat: -26.1648, threshLon: 28.2482, endLat: -26.1352, endLon: 28.2573, role: 'arrival' },
+    { id: '21L', headingDeg: 195, threshLat: -26.1352, threshLon: 28.2573, endLat: -26.1648, endLon: 28.2482, role: 'arrival' },
+  ],
 });
 
 /**
- * Extended-centerline corridor geometry for secondary multi-airport metro peers (LBG, HPN, TEB, ISP)
- * so peer-traffic filtering covers CDG/ORY/LBG and JFK/LGA/EWR/HPN/TEB/ISP without altering AIRPORT_RUNWAYS UI state.
+ * Extended-centerline corridor geometry for secondary multi-airport metro peers (LBG, HPN, TEB,
+ * ISP, XSP, JHB, RTM, EIN, BWU, HLA) so peer-traffic filtering covers global hubs without altering
+ * AIRPORT_RUNWAYS UI state.
  */
 export const PEER_CORRIDOR_RUNWAYS = Object.freeze({
   LBG: [
@@ -139,6 +176,34 @@ export const PEER_CORRIDOR_RUNWAYS = Object.freeze({
     { id: '24', headingDeg: 227, threshLat: 40.8013, threshLon: -73.0945, endLat: 40.7887, endLon: -73.1125 },
     { id: '15R', headingDeg: 133, threshLat: 40.8013, threshLon: -73.1073, endLat: 40.7921, endLon: -73.0941 },
     { id: '33L', headingDeg: 313, threshLat: 40.7921, threshLon: -73.0941, endLat: 40.8013, endLon: -73.1073 },
+  ],
+  XSP: [
+    { id: '03', headingDeg: 34, threshLat: 1.4104, threshLon: 103.8630, endLat: 1.4225, endLon: 103.8710 },
+    { id: '21', headingDeg: 214, threshLat: 1.4225, threshLon: 103.8710, endLat: 1.4104, endLon: 103.8630 },
+  ],
+  JHB: [
+    { id: '16', headingDeg: 160, threshLat: 1.6555, threshLon: 103.6639, endLat: 1.6233, endLon: 103.6756 },
+    { id: '34', headingDeg: 340, threshLat: 1.6233, threshLon: 103.6756, endLat: 1.6555, endLon: 103.6639 },
+  ],
+  RTM: [
+    { id: '06', headingDeg: 57, threshLat: 51.9531, threshLon: 4.4307, endLat: 51.9619, endLon: 4.4527 },
+    { id: '24', headingDeg: 237, threshLat: 51.9619, threshLon: 4.4527, endLat: 51.9531, endLon: 4.4307 },
+  ],
+  EIN: [
+    { id: '03', headingDeg: 34, threshLat: 51.4407, threshLon: 5.3642, endLat: 51.4594, endLon: 5.3847 },
+    { id: '21', headingDeg: 214, threshLat: 51.4594, threshLon: 5.3847, endLat: 51.4407, endLon: 5.3642 },
+  ],
+  BWU: [
+    { id: '11C', headingDeg: 124, threshLat: -33.9204, threshLon: 150.9851, endLat: -33.9264, endLon: 150.9959 },
+    { id: '29C', headingDeg: 304, threshLat: -33.9264, threshLon: 150.9959, endLat: -33.9204, endLon: 150.9851 },
+    { id: '11L', headingDeg: 124, threshLat: -33.9201, threshLon: 150.9866, endLat: -33.9257, endLon: 150.9965 },
+    { id: '29R', headingDeg: 304, threshLat: -33.9257, threshLon: 150.9965, endLat: -33.9201, endLon: 150.9866 },
+    { id: '11R', headingDeg: 124, threshLat: -33.9216, threshLon: 150.9852, endLat: -33.9268, endLon: 150.9945 },
+    { id: '29L', headingDeg: 304, threshLat: -33.9268, threshLon: 150.9945, endLat: -33.9216, endLon: 150.9852 },
+  ],
+  HLA: [
+    { id: '07', headingDeg: 46, threshLat: -25.9483, threshLon: 27.9154, endLat: -25.9299, endLon: 27.9369 },
+    { id: '25', headingDeg: 226, threshLat: -25.9299, threshLon: 27.9369, endLat: -25.9483, endLon: 27.9154 },
   ],
 });
 
