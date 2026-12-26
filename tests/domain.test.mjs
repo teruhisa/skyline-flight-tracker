@@ -17,7 +17,11 @@ import {
   findPrimaryAirport,
   searchAirports,
 } from '../public/js/domain/airportLocator.js';
-import { normalizeFlightDate, parseFlightCode } from '../public/js/domain/flightCodeParser.js';
+import {
+  isFlightDateWithinLiveWindow,
+  normalizeFlightDate,
+  parseFlightCode,
+} from '../public/js/domain/flightCodeParser.js';
 import {
   classifyAirportAircraft,
   filterAirportActivity,
@@ -1959,4 +1963,271 @@ test('routeValidator (QA-003): rejects neighboring metro airport routes (OAK/SJC
   assert.equal(isRouteConsistentWithPosition(sfo, ewr, sfoClimbingHighOverOak, {}), true);
   const parkedUnmappedSpoke = { lat: 39.0, lon: -120.5, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
   assert.equal(isRouteConsistentWithPosition(sfo, { iata: 'ZXY', lat: null, lon: null }, parkedUnmappedSpoke, {}), true);
+});
+
+test('QA-004: future-dated manual flights isolate from today ADS-B radar, AirLabs status, tail reg, and NOW weather', () => {
+  const sfo = findAirportByCode('SFO');
+  const mia = findAirportByCode('MIA');
+  const atl = findAirportByCode('ATL');
+  const nowMs = Date.parse('2026-12-26T06:13:53Z'); // 2026-12-25 22:13 PST
+
+  // Live window helper boundaries (±36h around UTC noon)
+  assert.equal(isFlightDateWithinLiveWindow('2026-12-25', nowMs), true);
+  assert.equal(isFlightDateWithinLiveWindow('2026-12-26', nowMs), true);
+  assert.equal(isFlightDateWithinLiveWindow('2026-12-27', nowMs), true);
+  assert.equal(isFlightDateWithinLiveWindow('2026-12-28', nowMs), false);
+  assert.equal(isFlightDateWithinLiveWindow('2027-01-15', nowMs), false);
+  assert.equal(isFlightDateWithinLiveWindow('2026-12-23', nowMs), false);
+  assert.equal(isFlightDateWithinLiveWindow(undefined, nowMs), true);
+
+  const liveSfoActivity = classifyAirportAircraft(
+    [
+      {
+        hex: 'a14300',
+        flight: 'AAL1430 ',
+        r: 'N172US',
+        lat: 37.611,
+        lon: -122.377,
+        alt_baro: 'ground',
+        baro_rate: 0,
+        gs: 11,
+        track: 24,
+        t: 'A321',
+        category: 'A3',
+      },
+      {
+        hex: 'a21800',
+        flight: 'UAL2180 ',
+        r: 'N77518',
+        lat: 37.68,
+        lon: -122.45,
+        alt_baro: 9175,
+        baro_rate: 1800,
+        gs: 280,
+        track: 300,
+        t: 'B738',
+        category: 'A3',
+      },
+    ],
+    sfo
+  );
+
+  const todayWeather = {
+    current: { time: '2026-12-25T22:00', tempC: 11, weatherCode: 3, windKt: 9, gustKt: 11, windDirDeg: 290, visibilityM: 16000 },
+    hourly: [
+      { time: '2026-12-25T22:00', tempC: 11, precipProb: 10, weatherCode: 3, windKt: 9, gustKt: 11, windDirDeg: 290, visibilityM: 16000 },
+    ],
+    sunsets: ['2026-12-25T16:56'],
+  };
+
+  // 1. AA1430 saved for 2027-01-15 must ignore live SFO taxiing AA1430, stale liveAdsb, stale AirLabs schedule, GPS, and NOW weather
+  const futureAa1430 = {
+    id: 'flt_AA1430_2027-01-15',
+    flightCode: 'AA1430',
+    icaoCode: 'AAL1430',
+    airlineName: 'American Airlines',
+    isUnited: false,
+    date: '2027-01-15',
+    origin: sfo,
+    destination: mia,
+    departureIso: '2026-12-25T22:30:00Z',
+    arrivalIso: '2026-12-26T04:15:00Z',
+    schedule: {
+      provider: 'airlabs',
+      status: 'en-route',
+      registration: 'N172US',
+      aircraftType: 'A321',
+      departureTime: '2026-12-25T22:30:00Z',
+      arrivalTime: '2026-12-26T04:15:00Z',
+    },
+    liveAdsb: {
+      hex: 'a14300',
+      callsign: 'AAL1430',
+      registration: 'N172US',
+      aircraftType: 'A321',
+      phase: 'taxiing',
+      lat: 37.611,
+      lon: -122.377,
+      altFt: 0,
+      groundSpeedKt: 11,
+      onGround: true,
+      updatedAt: new Date(nowMs).toISOString(),
+    },
+  };
+  const futureAaVm = buildFlightDetailViewModel(
+    futureAa1430,
+    {
+      airportActivity: liveSfoActivity,
+      airportUpdatedAt: new Date(nowMs).toISOString(),
+      gpsFix: { lat: 37.62, lon: -122.38, altFt: 15, groundSpeedKt: 0, updatedAt: new Date(nowMs).toISOString() },
+      gpsWatchActive: true,
+      destinationWeatherByIata: { MIA: { data: todayWeather, loading: false } },
+    },
+    nowMs
+  );
+  assert.equal(futureAaVm.position, null, 'Future AA1430 must stay in Standby with no live/GPS position');
+  assert.equal(futureAaVm.displayStatus, 'Tracked', 'Future AA1430 must never render Taxiing/en-route');
+  assert.equal(futureAaVm.verticalRateFpm, null);
+  assert.equal(futureAaVm.aircraftType, null);
+  assert.equal(futureAaVm.schedule, null, 'Stale AirLabs schedule must be stripped on future flight');
+  assert.equal(futureAaVm.route.departureIso, null);
+  assert.equal(futureAaVm.route.arrivalIso, null);
+  assert.equal(futureAaVm.inflightTools.gpsActive, false);
+  assert.equal(futureAaVm.briefing.airframe.clockLabel, 'ACFT');
+  assert.equal(futureAaVm.briefing.airframe.regLabel, 'SCHED');
+  assert.equal(futureAaVm.briefing.weather.clockLabel, 'SCHED');
+  assert.equal(futureAaVm.briefing.weather.available, false);
+  assert.equal(futureAaVm.briefing.weather.tempDisplay, '—');
+  assert.equal(futureAaVm.briefing.weather.cond, 'Forecast pending');
+
+  // 2. UA2180 saved for 2027-01-15 must ignore climbing SFO UA2180 (9,175 ft) and global United Wi-Fi telemetry
+  const futureUa2180Vm = buildFlightDetailViewModel(
+    {
+      id: 'flt_UA2180_2027-01-15',
+      flightCode: 'UA2180',
+      icaoCode: 'UAL2180',
+      airlineName: 'United Airlines',
+      isUnited: true,
+      date: '2027-01-15',
+      origin: sfo,
+      destination: mia,
+    },
+    {
+      airportActivity: liveSfoActivity,
+      airportUpdatedAt: new Date(nowMs).toISOString(),
+      lastUnitedTelemetry: {
+        flightCode: 'UA2180',
+        lat: 39.2,
+        lon: -110.4,
+        altFt: 35000,
+        capturedAt: new Date(nowMs).toISOString(),
+      },
+    },
+    nowMs
+  );
+  assert.equal(futureUa2180Vm.position, null);
+  assert.equal(futureUa2180Vm.displayStatus, 'Tracked');
+  assert.equal(futureUa2180Vm.briefing.airframe.regLabel, 'SCHED');
+
+  // Verify per-flight unitedTelemetryByFlight on today's ID never bleeds onto a future date's ID
+  const futureUaCrossDateVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_UA2180_2027-01-15',
+      flightCode: 'UA2180',
+      isUnited: true,
+      date: '2027-01-15',
+      origin: sfo,
+      destination: mia,
+    },
+    {
+      unitedTelemetryByFlight: {
+        'flt_UA2180_2026-12-25': {
+          flightCode: 'UA2180',
+          lat: 39.2,
+          lon: -110.4,
+          altFt: 35000,
+          capturedAt: new Date(nowMs).toISOString(),
+        },
+      },
+    },
+    nowMs
+  );
+  assert.equal(futureUaCrossDateVm.position, null);
+
+  // 3. DL400 saved for 2026-12-28 (2-3 days away) must NOT render LIVE badge or NOW 32°F current weather
+  const freezingTodayWx = {
+    current: { time: '2026-12-25T22:00', tempC: 0, weatherCode: 3, windKt: 8, gustKt: 10, windDirDeg: 350 },
+    hourly: [],
+    sunsets: ['2026-12-25T17:34'],
+  };
+  const dl400Vm = buildFlightDetailViewModel(
+    {
+      id: 'flt_DL400_2026-12-28',
+      flightCode: 'DL400',
+      icaoCode: 'DAL400',
+      date: '2026-12-28',
+      origin: sfo,
+      destination: atl,
+    },
+    {
+      destinationWeatherByIata: { ATL: { data: freezingTodayWx, loading: false } },
+    },
+    nowMs
+  );
+  assert.equal(dl400Vm.briefing.airframe.regLabel, 'SCHED');
+  assert.equal(dl400Vm.briefing.weather.clockLabel, 'SCHED');
+  assert.equal(dl400Vm.briefing.weather.tempDisplay, '—');
+  assert.equal(dl400Vm.briefing.weather.cond, 'Forecast pending');
+  assert.equal(dl400Vm.briefing.weather.available, false);
+  assert.equal(
+    interpretArrivalWeather(freezingTodayWx, null, 'America/New_York', 'F', { allowCurrentFallback: false }),
+    null
+  );
+
+  // 4. Future date-scoped AviationStack schedule with matching arrival hourly forecast is preserved cleanly
+  const forecastWx = {
+    current: { time: '2026-12-25T22:00', tempC: 0, weatherCode: 3 },
+    hourly: [
+      { time: '2026-12-28T16:00', tempC: 12, precipProb: 15, weatherCode: 0, windKt: 7, gustKt: 10, windDirDeg: 220, visibilityM: 16000 },
+    ],
+    sunsets: ['2026-12-28T17:36'],
+  };
+  const schedFutureVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_DL400_2026-12-28',
+      flightCode: 'DL400',
+      date: '2026-12-28',
+      origin: sfo,
+      destination: atl,
+      departureIso: '2026-12-28T16:00:00Z',
+      arrivalIso: '2026-12-28T21:10:00Z', // 16:10 EST
+      schedule: { provider: 'aviationstack', status: 'scheduled', aircraftType: 'B752' },
+    },
+    { destinationWeatherByIata: { ATL: { data: forecastWx, loading: false } } },
+    nowMs
+  );
+  assert.equal(schedFutureVm.schedule.provider, 'aviationstack');
+  assert.equal(schedFutureVm.displayStatus, 'scheduled');
+  assert.equal(schedFutureVm.position.source, 'ESTIMATED');
+  assert.equal(schedFutureVm.position.sourceLabel, 'Scheduled');
+  assert.equal(schedFutureVm.briefing.airframe.regLabel, 'B752');
+  assert.equal(schedFutureVm.briefing.weather.clockLabel, '16:10');
+  assert.equal(schedFutureVm.briefing.weather.tempDisplay, '54°F');
+
+  // 5. Future flight with unknown destination uses STANDBY / SCHED (never LIVE)
+  const futureNoDestVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_ZZ999_2027-01-15',
+      flightCode: 'ZZ999',
+      date: '2027-01-15',
+      origin: null,
+      destination: null,
+    },
+    { airportActivity: liveSfoActivity },
+    nowMs
+  );
+  assert.equal(futureNoDestVm.simplifiedRoute.originIata, 'SCHED');
+  assert.equal(futureNoDestVm.simplifiedRoute.anchorLabel, 'SCHEDULED');
+  assert.equal(futureNoDestVm.simplifiedRoute.statusPillLabel, 'STANDBY');
+  assert.equal(futureNoDestVm.simplifiedRoute.isScheduled, true);
+  assert.equal(futureNoDestVm.simplifiedRoute.airframeReg, 'SCHED');
+  assert.equal(futureNoDestVm.simplifiedRoute.telemetryLine, 'Scheduled · Standby');
+
+  // 6. Control: same-day AA1430 (2026-12-25) STILL matches live SFO ADS-B radar
+  const todayAaVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_AA1430_2026-12-25',
+      flightCode: 'AA1430',
+      icaoCode: 'AAL1430',
+      date: '2026-12-25',
+      origin: sfo,
+      destination: mia,
+    },
+    { airportActivity: liveSfoActivity, airportUpdatedAt: new Date(nowMs).toISOString() },
+    nowMs
+  );
+  assert.equal(todayAaVm.position.source, 'LIVE_ADSB');
+  assert.equal(todayAaVm.displayStatus, 'Taxiing');
+  assert.equal(todayAaVm.briefing.airframe.clockLabel, 'TAXI');
+  assert.equal(todayAaVm.briefing.airframe.regLabel, 'N172US');
 });

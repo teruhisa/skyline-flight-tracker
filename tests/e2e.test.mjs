@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createAppServer } from '../server/dev.mjs';
 import { clearAdsbCache } from '../functions/api/_shared/adsbClient.js';
 import { createMockFetch } from './helpers/mockFetch.mjs';
-import { launchHeadlessChrome } from './helpers/cdpClient.mjs';
+import { FIXED_E2E_EPOCH_MS, launchHeadlessChrome } from './helpers/cdpClient.mjs';
 
 test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states with zero runtime errors', async () => {
   clearAdsbCache();
@@ -13,6 +13,7 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       GOOGLE_CLIENT_ID: '',
       AVIATIONSTACK_KEY: '',
       AIRLABS_KEY: 'TEST_KEY',
+      NOW_MS: FIXED_E2E_EPOCH_MS,
       FETCH_FN: createMockFetch(),
     },
   });

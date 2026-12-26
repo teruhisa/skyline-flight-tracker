@@ -370,9 +370,11 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
   const isSimplified = Boolean(!vm.hasKnownDestination && vm.simplifiedRoute);
   const sr = vm.simplifiedRoute;
   const headerRouteText = isSimplified
-    ? sr.originIata && sr.originIata !== 'LIVE'
+    ? sr.originIata && sr.originIata !== 'LIVE' && sr.originIata !== 'SCHED'
       ? `from ${sr.originIata}`
-      : 'Live Radar'
+      : sr.isScheduled
+        ? 'Scheduled'
+        : 'Live Radar'
     : `${vm.route.originIata} → ${vm.route.destIata}`;
   const regionalBadgeHtml = vm.isRegional
     ? '<span class="r2-reg-pill mono" data-testid="route-regional-badge">REGIONAL</span>'
@@ -390,7 +392,7 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
         <div class="r1-origin-top">
           <div class="r1-origin-head">
             <span class="r1-eyebrow mono">${escapeHtml(sr.anchorLabel)}</span>
-            <span class="r1-live-pill mono">LIVE RADAR</span>
+            <span class="r1-live-pill mono">${escapeHtml(sr.statusPillLabel || 'LIVE RADAR')}</span>
           </div>
           <div class="r1-origin-iata mono">${escapeHtml(sr.originIata)}</div>
           ${sr.originCity ? `<div class="r1-origin-city">${escapeHtml(sr.originCity)}</div>` : ''}

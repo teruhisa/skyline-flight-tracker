@@ -1,6 +1,10 @@
 import { APP_VERSION_LABEL } from './data/appVersion.js';
 import { findAirportByCode, findPrimaryAirport, searchAirports } from './domain/airportLocator.js';
-import { normalizeFlightDate, parseFlightCode } from './domain/flightCodeParser.js';
+import {
+  isFlightDateWithinLiveWindow,
+  normalizeFlightDate,
+  parseFlightCode,
+} from './domain/flightCodeParser.js';
 import {
   buildUnitedBookmarklet,
   decodeInflightHashPayload,
@@ -605,8 +609,7 @@ async function ensureFreshSavedRoute(flight) {
   // Only refresh if liveAdsb is missing or stale (> 90s old) and flight date is within ±1 day
   const adsbTs = flight.liveAdsb?.updatedAt ? Date.parse(flight.liveAdsb.updatedAt) : NaN;
   if (Number.isFinite(adsbTs) && now - adsbTs < ROUTE_LIVE_REFRESH_MS) return;
-  const dayMs = flight.date ? Date.parse(`${flight.date}T12:00:00Z`) : NaN;
-  if (Number.isFinite(dayMs) && Math.abs(dayMs - now) > 36 * 60 * 60 * 1000) return;
+  if (!isFlightDateWithinLiveWindow(flight.date, now)) return;
 
   state.routeRefreshAtByFlightId[flight.id] = now;
   try {
@@ -801,7 +804,7 @@ function renderAll() {
       }
       await loadTransientRoutePreview(
         callsign,
-        normalizeFlightDate(els.inputFlightDate.value),
+        normalizeFlightDate(),
         {
           airportIata: state.primaryAirport?.iata || null,
           phase: found?.phase || phase || null,
@@ -815,7 +818,10 @@ function renderAll() {
 
   const activeFlight = getActiveFlight();
   const activeDestIata = activeFlight?.destination?.iata || activeFlight?.destIata || null;
-  if (state.activeTab === 'flights' && activeDestIata) {
+  const shouldFetchWeather =
+    Boolean(activeDestIata) &&
+    (isFlightDateWithinLiveWindow(activeFlight?.date) || Boolean(activeFlight?.arrivalIso));
+  if (state.activeTab === 'flights' && shouldFetchWeather) {
     ensureDestinationWeather(activeDestIata);
   }
   if (state.activeTab === 'flights' && activeFlight && !activeFlight.isTemporaryPreview) {
@@ -874,7 +880,7 @@ function renderAll() {
         els.inputFlightCode.value = code;
         loadTransientRoutePreview(
           code,
-          normalizeFlightDate(els.inputFlightDate.value),
+          normalizeFlightDate(),
           {
             airportIata: state.primaryAirport?.iata || null,
             phase: ac.phase || null,
@@ -1473,7 +1479,7 @@ function bindEvents() {
       mapCtrl.focusAircraft(found);
       await loadTransientRoutePreview(
         state.watchedFlightCode,
-        normalizeFlightDate(els.inputFlightDate.value),
+        normalizeFlightDate(),
         { airportIata: state.primaryAirport?.iata || null, phase: found.phase || null },
         found
       );
@@ -1486,7 +1492,7 @@ function bindEvents() {
         mapCtrl.focusAircraft(after);
         await loadTransientRoutePreview(
           state.watchedFlightCode,
-          normalizeFlightDate(els.inputFlightDate.value),
+          normalizeFlightDate(),
           { airportIata: state.primaryAirport?.iata || null, phase: after.phase || null },
           after
         );

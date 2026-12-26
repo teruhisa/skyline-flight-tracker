@@ -1,5 +1,6 @@
 import { AIRPORT_RUNWAYS } from '../data/runways.js';
 import { formatClockInTimeZone } from './airportTimezone.js';
+import { isFlightDateWithinLiveWindow } from './flightCodeParser.js';
 import { haversineNm } from './geoMath.js';
 
 /**
@@ -240,14 +241,20 @@ export function formatTemperature(tempC, unit = 'F') {
   return `${f}°F`;
 }
 
-export function interpretArrivalWeather(weather, arrivalIso, destTimeZone, tempUnit = 'F') {
+export function interpretArrivalWeather(
+  weather,
+  arrivalIso,
+  destTimeZone,
+  tempUnit = 'F',
+  { allowCurrentFallback = true } = {}
+) {
   if (!weather) return null;
   const targetHourKey = extractLocalIsoHourKey(arrivalIso, destTimeZone);
   const hourly = Array.isArray(weather.hourly) ? weather.hourly : [];
   const matchedSlot = targetHourKey
     ? hourly.find((h) => h && h.time === targetHourKey) || null
     : null;
-  const slot = matchedSlot || weather.current || null;
+  const slot = matchedSlot || (allowCurrentFallback ? weather.current || null : null);
   if (!slot) return null;
 
   // Sunset for target date (or first available daily sunset)
@@ -348,11 +355,19 @@ export function buildRouteBriefingViewModel({
   const destCountry = dest?.country || null;
   const isInternational = Boolean(originCountry && destCountry && originCountry !== destCountry);
 
+  const isWithinLiveWindow = isFlightDateWithinLiveWindow(flight.date, nowMs);
+  const flightDayMs =
+    typeof flight.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(flight.date.trim())
+      ? Date.parse(`${flight.date.trim()}T12:00:00Z`)
+      : NaN;
+  const isFutureFlight = !isWithinLiveWindow && Number.isFinite(flightDayMs) && flightDayMs > nowMs;
+  const liveAdsb = isWithinLiveWindow ? flight.liveAdsb || null : null;
+
   const rawType =
-    flight.liveAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null;
-  const specs = lookupAircraftSpecs(rawType, flight.schedule?.aircraftModel || flight.liveAdsb?.aircraftDesc);
+    liveAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null;
+  const specs = lookupAircraftSpecs(rawType, flight.schedule?.aircraftModel || liveAdsb?.aircraftDesc);
   const registration =
-    flight.liveAdsb?.registration || flight.schedule?.registration || null;
+    liveAdsb?.registration || flight.schedule?.registration || null;
   const builtYear = flight.schedule?.aircraftBuiltYear || null;
   const currentYear = new Date(nowMs).getUTCFullYear();
   const ageLabel =
@@ -415,7 +430,24 @@ export function buildRouteBriefingViewModel({
     entryLabel,
   ].filter(Boolean);
 
-  const interpretedWx = interpretArrivalWeather(weather, arrivalIso, destTimeZone, tempUnit);
+  const interpretedWx = interpretArrivalWeather(weather, arrivalIso, destTimeZone, tempUnit, {
+    allowCurrentFallback: isWithinLiveWindow,
+  });
+
+  const airframeRegFallback = isWithinLiveWindow ? 'LIVE' : isFutureFlight ? 'SCHED' : 'PAST';
+  const weatherClockFallback = isWithinLiveWindow ? 'NOW' : isFutureFlight ? 'SCHED' : 'PAST';
+  const weatherPendingCond = weatherLoading
+    ? 'Loading weather…'
+    : !isWithinLiveWindow && isFutureFlight
+      ? 'Forecast pending'
+      : destIata
+        ? 'Weather standby'
+        : 'Route pending';
+  const weatherPendingMeta = weatherLoading
+    ? `Fetching ${destIata || 'destination'} forecast`
+    : !isWithinLiveWindow && isFutureFlight
+      ? 'Available closer to departure'
+      : 'Refresh online for live airport forecast';
 
   return {
     destIata: destIata || 'TBD',
@@ -427,19 +459,17 @@ export function buildRouteBriefingViewModel({
       model: specs.model,
       subLine: airframeSubParts.join(' · '),
       comfortLine: specs.comfort,
-      regLabel: registration || specs.code || 'LIVE',
+      regLabel: registration || specs.code || airframeRegFallback,
       isWidebody: specs.isWidebody,
     },
     weather: {
-      clockLabel: touchdownClock || 'NOW',
+      clockLabel: touchdownClock || weatherClockFallback,
       isLoading: Boolean(weatherLoading && !interpretedWx),
       available: Boolean(interpretedWx),
-      cond: interpretedWx?.cond || (weatherLoading ? 'Loading weather…' : destIata ? 'Weather standby' : 'Route pending'),
+      cond: interpretedWx?.cond || weatherPendingCond,
       flightRules: interpretedWx?.flightRules || null,
       rulesTone: interpretedWx?.rulesTone || 'sage',
-      metaLine:
-        interpretedWx?.metaLine ||
-        (weatherLoading ? `Fetching ${destIata || 'destination'} forecast` : 'Refresh online for live airport forecast'),
+      metaLine: interpretedWx?.metaLine || weatherPendingMeta,
       wearCue: interpretedWx?.wearCue || null,
       tempDisplay: interpretedWx?.tempDisplay || '—',
       icon: interpretedWx?.icon || 'clear-day',
@@ -465,11 +495,14 @@ export function buildSimplifiedRouteViewModel({
   briefing,
   isRegional = false,
   hasScheduleKey = false,
+  nowMs = Date.now(),
 }) {
   if (!flight) return null;
+  const isWithinLiveWindow = isFlightDateWithinLiveWindow(flight.date, nowMs);
   const origin = flight.origin || null;
   const originIata = origin?.iata || flight.originIata || null;
-  const phase = position?.source === 'LIVE_ADSB' ? flight.liveAdsb?.phase || null : null;
+  const phase =
+    isWithinLiveWindow && position?.source === 'LIVE_ADSB' ? flight.liveAdsb?.phase || null : null;
 
   const anchorLabel =
     phase === 'taxiing'
@@ -478,7 +511,9 @@ export function buildSimplifiedRouteViewModel({
         ? 'DEPARTED'
         : originIata
           ? 'ORIGIN'
-          : 'LIVE TRACK';
+          : isWithinLiveWindow
+            ? 'LIVE TRACK'
+            : 'SCHEDULED';
 
   const headingDeg = Number.isFinite(Number(position?.headingDeg)) ? Math.round(Number(position.headingDeg)) : null;
   const compass = headingDeg !== null ? degreesToCompass(headingDeg) : '';
@@ -499,7 +534,9 @@ export function buildSimplifiedRouteViewModel({
     }
   }
 
-  const telemetryLine = [headingText, distanceOutText].filter(Boolean).join(' · ') || 'Tracking live transponder';
+  const telemetryLine =
+    [headingText, distanceOutText].filter(Boolean).join(' · ') ||
+    (isWithinLiveWindow ? 'Tracking live transponder' : 'Scheduled · Standby');
 
   let reasonNote = flight.routeNote || null;
   if (!reasonNote) {
@@ -511,12 +548,16 @@ export function buildSimplifiedRouteViewModel({
   }
 
   return {
-    originIata: originIata || 'LIVE',
-    originCity: origin?.city || (originIata ? origin?.name || '' : 'Airborne radar track'),
+    originIata: originIata || (isWithinLiveWindow ? 'LIVE' : 'SCHED'),
+    originCity:
+      origin?.city ||
+      (originIata ? origin?.name || '' : isWithinLiveWindow ? 'Airborne radar track' : 'Upcoming flight'),
     anchorLabel,
+    statusPillLabel: isWithinLiveWindow ? 'LIVE RADAR' : 'STANDBY',
+    isScheduled: !isWithinLiveWindow,
     telemetryLine,
     airframeModel: briefing?.airframe?.model || 'Commercial Airliner',
-    airframeReg: briefing?.airframe?.regLabel || 'LIVE',
+    airframeReg: briefing?.airframe?.regLabel || (isWithinLiveWindow ? 'LIVE' : 'SCHED'),
     airframeComfort: briefing?.airframe?.comfortLine || '',
     isRegional: Boolean(isRegional),
     reasonNote,

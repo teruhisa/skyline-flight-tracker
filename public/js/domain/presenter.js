@@ -1,3 +1,4 @@
+import { isFlightDateWithinLiveWindow } from './flightCodeParser.js';
 import { planFlightTileCache } from './tileCachePlanner.js';
 import { resolveFlightPosition } from './flightProgressEstimator.js';
 import { filterAirportActivity } from './airportActivityClassifier.js';
@@ -468,22 +469,46 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     };
   }
 
+  const isWithinLiveWindow = isFlightDateWithinLiveWindow(flight.date, nowMs);
+  const isStaleAirlabs = !isWithinLiveWindow && flight.schedule?.provider === 'airlabs';
+  const effectiveFlight = isStaleAirlabs
+    ? {
+        ...flight,
+        liveAdsb: null,
+        schedule: null,
+        departureIso:
+          flight.departureIso && flight.departureIso === flight.schedule?.departureTime
+            ? null
+            : flight.departureIso,
+        arrivalIso:
+          flight.arrivalIso && flight.arrivalIso === flight.schedule?.arrivalTime
+            ? null
+            : flight.arrivalIso,
+      }
+    : isWithinLiveWindow
+      ? flight
+      : { ...flight, liveAdsb: null };
+
   const globalUnited =
-    flight.isUnited &&
+    isWithinLiveWindow &&
+    effectiveFlight.isUnited &&
     state.lastUnitedTelemetry &&
     (!state.lastUnitedTelemetry.flightCode ||
-      state.lastUnitedTelemetry.flightCode === flight.flightCode)
+      state.lastUnitedTelemetry.flightCode === effectiveFlight.flightCode)
       ? state.lastUnitedTelemetry
       : null;
 
-  // Prefer live airport radar match (including climbing overflights within 25 NM) if visible on radar,
-  // and always ensure liveAdsb carries a valid updatedAt timestamp so Tier 2 LIVE_ADSB is not skipped!
+  // Prefer live airport radar match (including climbing overflights within 25 NM) ONLY when
+  // the flight date is within ±1 day of nowMs so future/past trips never bleed today's traffic.
   const matchedAirportAc =
-    state.airportActivity && flight.flightCode
-      ? resolveSelectedAirportAircraft(state.airportActivity, flight.flightCode) ||
-        resolveSelectedAirportAircraft({ takingOff: state.airportActivity.overflight || [] }, flight.flightCode)
+    isWithinLiveWindow && state.airportActivity && effectiveFlight.flightCode
+      ? resolveSelectedAirportAircraft(state.airportActivity, effectiveFlight.flightCode) ||
+        resolveSelectedAirportAircraft(
+          { takingOff: state.airportActivity.overflight || [] },
+          effectiveFlight.flightCode
+        )
       : null;
-  const rawAdsb = matchedAirportAc || flight.liveAdsb || null;
+  const rawAdsb = isWithinLiveWindow ? matchedAirportAc || effectiveFlight.liveAdsb || null : null;
   const stampedAdsb = rawAdsb
     ? {
         ...rawAdsb,
@@ -495,48 +520,52 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     : null;
 
   const telemetry = {
-    united: state.unitedTelemetryByFlight?.[flight.id] || globalUnited || null,
+    united: state.unitedTelemetryByFlight?.[effectiveFlight.id] || globalUnited || null,
     adsb: stampedAdsb,
-    gps: state.gpsFix || null,
+    gps: isWithinLiveWindow ? state.gpsFix || null : null,
   };
-  const position = resolveFlightPosition(flight, telemetry, nowMs);
+  const position = resolveFlightPosition(effectiveFlight, telemetry, nowMs);
   const hasCoords = (a) => Boolean(a && Number.isFinite(a.lat) && Number.isFinite(a.lon));
   const tilePlan =
-    hasCoords(flight.origin) && hasCoords(flight.destination)
-      ? planFlightTileCache(flight.origin, flight.destination, {
-          arrivalIso: flight.arrivalIso,
+    hasCoords(effectiveFlight.origin) && hasCoords(effectiveFlight.destination)
+      ? planFlightTileCache(effectiveFlight.origin, effectiveFlight.destination, {
+          arrivalIso: effectiveFlight.arrivalIso,
           nowMs,
         })
       : null;
 
-  const cachePack = state.cachedPacks?.[flight.id] || null;
+  const cachePack = state.cachedPacks?.[effectiveFlight.id] || null;
   const dualClock = buildDualClockViewModel({
-    destAirport: flight.destination || (flight.destIata ? { iata: flight.destIata } : null),
+    destAirport:
+      effectiveFlight.destination ||
+      (effectiveFlight.destIata ? { iata: effectiveFlight.destIata } : null),
     localTimeZone: state.localTimeZone,
     nowMs,
   });
 
   const isLoadingRoute = Boolean(
     state.routeLookupInFlight &&
-      (!state.routeLookupFlightId || state.routeLookupFlightId === flight.id)
+      (!state.routeLookupFlightId || state.routeLookupFlightId === effectiveFlight.id)
   );
 
   const destTimeZone = resolveAirportTimeZone(
-    flight.destination || (flight.destIata ? { iata: flight.destIata } : null)
+    effectiveFlight.destination ||
+      (effectiveFlight.destIata ? { iata: effectiveFlight.destIata } : null)
   );
-  const destIataKey = (flight.destination?.iata || flight.destIata || '').toUpperCase();
+  const destIataKey = (effectiveFlight.destination?.iata || effectiveFlight.destIata || '').toUpperCase();
   const destWeatherEntry = destIataKey ? state.destinationWeatherByIata?.[destIataKey] || null : null;
+  const allowWeather = isWithinLiveWindow || Boolean(effectiveFlight.arrivalIso);
   const briefing = buildRouteBriefingViewModel({
-    flight: stampedAdsb ? { ...flight, liveAdsb: stampedAdsb } : flight,
+    flight: stampedAdsb ? { ...effectiveFlight, liveAdsb: stampedAdsb } : effectiveFlight,
     position,
-    weather: destWeatherEntry?.data || null,
-    weatherLoading: Boolean(destWeatherEntry?.loading),
+    weather: allowWeather ? destWeatherEntry?.data || null : null,
+    weatherLoading: allowWeather ? Boolean(destWeatherEntry?.loading) : false,
     destTimeZone,
     tempUnit: state.settings?.tempUnit === 'C' ? 'C' : 'F',
     nowMs,
   });
 
-  const rawSchedStatus = flight.schedule?.status || null;
+  const rawSchedStatus = effectiveFlight.schedule?.status || null;
   const livePhase = stampedAdsb?.phase || null;
   const isLiveFlying = Boolean(
     position?.source === 'LIVE_ADSB' &&
@@ -556,17 +585,20 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
             : livePhase === 'approaching'
               ? 'Approaching'
               : 'En Route'
-        : flight.isTemporaryPreview
+        : effectiveFlight.isTemporaryPreview
           ? 'Airport Preview'
           : 'Tracked';
 
-  const destIataResolved = flight.destination?.iata || flight.destIata || null;
+  const destIataResolved = effectiveFlight.destination?.iata || effectiveFlight.destIata || null;
   const hasKnownDestination = Boolean(destIataResolved && destIataResolved !== 'TBD');
   const resolvedAircraftType =
-    stampedAdsb?.aircraftType || flight.schedule?.aircraftType || flight.aircraftType || null;
+    stampedAdsb?.aircraftType ||
+    effectiveFlight.schedule?.aircraftType ||
+    effectiveFlight.aircraftType ||
+    null;
   const isRegional = isRegionalFlight({
-    iataCode: flight.flightCode,
-    icaoCode: flight.icaoCode,
+    iataCode: effectiveFlight.flightCode,
+    icaoCode: effectiveFlight.icaoCode,
     callsign: stampedAdsb?.callsign,
     aircraftType: resolvedAircraftType,
   });
@@ -578,46 +610,50 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
   const simplifiedRoute = hasKnownDestination
     ? null
     : buildSimplifiedRouteViewModel({
-        flight: stampedAdsb ? { ...flight, liveAdsb: stampedAdsb } : flight,
+        flight: stampedAdsb ? { ...effectiveFlight, liveAdsb: stampedAdsb } : effectiveFlight,
         position,
         briefing,
         isRegional,
         hasScheduleKey,
+        nowMs,
       });
 
   return {
     schema: 'uibuilder.v1',
     screen: 'flight_detail',
     isLoadingRoute,
-    flightId: flight.id,
-    flightCode: flight.flightCode,
-    icaoCode: flight.icaoCode || flight.flightCode,
-    airlineName: flight.airlineName || '',
+    flightId: effectiveFlight.id,
+    flightCode: effectiveFlight.flightCode,
+    icaoCode: effectiveFlight.icaoCode || effectiveFlight.flightCode,
+    airlineName: effectiveFlight.airlineName || '',
     displayStatus,
     aircraftType: resolvedAircraftType,
     verticalRateFpm: position?.source === 'LIVE_ADSB' ? stampedAdsb?.verticalRateFpm ?? null : null,
-    date: flight.date,
-    isUnited: Boolean(flight.isUnited),
+    date: effectiveFlight.date,
+    isUnited: Boolean(effectiveFlight.isUnited),
     isRegional,
     hasKnownDestination,
-    isTemporaryPreview: Boolean(flight.isTemporaryPreview),
+    isTemporaryPreview: Boolean(effectiveFlight.isTemporaryPreview),
     dualClock: hasKnownDestination ? dualClock : null,
     briefing: hasKnownDestination ? briefing : null,
     simplifiedRoute,
     route: {
-      originIata: flight.origin?.iata || flight.originIata || 'TBD',
-      originCity: flight.origin?.city || '',
-      originTimeZone: resolveAirportTimeZone(flight.origin || (flight.originIata ? { iata: flight.originIata } : null)),
-      destIata: flight.destination?.iata || flight.destIata || 'TBD',
-      destCity: flight.destination?.city || '',
+      originIata: effectiveFlight.origin?.iata || effectiveFlight.originIata || 'TBD',
+      originCity: effectiveFlight.origin?.city || '',
+      originTimeZone: resolveAirportTimeZone(
+        effectiveFlight.origin ||
+          (effectiveFlight.originIata ? { iata: effectiveFlight.originIata } : null)
+      ),
+      destIata: effectiveFlight.destination?.iata || effectiveFlight.destIata || 'TBD',
+      destCity: effectiveFlight.destination?.city || '',
       destTimeZone,
-      departureIso: flight.departureIso || flight.schedule?.departureTime || null,
-      arrivalIso: flight.arrivalIso || flight.schedule?.arrivalTime || null,
+      departureIso: effectiveFlight.departureIso || effectiveFlight.schedule?.departureTime || null,
+      arrivalIso: effectiveFlight.arrivalIso || effectiveFlight.schedule?.arrivalTime || null,
       distanceKm: tilePlan?.summary?.distanceKm ?? null,
-      routeStatus: flight.routeStatus || null,
-      routeNote: flight.routeNote || null,
+      routeStatus: effectiveFlight.routeStatus || null,
+      routeNote: effectiveFlight.routeNote || null,
     },
-    schedule: flight.schedule || null,
+    schedule: effectiveFlight.schedule || null,
     position,
     offlineMap: {
       isCached: Boolean(cachePack && cachePack.completed),
@@ -626,8 +662,8 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
       planSummary: tilePlan?.summary ?? null,
     },
     inflightTools: {
-      gpsActive: Boolean(state.gpsWatchActive),
-      showUnitedBridge: Boolean(flight.isUnited || state.showUnitedAlways),
+      gpsActive: isWithinLiveWindow && Boolean(state.gpsWatchActive),
+      showUnitedBridge: Boolean(effectiveFlight.isUnited || state.showUnitedAlways),
       unitedLastSync: telemetry.united?.capturedAt || null,
     },
   };

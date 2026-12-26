@@ -1,3 +1,5 @@
+import { isFlightDateWithinLiveWindow } from '../../../public/js/domain/flightCodeParser.js';
+
 /**
  * Optional free-tier flight schedule/gate enrichment adapter.
  * Only called when the user explicitly enters their own free API key in Settings
@@ -136,11 +138,23 @@ function matchesLiveContext(record, airportIata, phase) {
 }
 
 export async function fetchOptionalSchedule(
-  { iataCode, icaoCode, date, aviationstackKey, airlabsKey, airportIata = null, phase = null, timeoutMs = 6500 },
+  {
+    iataCode,
+    icaoCode,
+    date,
+    aviationstackKey,
+    airlabsKey,
+    airportIata = null,
+    phase = null,
+    timeoutMs = 6500,
+    nowMs = Date.now(),
+  },
   fetchFn = fetch
 ) {
   const safeAirlabsKey = sanitizeApiKey(airlabsKey);
-  if (safeAirlabsKey) {
+  // AirLabs /v9/flight has no date parameter and only returns today's leg;
+  // skip it for flights outside ±1 day so today's live/landed data never bleeds into future/past trips.
+  if (safeAirlabsKey && isFlightDateWithinLiveWindow(date, nowMs)) {
     const queries = [];
     if (iataCode) queries.push(`flight_iata=${encodeURIComponent(iataCode)}`);
     if (icaoCode && icaoCode !== iataCode) queries.push(`flight_icao=${encodeURIComponent(icaoCode)}`);

@@ -56,6 +56,8 @@ export function parseFlightCode(input) {
   };
 }
 
+export const LIVE_FLIGHT_WINDOW_MS = 36 * 60 * 60 * 1000;
+
 export function normalizeFlightDate(dateInput, fallbackNow = new Date()) {
   if (typeof dateInput === 'string' && ISO_DATE_REGEX.test(dateInput.trim())) {
     return dateInput.trim();
@@ -64,4 +66,22 @@ export function normalizeFlightDate(dateInput, fallbackNow = new Date()) {
   const mm = String(fallbackNow.getMonth() + 1).padStart(2, '0');
   const dd = String(fallbackNow.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Returns true when an ISO flight date (YYYY-MM-DD) is within ±windowMs of nowMs
+ * (default ±36h around UTC noon, covering ±1 calendar day across timezones).
+ * Missing/non-ISO dates return true so callers without a date preserve existing behavior.
+ */
+export function isFlightDateWithinLiveWindow(
+  dateInput,
+  nowMs = Date.now(),
+  windowMs = LIVE_FLIGHT_WINDOW_MS
+) {
+  if (typeof dateInput !== 'string') return true;
+  const trimmed = dateInput.trim();
+  if (!ISO_DATE_REGEX.test(trimmed)) return true;
+  const flightDayMs = Date.parse(`${trimmed}T12:00:00Z`);
+  if (!Number.isFinite(flightDayMs)) return true;
+  return Math.abs(flightDayMs - nowMs) <= windowMs;
 }

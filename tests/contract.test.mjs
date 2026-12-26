@@ -245,12 +245,14 @@ test('API contract: /api/flight-lookup covers AirLabs/AviationStack, preview=1, 
       AIRLABS_KEY: parsed.AIRLABS_KEY,
       AVIATIONSTACK_KEY: 'AV_SECRET',
       GOOGLE_CLIENT_ID: parsed.GOOGLE_CLIENT_ID,
+      NOW_MS: Date.parse('2026-12-24T22:07:00Z'),
     }
   );
 
   // Keyless + BYOK header + preview=1 + stale route rejection
   clearAdsbCache();
-  await withServer(async ({ baseUrl, calls }) => {
+  await withServer(
+    async ({ baseUrl, calls }) => {
     const cfg = await (await fetch(`${baseUrl}/api/config`)).json();
     assert.equal(cfg.keylessMode, true);
     assert.equal(cfg.hasServerScheduleKeys, false);
@@ -310,7 +312,9 @@ test('API contract: /api/flight-lookup covers AirLabs/AviationStack, preview=1, 
     assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=!!!`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=1234`)).status, 400);
     assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=UA1947999999999999999`)).status, 400);
-  });
+    },
+    { NOW_MS: Date.parse('2026-12-24T22:07:00Z') }
+  );
 });
 
 test('Security hardening: POST-only /api/calendar-ics blocks GET query secrets, SSRF pivots, redirects, bad Content-Type & oversized bodies', async () => {
@@ -558,6 +562,7 @@ test('Round 2 edge cache: PoP caches.default HIT preserves per-origin CORS isola
       },
       {
         ALLOWED_ORIGINS: 'https://partner.example',
+        NOW_MS: Date.parse('2026-12-24T22:07:00Z'),
       }
     );
   } finally {
@@ -1207,6 +1212,79 @@ test('API contract (QA-003): /api/flight-lookup rejects stale OAK routes for SFO
               }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});
+
+test('API contract (QA-004): future-dated flight lookup skips AirLabs /v9/flight and ADS-B while allowing date-scoped AviationStack', async () => {
+  clearAdsbCache();
+  const nowMs = Date.parse('2026-12-26T06:13:53Z');
+  let airlabsCalls = 0;
+  let adsbCallsignCalls = 0;
+  let aviationstackDateSeen = null;
+
+  await withServer(
+    async ({ baseUrl }) => {
+      // 1. Far-future AA1430 (2027-01-15) with AirLabs key + radar context must skip ADS-B and AirLabs
+      const farRes = await (
+        await fetch(
+          `${baseUrl}/api/flight-lookup?code=AA1430&date=2027-01-15&airport=SFO&phase=taking_off`,
+          { headers: { 'X-Airlabs-Key': 'TEST_KEY' } }
+        )
+      ).json();
+      assert.equal(adsbCallsignCalls, 0, 'Future date must skip live ADS-B callsign fetch');
+      assert.equal(airlabsCalls, 0, 'Future date must skip AirLabs /v9/flight and /v9/schedules');
+      assert.equal(farRes.flight.liveAdsb, null);
+      assert.equal(farRes.flight.schedule, null);
+      assert.equal(farRes.sources.live, null);
+      assert.equal(farRes.sources.schedule, null);
+
+      // 2. Near-future DL400 (2026-12-28, >36h away) must also skip AirLabs /v9/flight
+      const nearRes = await (
+        await fetch(`${baseUrl}/api/flight-lookup?code=DL400&date=2026-12-28`, {
+          headers: { 'X-Airlabs-Key': 'TEST_KEY' },
+        })
+      ).json();
+      assert.equal(airlabsCalls, 0, '2026-12-28 (>36h away) must skip AirLabs /v9/flight');
+      assert.equal(nearRes.flight.schedule, null);
+      assert.equal(nearRes.flight.liveAdsb, null);
+
+      // 3. Future UA1947 with BOTH AirLabs and AviationStack keys skips AirLabs and uses date-scoped AviationStack
+      const avRes = await (
+        await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2027-01-15`, {
+          headers: { 'X-Airlabs-Key': 'TEST_KEY', 'X-Aviationstack-Key': 'AV_KEY' },
+        })
+      ).json();
+      assert.equal(airlabsCalls, 0);
+      assert.equal(aviationstackDateSeen, '2027-01-15');
+      assert.equal(avRes.sources.schedule, 'aviationstack');
+      assert.equal(avRes.flight.liveAdsb, null);
+
+      // 4. Control: same-day flight (2026-12-25) still queries AirLabs /v9/flight
+      const todayRes = await (
+        await fetch(`${baseUrl}/api/flight-lookup?code=UA1947&date=2026-12-25`, {
+          headers: { 'X-Airlabs-Key': 'TEST_KEY' },
+        })
+      ).json();
+      assert.equal(airlabsCalls, 1, 'Same-day flight must still query AirLabs /v9/flight');
+      assert.equal(todayRes.sources.schedule, 'airlabs');
+    },
+    {
+      NOW_MS: nowMs,
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.pathname.includes('/callsign/') && parsed.origin !== 'https://api.adsbdb.com') {
+            adsbCallsignCalls += 1;
+          }
+          if (parsed.origin === 'https://airlabs.co') {
+            airlabsCalls += 1;
+          }
+          if (parsed.origin === 'https://api.aviationstack.com') {
+            aviationstackDateSeen = parsed.searchParams.get('flight_date');
           }
           return null;
         },
