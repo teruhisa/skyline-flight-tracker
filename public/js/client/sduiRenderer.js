@@ -2,7 +2,11 @@ import { renderAirlineIconSvg } from '../domain/airlineIcon.js';
 import { renderPhaseIconSvg } from '../domain/phaseIcon.js';
 import { formatClockInTimeZone } from '../domain/airportTimezone.js';
 import { renderBiCompaxChronographSvg } from '../domain/pilotChronograph.js';
-import { renderAircraftSilhouetteSvg, renderWeatherIconSvg } from '../domain/routeBriefing.js';
+import {
+  formatRouteHeaderLabel,
+  renderAircraftSilhouetteSvg,
+  renderWeatherIconSvg,
+} from '../domain/routeBriefing.js';
 import { renderAnimatedStripBay } from './stripMotion.js';
 
 /**
@@ -369,13 +373,7 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
 
   const isSimplified = Boolean(!vm.hasKnownDestination && vm.simplifiedRoute);
   const sr = vm.simplifiedRoute;
-  const headerRouteText = isSimplified
-    ? sr.originIata && sr.originIata !== 'LIVE' && sr.originIata !== 'SCHED'
-      ? `from ${sr.originIata}`
-      : sr.isScheduled
-        ? 'Scheduled'
-        : 'Live Radar'
-    : `${vm.route.originIata} → ${vm.route.destIata}`;
+  const headerRouteText = formatRouteHeaderLabel(vm);
   const regionalBadgeHtml = vm.isRegional
     ? '<span class="r2-reg-pill mono" data-testid="route-regional-badge">REGIONAL</span>'
     : '';

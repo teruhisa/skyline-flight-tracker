@@ -41,6 +41,10 @@ function hasLiveCoords(liveAdsb) {
   return Boolean(liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon));
 }
 
+function isSurfaceContext(liveAdsb, context = {}) {
+  return isSurfaceLiveAdsb(liveAdsb) || (!hasLiveCoords(liveAdsb) && isSurfacePhaseContext(context));
+}
+
 function getAirportCode(airport) {
   return String(airport?.iata || '').trim().toUpperCase();
 }
@@ -179,9 +183,7 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
   const departing = isDepartingContext(liveAdsb, context);
   const approaching = isApproachingContext(liveAdsb, context);
   const liveHasCoords = hasLiveCoords(liveAdsb);
-  const surface = liveHasCoords
-    ? isSurfaceLiveAdsb(liveAdsb)
-    : isSurfacePhaseContext(context);
+  const surface = isSurfaceContext(liveAdsb, context);
 
   if (departing) {
     return isEndpointConsistentWithTerminal(origin, liveAdsb, context, 'departing');
@@ -347,8 +349,9 @@ export function resolveAuthoritativeRoute({
     const inferredLocal = inferLocalAirport();
     const departing = isDepartingContext(liveAdsb, context);
     const approaching = isApproachingContext(liveAdsb, context);
+    const surface = isSurfaceContext(liveAdsb, context);
 
-    const origin = departing || (!approaching && isSurfaceLiveAdsb(liveAdsb)) ? inferredLocal : null;
+    const origin = departing || (!approaching && surface) ? inferredLocal : null;
     const destination = approaching ? inferredLocal : null;
 
     return {

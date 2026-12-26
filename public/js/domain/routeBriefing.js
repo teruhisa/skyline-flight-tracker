@@ -503,6 +503,10 @@ export function buildSimplifiedRouteViewModel({
   const originIata = origin?.iata || flight.originIata || null;
   const phase =
     isWithinLiveWindow && position?.source === 'LIVE_ADSB' ? flight.liveAdsb?.phase || null : null;
+  const isOnGround =
+    isWithinLiveWindow &&
+    position?.source === 'LIVE_ADSB' &&
+    (phase === 'taxiing' || phase === 'ground' || Boolean(flight.liveAdsb?.onGround));
 
   const anchorLabel =
     phase === 'taxiing'
@@ -511,9 +515,11 @@ export function buildSimplifiedRouteViewModel({
         ? 'DEPARTED'
         : originIata
           ? 'ORIGIN'
-          : isWithinLiveWindow
-            ? 'LIVE TRACK'
-            : 'SCHEDULED';
+          : isOnGround
+            ? 'ON GROUND'
+            : isWithinLiveWindow
+              ? 'LIVE TRACK'
+              : 'SCHEDULED';
 
   const headingDeg = Number.isFinite(Number(position?.headingDeg)) ? Math.round(Number(position.headingDeg)) : null;
   const compass = headingDeg !== null ? degreesToCompass(headingDeg) : '';
@@ -551,7 +557,15 @@ export function buildSimplifiedRouteViewModel({
     originIata: originIata || (isWithinLiveWindow ? 'LIVE' : 'SCHED'),
     originCity:
       origin?.city ||
-      (originIata ? origin?.name || '' : isWithinLiveWindow ? 'Airborne radar track' : 'Upcoming flight'),
+      (originIata
+        ? origin?.name || ''
+        : isWithinLiveWindow
+          ? isOnGround
+            ? phase === 'taxiing'
+              ? 'Ground taxi track'
+              : 'On-ground radar track'
+            : 'Airborne radar track'
+          : 'Upcoming flight'),
     anchorLabel,
     statusPillLabel: isWithinLiveWindow ? 'LIVE RADAR' : 'STANDBY',
     isScheduled: !isWithinLiveWindow,
@@ -563,6 +577,21 @@ export function buildSimplifiedRouteViewModel({
     reasonNote,
     showKeyCta: !hasScheduleKey,
   };
+}
+
+/**
+ * Formats the compact route header label shared by the Route strip card and map overlay badge.
+ */
+export function formatRouteHeaderLabel(vm) {
+  if (!vm) return '';
+  const sr = !vm.hasKnownDestination ? vm.simplifiedRoute : null;
+  if (sr) {
+    if (sr.originIata && sr.originIata !== 'LIVE' && sr.originIata !== 'SCHED') {
+      return `from ${sr.originIata}`;
+    }
+    return sr.isScheduled ? 'Scheduled' : 'Live Radar';
+  }
+  return `${vm.route?.originIata || 'TBD'} → ${vm.route?.destIata || 'TBD'}`;
 }
 
 export function renderAircraftSilhouetteSvg(isWidebody = false) {

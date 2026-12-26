@@ -1082,10 +1082,62 @@ test('QA-006 client wiring & version sync: Route tab refreshes temporary preview
   assert.match(mainSrc, /mergeRefreshedRouteFlight\(state\.previewFlight, res\.flight\)/);
   assert.match(mainSrc, /routeAdsbClearedAtByFlightId/);
 
+  // Ensure main.js uses shared formatRouteHeaderLabel for mapModeLabel (no raw "TBD → TBD" badge)
+  assert.match(mainSrc, /els\.mapModeLabel\.textContent = `\$\{activeFlight\.flightCode\} · \$\{formatRouteHeaderLabel\(flightVm\)\}`;/);
+  assert.equal(mainSrc.includes('${flightVm.route.originIata} → ${flightVm.route.destIata}'), false);
+
   // Ensure appVersion.js, sw.js SHELL_CACHE, and index.html stay in sync
   const buildMatch = appVersionSrc.match(/APP_SHELL_BUILD\s*=\s*'(v\d+)'/);
   const verMatch = appVersionSrc.match(/APP_VERSION\s*=\s*'([^']+)'/);
   assert.ok(buildMatch && verMatch);
   assert.ok(swSrc.includes(`const SHELL_CACHE = 'skyline-shell-${buildMatch[1]}';`));
   assert.ok(indexSrc.includes(`v${verMatch[1]} (${buildMatch[1]})`));
+});
+
+test('QA-007 renderer regression: taxiing WN3296 with rejected stale route renders from SFO without TBD or Airborne copy', () => {
+  const sfo = findAirportByCode('SFO');
+  const nowMs = Date.parse('2026-12-25T22:00:00Z');
+  const wn3296Vm = buildFlightDetailViewModel(
+    {
+      id: 'preview_WN3296_2026-12-25',
+      flightCode: 'WN3296',
+      icaoCode: 'SWA3296',
+      airlineName: 'Southwest Airlines',
+      date: '2026-12-25',
+      origin: sfo,
+      destination: null,
+      routeStatus: 'stale_rejected',
+      routeNote: 'Ignored stale free route (BWI → PVD) near SFO.',
+      rejectedRoute: 'BWI → PVD',
+      isTemporaryPreview: true,
+      liveAdsb: {
+        lat: 37.618,
+        lon: -122.382,
+        altFt: 0,
+        groundSpeedKt: 12,
+        headingDeg: 208,
+        aircraftType: 'B738',
+        phase: 'taxiing',
+        onGround: true,
+        updatedAt: new Date(nowMs).toISOString(),
+      },
+    },
+    { settings: { airlabsKey: '' }, runtimeConfig: { hasServerScheduleKeys: false } },
+    nowMs
+  );
+  const container = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    querySelector() { return null; },
+  };
+  renderFlightDetailCard(wn3296Vm, container, {});
+  assert.ok(container.innerHTML.includes('from SFO'));
+  assert.ok(container.innerHTML.includes('San Francisco'));
+  assert.ok(container.innerHTML.includes('DEPARTING'));
+  assert.ok(container.innerHTML.includes('Taxiing'));
+  assert.ok(container.innerHTML.includes('HDG 208° SW'));
+  assert.ok(container.innerHTML.includes('Ignored stale inbound route (BWI → PVD).'));
+  assert.equal(container.innerHTML.includes('TBD → TBD'), false);
+  assert.equal(container.innerHTML.includes('→ TBD'), false);
+  assert.equal(container.innerHTML.includes('Airborne radar track'), false);
 });

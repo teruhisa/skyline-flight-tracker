@@ -1292,3 +1292,67 @@ test('API contract (QA-004): future-dated flight lookup skips AirLabs /v9/flight
     }
   );
 });
+
+test('API contract (QA-007): /api/flight-lookup with preview=1 anchors SFO for taxiing/ground WN3296 when stale BWI->PVD route is rejected', async () => {
+  clearAdsbCache();
+  let adsbCallsignCalls = 0;
+  await withServer(
+    async ({ baseUrl }) => {
+      for (const phase of ['taxiing', 'ground']) {
+        const res = await (
+          await fetch(
+            `${baseUrl}/api/flight-lookup?code=WN3296&date=2026-12-25&airport=SFO&phase=${phase}&preview=1`
+          )
+        ).json();
+        assert.equal(res.flight.routeStatus, 'stale_rejected', `Expected stale_rejected for phase=${phase}`);
+        assert.equal(res.flight.rejectedRoute, 'BWI → PVD');
+        assert.equal(res.flight.origin?.iata, 'SFO', `Expected SFO origin anchored for phase=${phase} with preview=1`);
+        assert.equal(res.flight.origin?.city, 'San Francisco');
+        assert.equal(res.flight.destination, null);
+        assert.equal(res.flight.liveAdsb, null);
+      }
+      assert.equal(adsbCallsignCalls, 0, 'preview=1 must skip live ADS-B callsign fetch');
+    },
+    {
+      NOW_MS: Date.parse('2026-12-25T22:00:00Z'),
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.pathname.includes('/callsign/') && parsed.origin !== 'https://api.adsbdb.com') {
+            adsbCallsignCalls += 1;
+          }
+          if (parsed.origin === 'https://api.adsbdb.com' && parsed.pathname.includes('SWA3296')) {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  flightroute: {
+                    airline: { name: 'Southwest Airlines' },
+                    origin: {
+                      iata_code: 'BWI',
+                      icao_code: 'KBWI',
+                      name: 'Baltimore/Washington',
+                      municipality: 'Baltimore',
+                      country_iso_name: 'US',
+                      latitude: 39.1754,
+                      longitude: -76.6683,
+                    },
+                    destination: {
+                      iata_code: 'PVD',
+                      icao_code: 'KPVD',
+                      name: 'Rhode Island T. F. Green',
+                      municipality: 'Providence',
+                      country_iso_name: 'US',
+                      latitude: 41.724,
+                      longitude: -71.4282,
+                    },
+                  },
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});

@@ -31,6 +31,7 @@ import {
   shouldRefreshRouteTelemetry,
 } from './domain/radarUpdatePolicy.js';
 import { renderAirlineIconSvg } from './domain/airlineIcon.js';
+import { formatRouteHeaderLabel } from './domain/routeBriefing.js';
 
 import { loadPersistedState, savePersistedState } from './client/stateStore.js';
 import {
@@ -929,7 +930,7 @@ function renderAll() {
       }
     );
   } else if (activeFlight) {
-    els.mapModeLabel.textContent = `${activeFlight.flightCode} · ${flightVm.route.originIata} → ${flightVm.route.destIata}`;
+    els.mapModeLabel.textContent = `${activeFlight.flightCode} · ${formatRouteHeaderLabel(flightVm)}`;
     mapCtrl.renderFlightRoute(activeFlight, flightVm.position);
   }
 }

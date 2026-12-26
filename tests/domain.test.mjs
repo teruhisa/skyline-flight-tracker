@@ -104,6 +104,7 @@ import {
   buildSimplifiedRouteViewModel,
   decodeWmoWeather,
   degreesToCompass,
+  formatRouteHeaderLabel,
   formatTemperature,
   interpretArrivalWeather,
   isRegionalFlight,
@@ -2652,4 +2653,156 @@ test('QA-006: preview flights on Route tab refresh live ADS-B telemetry past 5m 
   assert.equal(resolveLiveAdsbPhase({ onGround: true, groundSpeedKt: 11 }, null, null), 'taxiing');
   assert.equal(resolveLiveAdsbPhase({ onGround: true, groundSpeedKt: 0 }, null, null), 'ground');
   assert.equal(resolveLiveAdsbPhase({ phase: 'taking_off', onGround: false }, sfo, ewr), 'taking_off');
+});
+
+test('QA-007: taxiing/ground SFO flight with rejected stale route (WN3296 BWI->PVD) anchors SFO origin and never shows Airborne radar track', () => {
+  const bwi = findAirportByCode('BWI') || {
+    iata: 'BWI',
+    icao: 'KBWI',
+    name: 'Baltimore/Washington',
+    city: 'Baltimore',
+    country: 'US',
+    lat: 39.1754,
+    lon: -76.6683,
+  };
+  const pvd = findAirportByCode('PVD') || {
+    iata: 'PVD',
+    icao: 'KPVD',
+    name: 'Rhode Island T. F. Green',
+    city: 'Providence',
+    country: 'US',
+    lat: 41.724,
+    lon: -71.4282,
+  };
+  const nowMs = Date.parse('2026-12-25T22:00:00Z');
+
+  // 1. preview=1 sets liveAdsb=null; taxiing and ground contexts at SFO must still anchor origin=SFO
+  for (const phase of ['taxiing', 'ground']) {
+    const resolved = resolveAuthoritativeRoute({
+      staticRoute: { provider: 'adsbdb.com', origin: bwi, destination: pvd },
+      schedule: null,
+      liveAdsb: null,
+      context: { airportIata: 'SFO', phase },
+    });
+    assert.equal(resolved.routeStatus, 'stale_rejected', `Expected stale_rejected for phase=${phase}`);
+    assert.equal(resolved.rejectedRoute, 'BWI → PVD');
+    assert.equal(resolved.origin?.iata, 'SFO', `Expected origin SFO anchored for phase=${phase} with liveAdsb=null`);
+    assert.equal(resolved.destination, null);
+  }
+
+  // 2. Partial liveAdsb without coords (onGround: true) still anchors SFO when context is empty
+  const partialGround = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: bwi, destination: pvd },
+    schedule: null,
+    liveAdsb: { onGround: true },
+    context: { airportIata: 'SFO' },
+  });
+  assert.equal(partialGround.routeStatus, 'stale_rejected');
+  assert.equal(partialGround.origin?.iata, 'SFO');
+  assert.equal(partialGround.destination, null);
+
+  // 3. End-to-end WN3296 Route view model after stale BWI->PVD rejection
+  const resolvedWn3296 = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: bwi, destination: pvd },
+    schedule: null,
+    liveAdsb: null,
+    context: { airportIata: 'SFO', phase: 'taxiing' },
+  });
+  const wn3296Vm = buildFlightDetailViewModel(
+    {
+      id: 'preview_WN3296_2026-12-25',
+      flightCode: 'WN3296',
+      icaoCode: 'SWA3296',
+      airlineName: 'Southwest Airlines',
+      date: '2026-12-25',
+      origin: resolvedWn3296.origin,
+      destination: resolvedWn3296.destination,
+      routeStatus: resolvedWn3296.routeStatus,
+      routeNote: resolvedWn3296.routeNote,
+      rejectedRoute: resolvedWn3296.rejectedRoute,
+      isTemporaryPreview: true,
+      liveAdsb: {
+        hex: 'a32960',
+        callsign: 'SWA3296',
+        lat: 37.618,
+        lon: -122.382,
+        altFt: 0,
+        groundSpeedKt: 12,
+        headingDeg: 208,
+        aircraftType: 'B738',
+        phase: 'taxiing',
+        onGround: true,
+        updatedAt: new Date(nowMs).toISOString(),
+      },
+    },
+    { settings: { airlabsKey: '' }, runtimeConfig: { hasServerScheduleKeys: false } },
+    nowMs
+  );
+  assert.equal(wn3296Vm.hasKnownDestination, false);
+  assert.equal(wn3296Vm.displayStatus, 'Taxiing');
+  assert.equal(wn3296Vm.simplifiedRoute.originIata, 'SFO');
+  assert.equal(wn3296Vm.simplifiedRoute.originCity, 'San Francisco');
+  assert.equal(wn3296Vm.simplifiedRoute.anchorLabel, 'DEPARTING');
+  assert.equal(wn3296Vm.simplifiedRoute.telemetryLine, 'HDG 208° SW · At airfield');
+  assert.equal(wn3296Vm.simplifiedRoute.reasonNote, 'Ignored stale inbound route (BWI → PVD).');
+  assert.equal(formatRouteHeaderLabel(wn3296Vm), 'from SFO');
+
+  // 4. Defense-in-depth: even if origin is null on the ground, never emit "Airborne radar track"
+  const noOriginTaxi = buildSimplifiedRouteViewModel({
+    flight: {
+      flightCode: 'WN3296',
+      date: '2026-12-25',
+      origin: null,
+      destination: null,
+      liveAdsb: { phase: 'taxiing', onGround: true, headingDeg: 208 },
+    },
+    position: { source: 'LIVE_ADSB', headingDeg: 208 },
+    nowMs,
+  });
+  assert.equal(noOriginTaxi.originIata, 'LIVE');
+  assert.equal(noOriginTaxi.originCity, 'Ground taxi track');
+  assert.equal(noOriginTaxi.anchorLabel, 'DEPARTING');
+
+  const noOriginParked = buildSimplifiedRouteViewModel({
+    flight: {
+      flightCode: 'WN3296',
+      date: '2026-12-25',
+      origin: null,
+      destination: null,
+      liveAdsb: { phase: 'ground', onGround: true, headingDeg: 90 },
+    },
+    position: { source: 'LIVE_ADSB', headingDeg: 90 },
+    nowMs,
+  });
+  assert.equal(noOriginParked.originCity, 'On-ground radar track');
+  assert.equal(noOriginParked.anchorLabel, 'ON GROUND');
+
+  const noOriginAirborne = buildSimplifiedRouteViewModel({
+    flight: {
+      flightCode: 'WN3296',
+      date: '2026-12-25',
+      origin: null,
+      destination: null,
+      liveAdsb: { phase: 'overflight', onGround: false, headingDeg: 180 },
+    },
+    position: { source: 'LIVE_ADSB', headingDeg: 180 },
+    nowMs,
+  });
+  assert.equal(noOriginAirborne.originCity, 'Airborne radar track');
+  assert.equal(noOriginAirborne.anchorLabel, 'LIVE TRACK');
+
+  // 5. Shared route header label helper matches every route mode
+  assert.equal(formatRouteHeaderLabel(null), '');
+  assert.equal(
+    formatRouteHeaderLabel({ hasKnownDestination: false, simplifiedRoute: { originIata: 'LIVE', isScheduled: false } }),
+    'Live Radar'
+  );
+  assert.equal(
+    formatRouteHeaderLabel({ hasKnownDestination: false, simplifiedRoute: { originIata: 'SCHED', isScheduled: true } }),
+    'Scheduled'
+  );
+  assert.equal(
+    formatRouteHeaderLabel({ hasKnownDestination: true, route: { originIata: 'SFO', destIata: 'EWR' } }),
+    'SFO → EWR'
+  );
 });
