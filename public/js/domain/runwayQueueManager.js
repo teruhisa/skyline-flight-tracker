@@ -40,6 +40,9 @@ function selectCoherentVirtualFlow(depWeights, arrWeights) {
 
 const OPPOSING_HEADING_DEG = 135;
 const PARALLEL_HEADING_DEG = 20;
+const FAST_ROLL_MIN_SPEED_KT = 30;
+const LINEUP_LOCK_MAX_ALONG_NM = 0.45;
+const ON_RUNWAY_ALONG_PAD_NM = 0.08;
 const MAX_AIRBORNE_ASSIGN_HDG_DIFF_DEG = 65;
 const MAX_APPROACH_ASSIGN_ALT_FT = 5000;
 const MAX_FINAL_LABEL_ALT_FT = 3000;
@@ -119,6 +122,100 @@ function getRunwayHeadings(runways, ids = []) {
 
 function getFlowHeadings(runways, activeDepIds = [], activeArrIds = []) {
   return getRunwayHeadings(runways, [...activeDepIds, ...activeArrIds]);
+}
+
+function collectAssignedRunwayHeadings(aircraftList, runwayById) {
+  const headings = [];
+  for (const ac of aircraftList) {
+    if (!ac?.runwayId) continue;
+    const rwy = runwayById.get(ac.runwayId);
+    if (rwy) headings.push(getRunwayTrueHeading(rwy));
+  }
+  return headings;
+}
+
+function hasOpposingRunwayAssignments(aircraftList, runwayById) {
+  const headings = collectAssignedRunwayHeadings(aircraftList, runwayById);
+  for (let i = 0; i < headings.length; i += 1) {
+    for (let j = i + 1; j < headings.length; j += 1) {
+      if (angularDiffDeg(headings[i], headings[j]) >= OPPOSING_HEADING_DEG) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function rankAssignedRunwayIds(aircraftList, runways, maxCount = 3) {
+  const counts = new Map();
+  for (const ac of aircraftList) {
+    if (ac?.runwayId) counts.set(ac.runwayId, (counts.get(ac.runwayId) || 0) + 1);
+  }
+  if (!counts.size) return [];
+  const indexById = new Map(runways.map((r, i) => [r.id, i]));
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (indexById.get(a[0]) ?? 999) - (indexById.get(b[0]) ?? 999))
+    .slice(0, maxCount)
+    .map(([id]) => id);
+}
+
+/**
+ * Greedily elects non-opposing runway headings around anchorHeadings using parallel-heading
+ * cluster weight and caller-supplied tie-break ranks so a snapshot never assigns opposing ends.
+ */
+function electCoherentRunwayHeadings(aircraftList, runways, runwayById, anchorHeadings, scoreFn) {
+  const indexById = new Map(runways.map((r, i) => [r.id, i]));
+  const statsById = new Map();
+  for (const ac of aircraftList) {
+    if (!ac?.runwayId) continue;
+    const rwy = runwayById.get(ac.runwayId);
+    if (!rwy) continue;
+    const trueHeadingDeg = getRunwayTrueHeading(rwy);
+    if (isOpposingHeadings(trueHeadingDeg, anchorHeadings)) continue;
+    const { weight, primaryRank, secondaryRank } = scoreFn(ac);
+    const existing = statsById.get(rwy.id);
+    if (existing) {
+      existing.totalWeight += weight;
+      existing.primaryRank = Math.min(existing.primaryRank, primaryRank);
+      existing.secondaryRank = Math.min(existing.secondaryRank, secondaryRank);
+    } else {
+      statsById.set(rwy.id, {
+        id: rwy.id,
+        index: indexById.get(rwy.id) ?? 999,
+        trueHeadingDeg,
+        totalWeight: weight,
+        primaryRank,
+        secondaryRank,
+      });
+    }
+  }
+
+  const candidates = [...statsById.values()];
+  for (const c of candidates) {
+    c.clusterWeight = candidates.reduce(
+      (sum, other) =>
+        angularDiffDeg(c.trueHeadingDeg, other.trueHeadingDeg) <= PARALLEL_HEADING_DEG
+          ? sum + other.totalWeight
+          : sum,
+      0
+    );
+  }
+  candidates.sort(
+    (a, b) =>
+      b.clusterWeight - a.clusterWeight ||
+      b.totalWeight - a.totalWeight ||
+      a.primaryRank - b.primaryRank ||
+      a.secondaryRank - b.secondaryRank ||
+      a.index - b.index
+  );
+
+  const acceptedHeadings = [...anchorHeadings];
+  for (const c of candidates) {
+    if (!isOpposingHeadings(c.trueHeadingDeg, acceptedHeadings)) {
+      acceptedHeadings.push(c.trueHeadingDeg);
+    }
+  }
+  return acceptedHeadings;
 }
 
 /**
@@ -264,7 +361,8 @@ export function assignRunwayForAircraft(
   airport,
   runways = [],
   activeDepIds = [],
-  activeArrIds = []
+  activeArrIds = [],
+  extraFlowHeadings = []
 ) {
   if (!ac || !airport) return { runwayId: null, distToThreshNm: null };
 
@@ -285,7 +383,10 @@ export function assignRunwayForAircraft(
     };
   }
 
-  const activeFlowHeadings = getFlowHeadings(runways, activeDepIds, activeArrIds);
+  const activeFlowHeadings = [
+    ...getFlowHeadings(runways, activeDepIds, activeArrIds),
+    ...extraFlowHeadings,
+  ];
 
   if (ac.phase === 'taking_off' || ac.phase === 'approaching') {
     const isApproach = ac.phase === 'approaching';
@@ -321,18 +422,30 @@ export function assignRunwayForAircraft(
   const flowFiltered = depCapable.filter((r) => !isOpposingHeadings(getRunwayTrueHeading(r), activeFlowHeadings));
   const pool = flowFiltered.length ? flowFiltered : depCapable.length ? depCapable : runways;
 
-  // Priority 1: Physical on-runway lineup lock (aircraft is directly on a runway threshold aligned for takeoff)
+  // Priority 1: Physical on-runway lineup lock (aircraft is directly on a runway threshold aligned
+  // for takeoff, or accelerating on a fast takeoff roll anywhere down the runway).
+  const isFastRoll =
+    Number.isFinite(ac.groundSpeedKt) && ac.groundSpeedKt >= FAST_ROLL_MIN_SPEED_KT;
   let linedUp = null;
   let linedUpCrossM = Number.POSITIVE_INFINITY;
   for (const rwy of pool) {
-    const trueHdg = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+    const trueHdg = getRunwayTrueHeading(rwy);
+    const hasEnd = Number.isFinite(rwy.endLat) && Number.isFinite(rwy.endLon);
+    const maxAlongNm =
+      isFastRoll && hasEnd
+        ? Math.max(
+            LINEUP_LOCK_MAX_ALONG_NM,
+            haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon) +
+              ON_RUNWAY_ALONG_PAD_NM
+          )
+        : LINEUP_LOCK_MAX_ALONG_NM;
     const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
     const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
     const relRad = toRadians(brg - trueHdg);
     const alongNm = distNm * Math.cos(relRad);
     const crossM = Math.abs(distNm * Math.sin(relRad)) * 1852;
-    const hdgOk = ac.headingDeg !== null && angularDiffDeg(ac.headingDeg, trueHdg) <= 35;
-    if (hdgOk && crossM <= 75 && alongNm >= -0.08 && alongNm <= 0.45 && crossM < linedUpCrossM) {
+    const hdgOk = Number.isFinite(ac.headingDeg) && angularDiffDeg(ac.headingDeg, trueHdg) <= 35;
+    if (hdgOk && crossM <= 75 && alongNm >= -0.08 && alongNm <= maxAlongNm && crossM < linedUpCrossM) {
       linedUpCrossM = crossM;
       linedUp = rwy;
     }
@@ -443,8 +556,9 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     ? selectCoherentActiveFlow(runways, depWeights, arrWeights)
     : selectCoherentVirtualFlow(depWeights, arrWeights);
 
-  // Re-assign airborne aircraft strictly against the elected coherent airfield flow
-  const takingOff = initialTakingOff.map(({ ac }) => {
+  // Re-assign airborne aircraft strictly against the elected coherent airfield flow, then
+  // resolve any mutual opposition introduced on unvoted perpendicular axes or empty-vote hubs.
+  let takingOff = initialTakingOff.map(({ ac }) => {
     const { runwayId, distToThreshNm } = assignRunwayForAircraft(
       ac,
       airport,
@@ -455,7 +569,7 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     return { ...ac, runwayId, distToThreshNm };
   });
 
-  const approaching = initialApproaching.map(({ ac }) => {
+  let approaching = initialApproaching.map(({ ac }) => {
     const { runwayId, distToThreshNm } = assignRunwayForAircraft(
       ac,
       airport,
@@ -465,6 +579,53 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     );
     return { ...ac, runwayId, distToThreshNm };
   });
+
+  const baseFlowHeadings = getFlowHeadings(runways, activeDepIds, activeArrIds);
+  let airborneAnchorHeadings = baseFlowHeadings;
+  if (runways.length) {
+    const allAirborne = [...takingOff, ...approaching];
+    if (hasOpposingRunwayAssignments(allAirborne, runwayById)) {
+      const coherentAirborneHeadings = electCoherentRunwayHeadings(
+        allAirborne,
+        runways,
+        runwayById,
+        baseFlowHeadings,
+        (ac) => {
+          const alt = Number.isFinite(ac.altFt) ? ac.altFt : 6000;
+          const dist = Number.isFinite(ac.distToThreshNm) ? ac.distToThreshNm : 10;
+          return {
+            weight: (alt <= 3000 ? 3 : alt <= 5000 ? 2 : 1) + (dist <= 6 ? 1 : 0),
+            primaryRank: alt,
+            secondaryRank: dist,
+          };
+        }
+      );
+      const reassignIfOpposing = (ac) => {
+        if (!ac.runwayId) return ac;
+        const rwy = runwayById.get(ac.runwayId);
+        if (!rwy || !isOpposingHeadings(getRunwayTrueHeading(rwy), coherentAirborneHeadings)) {
+          return ac;
+        }
+        const { runwayId, distToThreshNm } = assignRunwayForAircraft(
+          ac,
+          airport,
+          runways,
+          activeDepIds,
+          activeArrIds,
+          coherentAirborneHeadings
+        );
+        return { ...ac, runwayId, distToThreshNm };
+      };
+      takingOff = takingOff.map(reassignIfOpposing);
+      approaching = approaching.map(reassignIfOpposing);
+      airborneAnchorHeadings = coherentAirborneHeadings;
+    } else {
+      airborneAnchorHeadings = [
+        ...baseFlowHeadings,
+        ...collectAssignedRunwayHeadings(allAirborne, runwayById),
+      ];
+    }
+  }
 
   const activeDepSet = new Set(activeDepIds);
   const activeArrSet = new Set(activeArrIds);
@@ -473,7 +634,8 @@ export function buildRunwayQueues(classifiedActivity, airport) {
   const isArrivalCorridorRunway = (r) =>
     activeArrSet.has(r.id) ||
     r.role === 'arrival' ||
-    activeArrHeadings.some((hdg) => angularDiffDeg(getRunwayTrueHeading(r), hdg) <= 10);
+    (r.role !== 'departure' &&
+      activeArrHeadings.some((hdg) => angularDiffDeg(getRunwayTrueHeading(r), hdg) <= 10));
   const arrOnlyRunways = runways.filter((r) => !activeDepSet.has(r.id) && isArrivalCorridorRunway(r));
   const sharedArrRunways = runways.filter((r) => activeDepSet.has(r.id) && isArrivalCorridorRunway(r));
 
@@ -508,8 +670,8 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     return false;
   };
 
-  // 2. Assign taxiing aircraft to active departure runways & separate landing rollouts
-  const departureTaxiing = [];
+  // 2. Assign taxiing aircraft against coherent airborne anchors & separate landing rollouts
+  let departureTaxiing = [];
   const arrivalRollouts = [];
   for (const ac of classifiedActivity.taxiing || []) {
     if (ac.isArrivingTaxi || isOnArrivalRollout(ac)) {
@@ -521,10 +683,48 @@ export function buildRunwayQueues(classifiedActivity, airport) {
       airport,
       runways,
       activeDepIds,
-      activeArrIds
+      activeArrIds,
+      airborneAnchorHeadings
     );
-    const holdingShort = distToThreshNm !== null && distToThreshNm <= 0.45;
+    const holdingShort = distToThreshNm !== null && distToThreshNm <= LINEUP_LOCK_MAX_ALONG_NM;
     departureTaxiing.push({ ...ac, runwayId, distToThreshNm, holdingShort });
+  }
+
+  // Enforce mutual coherence across perpendicular taxiing assignments (e.g. JFK 13R vs 31L
+  // while 22R/22L are active) so a single snapshot never assigns opposing ends of one runway.
+  if (runways.length && hasOpposingRunwayAssignments(departureTaxiing, runwayById)) {
+    const coherentTaxiHeadings = electCoherentRunwayHeadings(
+      departureTaxiing,
+      runways,
+      runwayById,
+      airborneAnchorHeadings,
+      (ac) => {
+        const gs = Number.isFinite(ac.groundSpeedKt) ? ac.groundSpeedKt : 0;
+        const dist = Number.isFinite(ac.distToThreshNm) ? ac.distToThreshNm : 99;
+        return {
+          weight: gs >= FAST_ROLL_MIN_SPEED_KT ? 3 : dist <= LINEUP_LOCK_MAX_ALONG_NM ? 2 : 1,
+          primaryRank: dist,
+          secondaryRank: -gs,
+        };
+      }
+    );
+    departureTaxiing = departureTaxiing.map((ac) => {
+      if (!ac.runwayId) return ac;
+      const rwy = runwayById.get(ac.runwayId);
+      if (!rwy || !isOpposingHeadings(getRunwayTrueHeading(rwy), coherentTaxiHeadings)) {
+        return ac;
+      }
+      const { runwayId, distToThreshNm } = assignRunwayForAircraft(
+        ac,
+        airport,
+        runways,
+        activeDepIds,
+        activeArrIds,
+        coherentTaxiHeadings
+      );
+      const holdingShort = distToThreshNm !== null && distToThreshNm <= LINEUP_LOCK_MAX_ALONG_NM;
+      return { ...ac, runwayId, distToThreshNm, holdingShort };
+    });
   }
   const taxiing = departureTaxiing;
 
@@ -589,15 +789,29 @@ export function buildRunwayQueues(classifiedActivity, airport) {
   for (const ac of departureQueue) ensureRwy(ac.runwayId).departures.push(ac);
   for (const ac of arrivalQueue) ensureRwy(ac.runwayId).arrivals.push(ac);
 
-  const fallbackDepIds = activeDepIds.length
+  const effectiveDepSeed = activeDepIds.length
     ? activeDepIds
-    : selectFallbackRunways(runways, 'departure', activeArrHeadings);
-  const fallbackArrAnchorHeadings = activeDepHeadings.length
-    ? activeDepHeadings
-    : getRunwayHeadings(runways, fallbackDepIds);
-  const fallbackArrIds = activeArrIds.length
+    : runways.length
+      ? rankAssignedRunwayIds(takingOff, runways)
+      : [];
+  const effectiveArrSeed = activeArrIds.length
     ? activeArrIds
-    : selectFallbackRunways(runways, 'arrival', fallbackArrAnchorHeadings);
+    : runways.length
+      ? rankAssignedRunwayIds(approaching, runways)
+      : [];
+  const taxiAnchorHeadings = collectAssignedRunwayHeadings(departureTaxiing, runwayById);
+  const fallbackDepIds = effectiveDepSeed.length
+    ? effectiveDepSeed
+    : selectFallbackRunways(runways, 'departure', [
+        ...getRunwayHeadings(runways, effectiveArrSeed),
+        ...taxiAnchorHeadings,
+      ]);
+  const fallbackArrIds = effectiveArrSeed.length
+    ? effectiveArrSeed
+    : selectFallbackRunways(runways, 'arrival', [
+        ...getRunwayHeadings(runways, fallbackDepIds),
+        ...taxiAnchorHeadings,
+      ]);
 
   return {
     activeRunways: {
@@ -616,7 +830,6 @@ export function buildRunwayQueues(classifiedActivity, airport) {
 }
 
 const ON_RUNWAY_CROSS_TRACK_M = 70;
-const ON_RUNWAY_ALONG_PAD_NM = 0.08;
 const LINEUP_MAX_ALONG_NM = 0.45;
 const LINEUP_MAX_CROSS_M = 85;
 const LINEUP_MAX_SPEED_KT = 80;

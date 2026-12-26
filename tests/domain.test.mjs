@@ -80,6 +80,7 @@ import {
   resolveAuthoritativeRoute,
 } from '../public/js/domain/routeValidator.js';
 import {
+  assignRunwayForAircraft,
   buildRunwayQueues,
   isDepartureLineupOrRoll,
   rankDepartureTaxiing,
@@ -4644,4 +4645,196 @@ test('QA-022: HPN/TEB/ISP and LBG peer metro filtering blocks JFK/CDG queue leak
     true,
     'Legitimate LGA 13 7nm final passing near TEB must stay valid'
   );
+});
+
+test('QA-023: enforces snapshot-wide non-opposing runway coherence across JFK/HND queues & fallbacks and locks fast takeoff rolls', () => {
+  const jfk = findAirportByCode('JFK');
+  const hnd = findAirportByCode('HND');
+
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  const assertSnapshotCoherent = (airport, q, label) => {
+    const byId = new Map(AIRPORT_RUNWAYS[airport.iata].map((r) => [r.id, r]));
+    const allIds = [
+      ...q.activeRunways.departures,
+      ...q.activeRunways.arrivals,
+      ...q.departureQueue.map((ac) => ac.runwayId),
+      ...q.arrivalQueue.map((ac) => ac.runwayId),
+    ].filter(Boolean);
+    const uniqueEntries = [...new Set(allIds)]
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .map((r) => ({ id: r.id, hdg: initialBearingDeg(r.threshLat, r.threshLon, r.endLat, r.endLon) }));
+    for (let i = 0; i < uniqueEntries.length; i += 1) {
+      for (let j = i + 1; j < uniqueEntries.length; j += 1) {
+        const diff = angularDiffDeg(uniqueEntries[i].hdg, uniqueEntries[j].hdg);
+        assert.ok(
+          diff < 135,
+          `${label}: opposing runways ${uniqueEntries[i].id} (${Math.round(uniqueEntries[i].hdg)}°) and ${uniqueEntries[j].id} (${Math.round(uniqueEntries[j].hdg)}°) diff=${Math.round(diff)}° (all=${uniqueEntries.map((e) => e.id).join(',')})`
+        );
+      }
+    }
+  };
+
+  const jfk22R = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '22R');
+  const jfk22L = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '22L');
+  const jfk13R = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '13R');
+  const jfk13L = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '13L');
+  const jfk31L = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '31L');
+  const jfk31R = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '31R');
+  const hnd34R = AIRPORT_RUNWAYS.HND.find((r) => r.id === '34R');
+
+  const hdg22R = initialBearingDeg(jfk22R.threshLat, jfk22R.threshLon, jfk22R.endLat, jfk22R.endLon);
+  const hdg22L = initialBearingDeg(jfk22L.threshLat, jfk22L.threshLon, jfk22L.endLat, jfk22L.endLon);
+  const hdg13L = initialBearingDeg(jfk13L.threshLat, jfk13L.threshLon, jfk13L.endLat, jfk13L.endLon);
+  const hdg31R = initialBearingDeg(jfk31R.threshLat, jfk31R.threshLon, jfk31R.endLat, jfk31R.endLon);
+  const hdg34R = initialBearingDeg(hnd34R.threshLat, hnd34R.threshLon, hnd34R.endLat, hnd34R.endLon);
+
+  // 1. Live JFK Browser R3 repro: DEP 22R · ARR 22L with YX4405 taxiing near 13R and AF6N taxiing near 31L
+  //    must NEVER assign both 13R and 31L in the same DEP queue snapshot.
+  const jfk22DepPt = destPoint(jfk22R.endLat, jfk22R.endLon, hdg22R, 2.0);
+  const jfk22ArrPt = destPoint(jfk22L.threshLat, jfk22L.threshLon, (hdg22L + 180) % 360, 3.0);
+  const jfkBrowserQ = buildRunwayQueues(
+    {
+      takingOff: [
+        { hex: 'd22r', callsign: 'JBU100', lat: jfk22DepPt.lat, lon: jfk22DepPt.lon, altFt: 1400, headingDeg: Math.round(hdg22R), groundSpeedKt: 185, phase: 'taking_off', distanceNm: 2.5 },
+      ],
+      approaching: [
+        { hex: 'a22l', callsign: 'DAL200', lat: jfk22ArrPt.lat, lon: jfk22ArrPt.lon, altFt: 1200, headingDeg: Math.round(hdg22L), groundSpeedKt: 145, phase: 'approaching', distanceNm: 3.5 },
+      ],
+      taxiing: [
+        { hex: 'yx4405', callsign: 'YX4405', lat: jfk13R.threshLat, lon: jfk13R.threshLon, altFt: 0, onGround: true, headingDeg: 126, groundSpeedKt: 10, phase: 'taxiing', distanceNm: 1.0 },
+        { hex: 'af6n', callsign: 'AF6N', lat: jfk31L.threshLat, lon: jfk31L.threshLon, altFt: 0, onGround: true, headingDeg: 306, groundSpeedKt: 12, phase: 'taxiing', distanceNm: 1.0 },
+      ],
+      ground: [],
+      overflight: [],
+    },
+    jfk
+  );
+  assert.deepEqual(jfkBrowserQ.activeRunways, { departures: ['22R'], arrivals: ['22L'] });
+  assertSnapshotCoherent(jfk, jfkBrowserQ, 'JFK Browser R3 22R/22L');
+  const assignedJfkDepIds = new Set(jfkBrowserQ.departureQueue.map((ac) => ac.runwayId));
+  assert.equal(assignedJfkDepIds.has('13R') && assignedJfkDepIds.has('31L'), false);
+
+  // Stronger 13R cluster (2 aircraft lined up/holding on 13R vs 1 distant taxiing near 31L) chooses 13R over 31L
+  const jfk13WinsQ = buildRunwayQueues(
+    {
+      takingOff: [
+        { hex: 'd22r', callsign: 'JBU100', lat: jfk22DepPt.lat, lon: jfk22DepPt.lon, altFt: 1400, headingDeg: Math.round(hdg22R), groundSpeedKt: 185, phase: 'taking_off', distanceNm: 2.5 },
+      ],
+      approaching: [
+        { hex: 'a22l', callsign: 'DAL200', lat: jfk22ArrPt.lat, lon: jfk22ArrPt.lon, altFt: 1200, headingDeg: Math.round(hdg22L), groundSpeedKt: 145, phase: 'approaching', distanceNm: 3.5 },
+      ],
+      taxiing: [
+        { hex: 't13a', callsign: 'RPA4405', lat: jfk13R.threshLat, lon: jfk13R.threshLon, altFt: 0, onGround: true, headingDeg: 126, groundSpeedKt: 8, phase: 'taxiing', distanceNm: 1.0 },
+        { hex: 't13b', callsign: 'JBU1111', lat: jfk13R.threshLat + 0.001, lon: jfk13R.threshLon - 0.001, altFt: 0, onGround: true, headingDeg: 126, groundSpeedKt: 11, phase: 'taxiing', distanceNm: 1.1 },
+        { hex: 't31', callsign: 'AFR6N', lat: jfk31L.threshLat - 0.002, lon: jfk31L.threshLon + 0.002, altFt: 0, onGround: true, headingDeg: 306, groundSpeedKt: 9, phase: 'taxiing', distanceNm: 1.4 },
+      ],
+      ground: [],
+      overflight: [],
+    },
+    jfk
+  );
+  assertSnapshotCoherent(jfk, jfk13WinsQ, 'JFK 13R majority cluster');
+  assert.equal(jfk13WinsQ.departureQueue.find((ac) => ac.hex === 't13a')?.runwayId, '13R');
+  assert.equal(jfk13WinsQ.departureQueue.find((ac) => ac.hex === 't13b')?.runwayId, '13R');
+  assert.notEqual(jfk13WinsQ.departureQueue.find((ac) => ac.hex === 't31')?.runwayId, '31L');
+
+  // 2. Live JFK Probe R3 repro: empty activeDepIds with ARR 22L voted, YX3452 unvoted approaching 13L,
+  //    B61111 taxiing near 13R, and B620 rolling at 84 kt, hdg 211° down 22R past 0.45 nm.
+  const yx3452Pt = destPoint(jfk13L.threshLat, jfk13L.threshLon, (hdg13L + 180) % 360, 12.5);
+  const stray31RPt = destPoint(jfk31R.threshLat, jfk31R.threshLon, (hdg31R + 180) % 360, 9.0);
+  const b620Pt = destPoint(jfk22R.threshLat, jfk22R.threshLon, hdg22R, 1.85);
+  const jfkProbeQ = buildRunwayQueues(
+    {
+      takingOff: [],
+      approaching: [
+        { hex: 'a22l', callsign: 'DAL200', lat: jfk22ArrPt.lat, lon: jfk22ArrPt.lon, altFt: 1200, headingDeg: Math.round(hdg22L), groundSpeedKt: 145, phase: 'approaching', distanceNm: 3.5 },
+        { hex: 'yx3452', callsign: 'YX3452', lat: yx3452Pt.lat, lon: yx3452Pt.lon, altFt: 3200, headingDeg: 175, groundSpeedKt: 165, phase: 'approaching', distanceNm: 12.5 },
+        { hex: 'opp31r', callsign: 'DAL999', lat: stray31RPt.lat, lon: stray31RPt.lon, altFt: 4800, headingDeg: 250, groundSpeedKt: 190, phase: 'approaching', distanceNm: 9.0 },
+      ],
+      taxiing: [
+        { hex: 'b61111', callsign: 'B61111', lat: jfk13R.threshLat, lon: jfk13R.threshLon, altFt: 0, onGround: true, headingDeg: 126, groundSpeedKt: 10, phase: 'taxiing', distanceNm: 1.0 },
+        { hex: 'b620', callsign: 'B620', lat: b620Pt.lat, lon: b620Pt.lon, altFt: 0, onGround: true, headingDeg: 211, groundSpeedKt: 84, phase: 'taxiing', distanceNm: 0.8 },
+      ],
+      ground: [],
+      overflight: [],
+    },
+    jfk
+  );
+  assertSnapshotCoherent(jfk, jfkProbeQ, 'JFK Probe R3 empty DEP fallback');
+  assert.equal(jfkProbeQ.arrivalQueue.find((ac) => ac.hex === 'yx3452')?.runwayId, '13L');
+  assert.equal(jfkProbeQ.arrivalQueue.find((ac) => ac.hex === 'opp31r')?.runwayId, null);
+  assert.equal(jfkProbeQ.activeRunways.departures.includes('31L'), false);
+  assert.equal(jfkProbeQ.departureQueue.find((ac) => ac.hex === 'b61111')?.runwayId, '13R');
+  assert.equal(jfkProbeQ.departureQueue.find((ac) => ac.hex === 'b620')?.runwayId, '22R');
+
+  // 3. Direct assignRunwayForAircraft() fast takeoff roll lock along entire runway length (vs slow taxiing <= 0.45 nm)
+  assert.deepEqual(
+    assignRunwayForAircraft(
+      { lat: b620Pt.lat, lon: b620Pt.lon, headingDeg: 211, groundSpeedKt: 84, phase: 'taxiing' },
+      jfk,
+      AIRPORT_RUNWAYS.JFK,
+      ['31L', '22R'],
+      ['22L']
+    ).runwayId,
+    '22R'
+  );
+  // Exact 30 kt boundary stays locked on 22R past 0.45 nm; far past departure end falls out cleanly
+  assert.equal(
+    assignRunwayForAircraft(
+      { lat: b620Pt.lat, lon: b620Pt.lon, headingDeg: 211, groundSpeedKt: 30, phase: 'taxiing' },
+      jfk,
+      AIRPORT_RUNWAYS.JFK,
+      ['31L', '22R'],
+      ['22L']
+    ).runwayId,
+    '22R'
+  );
+  const offRunwayPt = destPoint(jfk22R.endLat, jfk22R.endLon, hdg22R, 0.25);
+  assert.notEqual(
+    assignRunwayForAircraft(
+      { lat: offRunwayPt.lat, lon: offRunwayPt.lon, headingDeg: 211, groundSpeedKt: 84, phase: 'taxiing' },
+      jfk,
+      AIRPORT_RUNWAYS.JFK,
+      ['31L', '22R'],
+      ['22L']
+    ).runwayId,
+    '22R'
+  );
+
+  // 4. Live HND Probe R3 repro: empty-vote hub with SQ636 approaching 34R (hdg 27°, 2450 ft)
+  //    and high-alt TTW217 climbing on opposing 16R (7850 ft) must never emit opposing 16R/16L.
+  const sqPt = destPoint(hnd34R.threshLat, hnd34R.threshLon, (hdg34R + 180) % 360, 5.0);
+  const ttwPt = destPoint(hnd.lat, hnd.lon, 157, 4.0);
+  const hndProbeQ = buildRunwayQueues(
+    {
+      takingOff: [
+        { hex: 'ttw217', callsign: 'TTW217', lat: ttwPt.lat, lon: ttwPt.lon, altFt: 7850, headingDeg: 157, groundSpeedKt: 250, phase: 'taking_off', distanceNm: 4.0 },
+      ],
+      approaching: [
+        { hex: 'sq636', callsign: 'SQ636', lat: sqPt.lat, lon: sqPt.lon, altFt: 2450, headingDeg: 27, groundSpeedKt: 160, phase: 'approaching', distanceNm: 5.0 },
+      ],
+      taxiing: [],
+      ground: [],
+      overflight: [],
+    },
+    hnd
+  );
+  assertSnapshotCoherent(hnd, hndProbeQ, 'HND Probe R3 empty-vote fallback');
+  assert.equal(hndProbeQ.arrivalQueue.find((ac) => ac.hex === 'sq636')?.runwayId, '34R');
+  assert.equal(hndProbeQ.departureQueue.find((ac) => ac.hex === 'ttw217')?.runwayId, null);
+  assert.deepEqual(hndProbeQ.activeRunways.arrivals, ['34R']);
+  assert.deepEqual(hndProbeQ.activeRunways.departures, ['05']);
+  assert.equal(hndProbeQ.activeRunways.departures.includes('16R'), false);
+  assert.equal(hndProbeQ.activeRunways.arrivals.includes('16L'), false);
 });
