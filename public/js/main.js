@@ -753,10 +753,13 @@ function renderAll() {
   renderAirportView(airportVm, els, {
     onFilterChange: (filter) => {
       state.activityFilter = filter;
+      if (filter === 'ground') {
+        state.selectedRunway = 'ALL';
+      }
       renderAll();
     },
     onRunwayChange: (rwy) => {
-      state.selectedRunway = rwy || 'ALL';
+      state.selectedRunway = state.activityFilter === 'ground' ? 'ALL' : rwy || 'ALL';
       renderAll();
     },
     onRetryRadar: () => {
@@ -881,7 +884,8 @@ function renderAll() {
     const watchedCodes = expandCodeCandidates(state.watchedFlightCode, watchedAc);
     const selectedCodes = expandCodeCandidates(state.selectedStripCallsign, selectedAirportAc);
 
-    const rwyTag = state.selectedRunway !== 'ALL' ? ` · RWY ${state.selectedRunway}` : '';
+    const effectiveRunway = airportVm.runwaySummary?.selectedRunway || 'ALL';
+    const rwyTag = effectiveRunway !== 'ALL' ? ` · RWY ${effectiveRunway}` : '';
     els.mapModeLabel.textContent = state.settings.commercialOnly
       ? `${state.primaryAirport.iata}${rwyTag} · Commercial`
       : `${state.primaryAirport.iata}${rwyTag} Runways`;
@@ -917,7 +921,7 @@ function renderAll() {
         watchedCodes,
         selectedAircraft: selectedAirportAc,
         selectedCodes,
-        selectedRunway: state.selectedRunway,
+        selectedRunway: effectiveRunway,
         activeRunways: airportVm.runwaySummary,
         onSelectionClear: () => {
           if (state.selectedStripCallsign || state.previewFlight) {

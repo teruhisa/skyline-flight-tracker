@@ -1141,3 +1141,110 @@ test('QA-007 renderer regression: taxiing WN3296 with rejected stale route rende
   assert.equal(container.innerHTML.includes('→ TBD'), false);
   assert.equal(container.innerHTML.includes('Airborne radar track'), false);
 });
+
+test('QA-008 client wiring & renderer: Parked tab clears/ignores runway filter pill and syncs map radar to effectiveRunway', async () => {
+  const sfo = findAirportByCode('SFO');
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+
+  // Verify main.js clears selectedRunway when switching to ground, guards onRunwayChange on ground,
+  // and derives map badge + map radar runway filter from airportVm.runwaySummary.selectedRunway
+  assert.match(
+    mainSrc,
+    /onFilterChange:\s*\(filter\)\s*=>\s*\{\s*state\.activityFilter = filter;\s*if \(filter === 'ground'\)\s*\{\s*state\.selectedRunway = 'ALL';\s*\}\s*renderAll\(\);\s*\}/
+  );
+  assert.match(
+    mainSrc,
+    /onRunwayChange:\s*\(rwy\)\s*=>\s*\{\s*state\.selectedRunway = state\.activityFilter === 'ground' \? 'ALL' : rwy \|\| 'ALL';/
+  );
+  assert.match(
+    mainSrc,
+    /const effectiveRunway = airportVm\.runwaySummary\?\.selectedRunway \|\| 'ALL';/
+  );
+  assert.match(
+    mainSrc,
+    /const rwyTag = effectiveRunway !== 'ALL' \? ` · RWY \$\{effectiveRunway\}` : '';/
+  );
+  assert.match(mainSrc, /selectedRunway:\s*effectiveRunway,/);
+
+  // Verify renderAirportView highlights All RWY (not 28L) and renders parked strips (not empty state)
+  const parkedVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: {
+      airport: sfo,
+      takingOff: [
+        { hex: 'd1', callsign: 'DAL405', iataCode: 'DL405', icaoCode: 'DAL405', isCommercial: true, phase: 'taking_off', altFt: 1200, groundSpeedKt: 175, verticalRateFpm: 2200, headingDeg: 15, distanceNm: 1.1, lat: 37.638, lon: -122.361 },
+      ],
+      taxiing: [],
+      approaching: [
+        { hex: 'a1', callsign: 'JAL1', iataCode: 'JL1', icaoCode: 'JAL1', isCommercial: true, phase: 'approaching', altFt: 2600, groundSpeedKt: 170, verticalRateFpm: -800, headingDeg: 284, distanceNm: 6.5, lat: 37.565, lon: -122.230 },
+      ],
+      overflight: [],
+      ground: [
+        { hex: 'p1', callsign: 'UAL2818', iataCode: 'UA2818', icaoCode: 'UAL2818', isCommercial: true, phase: 'ground', onGround: true, altFt: 0, groundSpeedKt: 0, distanceNm: 0.2, lat: 37.616, lon: -122.386 },
+      ],
+      counts: { takingOff: 1, taxiing: 0, approaching: 1, ground: 1, overflight: 0, active: 2, total: 3 },
+    },
+    activityFilter: 'ground',
+    selectedRunway: '28L',
+    settings: { commercialOnly: true },
+  });
+
+  const appendedBays = [];
+  const createFakeEl = () => {
+    const children = [];
+    return {
+      className: '',
+      dataset: {},
+      innerHTML: '',
+      children,
+      appendChild(child) {
+        children.push(child);
+      },
+      addEventListener() {},
+      remove() {},
+      querySelectorAll() {
+        return [];
+      },
+      getBoundingClientRect() {
+        return { top: 0, left: 0, width: 320, height: 56 };
+      },
+    };
+  };
+  const airportEls = {
+    airportTitle: { textContent: '' },
+    airportSubtitle: { textContent: '' },
+    activityChips: { innerHTML: '', querySelectorAll: () => [] },
+    runwayBar: { innerHTML: '', querySelectorAll: () => [] },
+    activityMeta: { innerHTML: '' },
+    activityList: {
+      innerHTML: '',
+      dataset: {},
+      appendChild(el) {
+        appendedBays.push(el);
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = { createElement: () => createFakeEl() };
+  globalThis.window = { matchMedia: () => ({ matches: true }) };
+  try {
+    renderAirportView(parkedVm, airportEls, {
+      onFilterChange: () => {},
+      onRunwayChange: () => {},
+      onTrackCallsign: () => {},
+    });
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+  assert.match(airportEls.runwayBar.innerHTML, /class="rwy-pill active" data-rwy="ALL"/);
+  assert.equal(airportEls.runwayBar.innerHTML.includes('class="rwy-pill active" data-rwy="28L"'), false);
+  assert.equal(airportEls.activityList.innerHTML.includes('airport-empty-state'), false);
+  assert.equal(appendedBays.length, 1);
+  assert.equal(appendedBays[0].dataset.bayKey, 'ALL:ground');
+  assert.equal(appendedBays[0].children.length, 1);
+  assert.ok(appendedBays[0].children[0].innerHTML.includes('UA2818'));
+});

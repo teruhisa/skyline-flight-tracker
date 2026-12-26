@@ -2806,3 +2806,121 @@ test('QA-007: taxiing/ground SFO flight with rejected stale route (WN3296 BWI->P
     'SFO → EWR'
   );
 });
+
+test('QA-008: Parked (ground) tab ignores active runway filter pills and never shows misleading "active on other runways" message', () => {
+  const sfo = findAirportByCode('SFO');
+  const parkedAircraft = Array.from({ length: 16 }, (_, idx) => {
+    const num = 100 + idx;
+    return {
+      hex: `p${idx.toString(16).padStart(4, '0')}`,
+      flight: `UAL${num} `,
+      lat: 37.616 + (idx % 4) * 0.0005,
+      lon: -122.386 + Math.floor(idx / 4) * 0.0005,
+      alt_baro: 'ground',
+      baro_rate: 0,
+      gs: 0,
+      track: 180,
+      t: 'B739',
+      category: 'A3',
+    };
+  });
+  const activeRunwayTraffic = [
+    { hex: 'd1', flight: 'DAL405  ', lat: 37.638, lon: -122.361, alt_baro: 1200, baro_rate: 2200, gs: 175, track: 15, t: 'A321', category: 'A3' },
+    { hex: 'a1', flight: 'JAL1    ', lat: 37.565, lon: -122.230, alt_baro: 2600, baro_rate: -800, gs: 170, track: 284, t: 'B77W', category: 'A5' },
+  ];
+  const activity = classifyAirportAircraft([...parkedAircraft, ...activeRunwayTraffic], sfo);
+  assert.equal(activity.counts.ground, 16);
+
+  // 1. Exact SFO repro: RWY 28L or RWY 01L selected, user switches to Parked (ground)
+  for (const rwy of ['28L', '01L']) {
+    const parkedVm = buildAirportViewModel({
+      primaryAirport: sfo,
+      airportActivity: activity,
+      activityFilter: 'ground',
+      selectedRunway: rwy,
+      settings: { commercialOnly: true },
+    });
+    assert.equal(parkedVm.rows.length, 16, `Expected all 16 parked aircraft visible with selectedRunway=${rwy}`);
+    assert.equal(parkedVm.runwaySummary.selectedRunway, 'ALL');
+    assert.notEqual(parkedVm.emptyState.kind, 'runway_empty');
+    assert.equal(parkedVm.emptyMessage.includes('active on other runways'), false);
+  }
+
+  // 2. Arriving taxi / rollout aircraft merged into ground (even with a runwayId) stay visible on Parked
+  const activityWithArrivingTaxi = {
+    ...activity,
+    taxiing: [
+      {
+        hex: 'arrtaxi1',
+        callsign: 'ASA222',
+        iataCode: 'AS222',
+        icaoCode: 'ASA222',
+        phase: 'taxiing',
+        isCommercial: true,
+        isArrivingTaxi: true,
+        runwayId: '28R',
+        onGround: true,
+        groundSpeedKt: 14,
+        distanceNm: 0.3,
+        lat: 37.619,
+        lon: -122.375,
+      },
+    ],
+  };
+  const parkedWithTaxiVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: activityWithArrivingTaxi,
+    activityFilter: 'ground',
+    selectedRunway: '28L',
+    settings: { commercialOnly: true },
+  });
+  assert.equal(parkedWithTaxiVm.rows.length, 17);
+  assert.equal(parkedWithTaxiVm.rows.some((r) => r.callsign === 'AS222'), true);
+  assert.equal(parkedWithTaxiVm.runwaySummary.selectedRunway, 'ALL');
+
+  // 3. Parked with only private/GA aircraft and commercialOnly=true reports filtered_commercial, not runway_empty
+  const gaOnlyParkedActivity = {
+    airport: sfo,
+    takingOff: activity.takingOff,
+    taxiing: [],
+    approaching: activity.approaching,
+    overflight: [],
+    ground: [
+      {
+        hex: 'ga01',
+        callsign: 'N172SP',
+        isCommercial: false,
+        phase: 'ground',
+        onGround: true,
+        groundSpeedKt: 0,
+        distanceNm: 0.2,
+        lat: 37.617,
+        lon: -122.385,
+      },
+    ],
+    counts: { takingOff: activity.takingOff.length, taxiing: 0, approaching: activity.approaching.length, ground: 1, overflight: 0, active: activity.takingOff.length + activity.approaching.length, total: activity.takingOff.length + activity.approaching.length + 1 },
+  };
+  const gaParkedVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: gaOnlyParkedActivity,
+    activityFilter: 'ground',
+    selectedRunway: '28L',
+    settings: { commercialOnly: true },
+  });
+  assert.equal(gaParkedVm.rows.length, 0);
+  assert.equal(gaParkedVm.emptyState.kind, 'filtered_commercial');
+  assert.match(gaParkedVm.emptyMessage, /1 private\/GA hidden/i);
+
+  // 4. Control: DEP and ARR tabs STILL filter strictly by selectedRunway and report runway_empty honestly
+  const depFilteredVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: activity,
+    activityFilter: 'queue_dep',
+    selectedRunway: '28L',
+    settings: { commercialOnly: true },
+  });
+  assert.equal(depFilteredVm.rows.length, 0);
+  assert.equal(depFilteredVm.runwaySummary.selectedRunway, '28L');
+  assert.equal(depFilteredVm.emptyState.kind, 'runway_empty');
+  assert.match(depFilteredVm.emptyMessage, /No flights on RWY 28L right now · 1 active on other runways\./);
+});

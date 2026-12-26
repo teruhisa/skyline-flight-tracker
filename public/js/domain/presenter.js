@@ -176,6 +176,7 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     : null;
 
   const activeFilter = state.activityFilter || 'queue_dep';
+  const effectiveRunway = activeFilter === 'ground' ? 'ALL' : selectedRunway;
   const rawItems =
     activeFilter === 'queue_dep'
       ? activeDepartureQueue
@@ -184,9 +185,9 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
         : enrichedActivity?.[activeFilter] || [];
 
   const items =
-    selectedRunway === 'ALL'
+    effectiveRunway === 'ALL'
       ? rawItems
-      : rawItems.filter((ac) => ac.runwayId === selectedRunway);
+      : rawItems.filter((ac) => ac.runwayId === effectiveRunway);
 
   const availableRunways = Array.from(
     new Set([
@@ -341,9 +342,9 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
           ? rawQueues.arrivalQueue || []
           : state.airportActivity?.[activeFilter] || [];
     const rawForRunway =
-      selectedRunway === 'ALL'
+      effectiveRunway === 'ALL'
         ? rawAllForTab
-        : rawAllForTab.filter((ac) => ac.runwayId === selectedRunway);
+        : rawAllForTab.filter((ac) => ac.runwayId === effectiveRunway);
     hiddenNonCommercialCount = Math.max(0, rawForRunway.length - items.length);
   }
 
@@ -381,11 +382,11 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
           : null,
       };
     }
-  } else if (selectedRunway !== 'ALL' && rawItems.length > 0) {
+  } else if (effectiveRunway !== 'ALL' && rawItems.length > 0) {
     emptyState = {
       kind: 'runway_empty',
       title: null,
-      message: `No flights on RWY ${selectedRunway} right now · ${rawItems.length} active on other runways.`,
+      message: `No flights on RWY ${effectiveRunway} right now · ${rawItems.length} active on other runways.`,
       action: { type: 'clear_runway', label: 'Show All RWY' },
     };
   } else if (commercialOnly && hiddenNonCommercialCount > 0) {
@@ -466,7 +467,7 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
       departures: queues.activeRunways?.departures || [],
       arrivals: queues.activeRunways?.arrivals || [],
       availableRunways,
-      selectedRunway,
+      selectedRunway: effectiveRunway,
     },
     enrichedActivity,
     queues,
