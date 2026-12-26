@@ -127,7 +127,8 @@ function isEndpointConsistentWithTerminal(endpoint, liveAdsb, context = {}, mode
       return true;
     }
 
-    // In explicit takeoff/approach radar context, reject neighboring metro endpoints unless clearly closer to the peer
+    // In explicit takeoff/approach radar context, anchor the terminal endpoint strictly to the hub
+    // so leaked peer metro flights (e.g. LGA->ATL at JFK, LAS->OAK at SFO) never validate as hub flights.
     const explicitMatchingPhase =
       (mode === 'departing' && context.phase === 'taking_off') ||
       (mode === 'approaching' && context.phase === 'approaching');
@@ -135,8 +136,7 @@ function isEndpointConsistentWithTerminal(endpoint, liveAdsb, context = {}, mode
       explicitMatchingPhase &&
       ctxAirport &&
       distToCtx <= MAX_CONTEXT_ANCHOR_KM &&
-      endpointCode !== ctxCode &&
-      distToEndpoint >= distToCtx * PEER_ENDPOINT_BYPASS_RATIO
+      endpointCode !== ctxCode
     ) {
       return false;
     }
@@ -338,7 +338,7 @@ export function resolveAuthoritativeRoute({
       liveAdsb &&
       Number.isFinite(liveAdsb.lat) &&
       Number.isFinite(liveAdsb.lon) &&
-      haversineKm(ctxAirport.lat, ctxAirport.lon, liveAdsb.lat, liveAdsb.lon) <= 65;
+      haversineKm(ctxAirport.lat, ctxAirport.lon, liveAdsb.lat, liveAdsb.lon) <= MAX_CONTEXT_ANCHOR_KM;
 
     return (
       (ctxNearLive ? ctxAirport : null) ||

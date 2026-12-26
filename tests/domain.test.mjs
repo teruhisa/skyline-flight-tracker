@@ -1978,7 +1978,9 @@ test('routeValidator (QA-003): rejects neighboring metro airport routes (OAK/SJC
   assert.equal(isRouteConsistentWithPosition(oak, bur, parkedOak, {}), true);
   assert.equal(isRouteConsistentWithPosition(oak, bur, parkedOak, { airportIata: 'OAK', phase: 'ground' }), true);
   const oakFinalEast = { lat: 37.63, lon: -122.02, altFt: 3500, verticalRateFpm: -700, groundSpeedKt: 175, onGround: false };
-  assert.equal(isRouteConsistentWithPosition(las, oak, oakFinalEast, { airportIata: 'SFO', phase: 'approaching' }), true);
+  assert.equal(isRouteConsistentWithPosition(las, oak, oakFinalEast, { airportIata: 'OAK', phase: 'approaching' }), true);
+  assert.equal(isRouteConsistentWithPosition(las, oak, oakFinalEast, {}), true);
+  assert.equal(isRouteConsistentWithPosition(las, oak, oakFinalEast, { airportIata: 'SFO', phase: 'approaching' }), false);
   const sfoClimbingHighOverOak = { lat: 37.72, lon: -122.25, altFt: 14000, verticalRateFpm: 2500, groundSpeedKt: 310, onGround: false };
   assert.equal(isRouteConsistentWithPosition(sfo, ewr, sfoClimbingHighOverOak, {}), true);
   const parkedUnmappedSpoke = { lat: 39.0, lon: -120.5, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
@@ -4604,9 +4606,11 @@ test('QA-022: HPN/TEB/ISP and LBG peer metro filtering blocks JFK/CDG queue leak
     isRouteConsistentWithPosition(hpn, chs, null, { airportIata: 'JFK', phase: 'taking_off' }),
     false
   );
-  // Genuine MX1366 physically much closer to HPN (7.2 nm vs 18.6 nm from JFK) preserves HPN->CHS (QA-003 parity)
+  // Genuine MX1366 physically closer to HPN validates under HPN/contextless lookups, never as a JFK departure (QA-025)
   const mxLive = { lat: mxPt.lat, lon: mxPt.lon, altFt: 10600, verticalRateFpm: 1800, groundSpeedKt: 290, onGround: false };
-  assert.equal(isRouteConsistentWithPosition(hpn, chs, mxLive, { airportIata: 'JFK', phase: 'taking_off' }), true);
+  assert.equal(isRouteConsistentWithPosition(hpn, chs, mxLive, { airportIata: 'HPN', phase: 'taking_off' }), true);
+  assert.equal(isRouteConsistentWithPosition(hpn, chs, mxLive, {}), true);
+  assert.equal(isRouteConsistentWithPosition(hpn, chs, mxLive, { airportIata: 'JFK', phase: 'taking_off' }), false);
 
   // LBG is recognized as nearest peer airport in routeValidator (contextless ground lookup)
   const parkedLbg = { lat: lbg.lat, lon: lbg.lon, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
@@ -5030,4 +5034,218 @@ test('QA-024: Route refresh preserves preview radar context (B6724 JFK FINAL #1 
   assert.equal(recoveredLive.routeStatus, 'live_schedule');
   assert.equal(recoveredLive.routeNote, null);
   assert.equal(recoveredLive.rejectedRoute, null);
+});
+
+test('QA-025: filters distant/off-centerline LGA and ORY traffic from JFK/CDG queues and anchors explicit hub route lookups', () => {
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  const jfk = findAirportByCode('JFK');
+  const lga = findAirportByCode('LGA');
+  const atl = findAirportByCode('ATL');
+  const cdg = findAirportByCode('CDG');
+  const ory = findAirportByCode('ORY');
+  const lhr = findAirportByCode('LHR');
+  const mla = { iata: 'MLA', icao: 'LMML', name: 'Malta International', city: 'Valletta', country: 'MT', lat: 35.8575, lon: 14.4775 };
+  const orn = { iata: 'ORN', icao: 'DAOO', name: 'Oran Es Senia', city: 'Oran', country: 'DZ', lat: 35.6239, lon: -0.6212 };
+
+  // 1. Live JFK browser repro: DL1407 (3,675 ft, ~15.0 nm from JFK / 6.9 nm from LGA, 2 nm off LGA 22 centerline)
+  //    and YX4437 (1,800 ft, ~14.1 nm from JFK / 5.3 nm from LGA) descending toward LGA.
+  const lga22 = AIRPORT_RUNWAYS.LGA.find((r) => r.id === '22');
+  const lga22Th = initialBearingDeg(lga22.threshLat, lga22.threshLon, lga22.endLat, lga22.endLon);
+  const dl1407Base = destPoint(lga22.threshLat, lga22.threshLon, (lga22Th + 180) % 360, 6.0);
+  const dl1407Pt = destPoint(dl1407Base.lat, dl1407Base.lon, (lga22Th + 90) % 360, 2.0);
+  const dl1407 = {
+    hex: 'a14070',
+    flight: 'DAL1407 ',
+    lat: dl1407Pt.lat,
+    lon: dl1407Pt.lon,
+    alt_baro: 3675,
+    baro_rate: -750,
+    gs: 175,
+    track: Math.round(lga22Th),
+    t: 'A321',
+    category: 'A3',
+  };
+  const yx4437Pt = destPoint(lga.lat, lga.lon, 350, 5.8);
+  const yx4437 = {
+    hex: 'a44370',
+    flight: 'RPA4437 ',
+    lat: yx4437Pt.lat,
+    lon: yx4437Pt.lon,
+    alt_baro: 1800,
+    baro_rate: -650,
+    gs: 155,
+    track: 212,
+    t: 'E75L',
+    category: 'A3',
+  };
+  const jfkArrRes = classifyAirportAircraft([dl1407, yx4437], jfk);
+  assert.equal(jfkArrRes.approaching.length, 0, 'LGA-bound DL1407/YX4437 must not leak into JFK ARR');
+  assert.deepEqual(jfkArrRes.overflight.map((a) => a.hex).sort(), ['a14070', 'a44370']);
+  assert.equal(classifyAirportAircraft([dl1407, yx4437], lga).approaching.length, 2, 'DL1407/YX4437 stay approaching when viewing LGA');
+
+  // 2. Live JFK probe repro: DL846 (8,200 ft, ~20.3 nm from JFK / ~12 nm from LGA) climbing off LGA toward ATL
+  const dl846Pt = destPoint(lga.lat, lga.lon, 290, 12.0);
+  const dl846 = {
+    hex: 'a08460',
+    flight: 'DAL846  ',
+    lat: dl846Pt.lat,
+    lon: dl846Pt.lon,
+    alt_baro: 8200,
+    baro_rate: 1900,
+    gs: 280,
+    track: 265,
+    t: 'A321',
+    category: 'A3',
+  };
+  const dl846CenterlinePt = destPoint(lga.lat, lga.lon, 302, 11.5);
+  const dl846Centerline = { ...dl846, hex: 'a08461', lat: dl846CenterlinePt.lat, lon: dl846CenterlinePt.lon, track: 302 };
+  const jfkDepRes = classifyAirportAircraft([dl846, dl846Centerline], jfk);
+  assert.equal(jfkDepRes.takingOff.length, 0, 'DL846 climbing off LGA at 8,200 ft must not leak into JFK DEP');
+  assert.equal(classifyAirportAircraft([dl846], lga).takingOff.length, 1, 'DL846 remains takingOff when viewing LGA');
+
+  // Real JFK 31L +16nm climb and 13L -12nm arrival (passing near LGA/TEB) stay protected in JFK queues
+  const jfk31L = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '31L');
+  const jfk31LTh = initialBearingDeg(jfk31L.threshLat, jfk31L.threshLon, jfk31L.endLat, jfk31L.endLon);
+  const jfk31LPt = destPoint(jfk31L.endLat, jfk31L.endLon, jfk31LTh, 16.0);
+  const jfk13L = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '13L');
+  const jfk13LTh = initialBearingDeg(jfk13L.threshLat, jfk13L.threshLon, jfk13L.endLat, jfk13L.endLon);
+  const jfk13LPt = destPoint(jfk13L.threshLat, jfk13L.threshLon, (jfk13LTh + 180) % 360, 12.0);
+  assert.equal(
+    classifyAirportAircraft(
+      [{ hex: 'jfk31p', flight: 'JBU100  ', lat: jfk31LPt.lat, lon: jfk31LPt.lon, alt_baro: 8200, baro_rate: 1900, gs: 280, track: Math.round(jfk31LTh), category: 'A3' }],
+      jfk
+    ).takingOff.length,
+    1,
+    'Real JFK 31L +16nm departure must remain in JFK takingOff'
+  );
+  assert.equal(
+    classifyAirportAircraft(
+      [{ hex: 'jfk13p', flight: 'DAL200  ', lat: jfk13LPt.lat, lon: jfk13LPt.lon, alt_baro: 3800, baro_rate: -800, gs: 180, track: Math.round(jfk13LTh), category: 'A3' }],
+      jfk
+    ).approaching.length,
+    1,
+    'Real JFK 13L -12nm arrival passing near LGA must remain in JFK approaching'
+  );
+
+  // 3. Live CDG probe repro: TVF32PG (5,275 ft, ~15.7 nm from CDG) and TVF33UV (8,125 ft, ~21.2 nm from CDG) descending into ORY
+  const ory24 = AIRPORT_RUNWAYS.ORY.find((r) => r.id === '24');
+  const ory24Th = initialBearingDeg(ory24.threshLat, ory24.threshLon, ory24.endLat, ory24.endLon);
+  const tvf32Base = destPoint(ory24.threshLat, ory24.threshLon, (ory24Th + 180) % 360, 5.0);
+  const tvf32Pt = destPoint(tvf32Base.lat, tvf32Base.lon, (ory24Th + 90) % 360, 2.0);
+  const tvf32pg = {
+    hex: '393200',
+    flight: 'TVF32PG ',
+    lat: tvf32Pt.lat,
+    lon: tvf32Pt.lon,
+    alt_baro: 5275,
+    baro_rate: -900,
+    gs: 210,
+    track: Math.round(ory24Th),
+    t: 'B738',
+    category: 'A3',
+  };
+  const tvf33Pt = destPoint(ory.lat, ory.lon, 250, 4.0);
+  const tvf33uv = {
+    hex: '393300',
+    flight: 'TVF33UV ',
+    lat: tvf33Pt.lat,
+    lon: tvf33Pt.lon,
+    alt_baro: 8125,
+    baro_rate: -1100,
+    gs: 240,
+    track: 62,
+    t: 'B738',
+    category: 'A3',
+  };
+  const ory02 = AIRPORT_RUNWAYS.ORY.find((r) => r.id === '02');
+  const ory02Th = initialBearingDeg(ory02.threshLat, ory02.threshLon, ory02.endLat, ory02.endLon);
+  const ory02Pt = destPoint(ory02.threshLat, ory02.threshLon, (ory02Th + 180) % 360, 5.0);
+  const ory02High = {
+    hex: '390200',
+    flight: 'TVF99AB ',
+    lat: ory02Pt.lat,
+    lon: ory02Pt.lon,
+    alt_baro: 6800,
+    baro_rate: -950,
+    gs: 220,
+    track: Math.round(ory02Th),
+    t: 'B738',
+    category: 'A3',
+  };
+  const cdgArrRes = classifyAirportAircraft([tvf32pg, tvf33uv, ory02High], cdg);
+  assert.equal(cdgArrRes.approaching.length, 0, 'ORY-bound TVF32PG/TVF33UV/TVF99AB must not leak into CDG ARR');
+  assert.equal(classifyAirportAircraft([tvf32pg, tvf33uv, ory02High], ory).approaching.length, 3, 'ORY arrivals remain approaching when viewing ORY');
+
+  // 4. routeValidator: tapping any flight in JFK ARR/DEP queue never resolves TBD -> LGA or LGA -> ATL
+  const dl1407Live = { lat: dl1407Pt.lat, lon: dl1407Pt.lon, altFt: 3675, verticalRateFpm: -750, groundSpeedKt: 175, onGround: false };
+  const dl1407Inferred = resolveAuthoritativeRoute({
+    staticRoute: null,
+    schedule: null,
+    liveAdsb: dl1407Live,
+    context: { airportIata: 'JFK', phase: 'approaching' },
+  });
+  assert.equal(dl1407Inferred.origin, null);
+  assert.equal(dl1407Inferred.destination?.iata, 'JFK', 'JFK radar tap must anchor inferred arrival to JFK, never LGA');
+
+  const dl846Live = { lat: dl846Pt.lat, lon: dl846Pt.lon, altFt: 8200, verticalRateFpm: 1900, groundSpeedKt: 280, onGround: false };
+  const dl846JfkRes = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: lga, destination: atl },
+    schedule: null,
+    liveAdsb: dl846Live,
+    context: { airportIata: 'JFK', phase: 'taking_off' },
+  });
+  assert.equal(dl846JfkRes.routeStatus, 'stale_rejected', 'LGA->ATL must never validate as a JFK departure');
+  assert.equal(dl846JfkRes.rejectedRoute, 'LGA → ATL');
+  assert.equal(dl846JfkRes.origin?.iata, 'JFK');
+  assert.equal(dl846JfkRes.destination, null);
+
+  // Direct lookup and LGA radar lookup still resolve LGA->ATL cleanly
+  const dl846LgaRes = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: lga, destination: atl },
+    schedule: null,
+    liveAdsb: dl846Live,
+    context: { airportIata: 'LGA', phase: 'taking_off' },
+  });
+  assert.equal(dl846LgaRes.routeStatus, 'verified_static');
+  assert.equal(dl846LgaRes.origin?.iata, 'LGA');
+  assert.equal(dl846LgaRes.destination?.iata, 'ATL');
+
+  const dl846DirectRes = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: lga, destination: atl },
+    schedule: null,
+    liveAdsb: dl846Live,
+    context: {},
+  });
+  assert.equal(dl846DirectRes.routeStatus, 'verified_static');
+  assert.equal(dl846DirectRes.origin?.iata, 'LGA');
+
+  // CDG radar tap rejects MLA->ORY / ORN->ORY schedule/static routes
+  const tvf33Live = { lat: tvf33Pt.lat, lon: tvf33Pt.lon, altFt: 8125, verticalRateFpm: -1100, groundSpeedKt: 240, onGround: false };
+  const tvf33CdgRes = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: orn, destination: ory },
+    schedule: null,
+    liveAdsb: tvf33Live,
+    context: { airportIata: 'CDG', phase: 'approaching' },
+  });
+  assert.equal(tvf33CdgRes.routeStatus, 'stale_rejected');
+  assert.equal(tvf33CdgRes.destination?.iata, 'CDG');
+  assert.equal(
+    isRouteConsistentWithPosition(mla, ory, { lat: tvf32Pt.lat, lon: tvf32Pt.lon, altFt: 5275, verticalRateFpm: -900, groundSpeedKt: 210, onGround: false }, { airportIata: 'CDG', phase: 'approaching' }),
+    false
+  );
+  // Real LHR->CDG arrival stays valid under CDG context
+  assert.equal(
+    isRouteConsistentWithPosition(lhr, cdg, { lat: 49.00, lon: 2.61, altFt: 1200, verticalRateFpm: -700, groundSpeedKt: 140, onGround: false }, { airportIata: 'CDG', phase: 'approaching' }),
+    true
+  );
 });

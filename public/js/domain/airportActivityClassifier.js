@@ -41,9 +41,12 @@ const PEER_CORRIDOR_MAX_HDG_DIFF_DEG = 25;
 const PEER_TAKEOFF_MAX_ALT_FT = 6500;
 const PEER_APPROACH_MAX_ALT_FT = 5500;
 const PEER_DISTANT_PRIMARY_MIN_NM = 12.0;
-const PEER_DISTANT_MAX_NM = 11.0;
-const PEER_DISTANT_RATIO = 0.6;
+const PEER_DISTANT_MAX_NM = 13.5;
+const PEER_DISTANT_RATIO = 0.65;
 const PEER_DISTANT_TAKEOFF_MAX_ALT_FT = 16000;
+const PEER_DISTANT_APPROACH_MAX_ALT_FT = 13000;
+const PEER_MAX_CLIMB_FT_PER_NM = 1800;
+const PEER_PRIMARY_PROTECT_NM = 24.0;
 
 const ALL_PEER_CANDIDATES = Object.freeze([...AIRPORTS, ...PEER_ONLY_AIRPORTS]);
 
@@ -101,7 +104,7 @@ function expandBidirectionalRunways(runways) {
   return extras.length ? [...expanded, ...extras] : expanded;
 }
 
-function matchRunwayCorridor(ac, runways, mode) {
+function matchRunwayCorridor(ac, runways, mode, maxAlongNm = PEER_CORRIDOR_MAX_NM) {
   if (!runways.length || ac.headingDeg === null) return null;
   let best = null;
   for (const rwy of runways) {
@@ -117,10 +120,10 @@ function matchRunwayCorridor(ac, runways, mode) {
 
     let anchorAlongNm;
     if (mode === 'taking_off') {
-      if (alongNm < -0.5 || alongNm > rwy.lengthNm + PEER_CORRIDOR_MAX_NM) continue;
+      if (alongNm < -0.5 || alongNm > rwy.lengthNm + maxAlongNm) continue;
       anchorAlongNm = Math.max(0, alongNm - rwy.lengthNm);
     } else if (mode === 'approaching') {
-      if (alongNm < -PEER_CORRIDOR_MAX_NM || alongNm > 0.8) continue;
+      if (alongNm < -maxAlongNm || alongNm > 0.8) continue;
       anchorAlongNm = Math.max(0, -alongNm);
     } else {
       continue;
@@ -132,6 +135,51 @@ function matchRunwayCorridor(ac, runways, mode) {
     }
   }
   return best;
+}
+
+/**
+ * Filters distant or off-centerline peer metro departures and arrivals (e.g. LGA->ATL climbs
+ * at 8,200 ft / 20.3 nm, LGA approaches at 1,800-4,000 ft, ORY arrivals at 5,000-8,500 ft)
+ * while protecting extended primary-hub runway centerlines.
+ */
+function isDistantPeerTraffic(ac, distanceNm, mode, peerAirports, primaryProtected, airport) {
+  const maxAltFt =
+    mode === 'taking_off' ? PEER_DISTANT_TAKEOFF_MAX_ALT_FT : PEER_DISTANT_APPROACH_MAX_ALT_FT;
+  if (
+    (ac.altFt ?? 99999) > maxAltFt ||
+    distanceNm < PEER_DISTANT_PRIMARY_MIN_NM ||
+    primaryProtected ||
+    ac.headingDeg === null ||
+    !airport
+  ) {
+    return false;
+  }
+
+  const brgFromPrimary = initialBearingDeg(airport.lat, airport.lon, ac.lat, ac.lon);
+  const diffFromPrimary = angularDiffDeg(ac.headingDeg, brgFromPrimary);
+
+  return peerAirports.some((peer) => {
+    const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
+    // Reject physically impossible peer climbs (e.g. an 8,200 ft LGA departure passing 2.8 nm above TEB)
+    if (mode === 'taking_off' && peerDistNm < (ac.altFt ?? 0) / PEER_MAX_CLIMB_FT_PER_NM) {
+      return false;
+    }
+    if (matchRunwayCorridor(ac, peer.runways, mode)) return true;
+
+    if (peerDistNm > PEER_DISTANT_MAX_NM || peerDistNm >= distanceNm * PEER_DISTANT_RATIO) {
+      return false;
+    }
+
+    if (mode === 'taking_off') {
+      const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
+      const diffFromPeer = angularDiffDeg(ac.headingDeg, brgFromPeer);
+      // Compare radial alignment against the peer vs primary hub so westbound/SW peer climbs
+      // (e.g. LGA->ATL) are filtered without discarding primary-hub climbs flying past a peer.
+      return diffFromPeer <= 75 && diffFromPeer < diffFromPrimary;
+    }
+    const brgToPeer = initialBearingDeg(ac.lat, ac.lon, peer.lat, peer.lon);
+    return angularDiffDeg(ac.headingDeg, brgToPeer) <= 65;
+  });
 }
 
 function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways, airport) {
@@ -146,55 +194,36 @@ function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways
 
   const primaryMatch = matchRunwayCorridor(ac, primaryRunways, mode);
   const maxAltFt = mode === 'taking_off' ? PEER_TAKEOFF_MAX_ALT_FT : PEER_APPROACH_MAX_ALT_FT;
-  if ((ac.altFt ?? 99999) > maxAltFt) {
-    // Distant peer departures (e.g. HPN->CHS at 10,600 ft, 18.6 nm from JFK / 7.2 nm from HPN)
-    // climbing away from the peer and back toward the primary hub should not enter takingOff.
-    if (
-      mode !== 'taking_off' ||
-      (ac.altFt ?? 99999) > PEER_DISTANT_TAKEOFF_MAX_ALT_FT ||
-      distanceNm < PEER_DISTANT_PRIMARY_MIN_NM ||
-      primaryMatch ||
-      ac.headingDeg === null ||
-      !airport
-    ) {
-      return false;
-    }
-    const brgFromPrimary = initialBearingDeg(airport.lat, airport.lon, ac.lat, ac.lon);
-    if (angularDiffDeg(ac.headingDeg, brgFromPrimary) <= 75) return false;
-    return peerAirports.some((peer) => {
+  if ((ac.altFt ?? 99999) <= maxAltFt) {
+    for (const peer of peerAirports) {
       const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
-      if (peerDistNm > PEER_DISTANT_MAX_NM || peerDistNm >= distanceNm * PEER_DISTANT_RATIO) {
-        return false;
+      const peerMatch = matchRunwayCorridor(ac, peer.runways, mode);
+
+      if (peerMatch && (!primaryMatch || peerMatch.score < primaryMatch.score)) {
+        return true;
       }
+
+      if (peerDistNm > PEER_TERMINAL_CAPTURE_NM || peerDistNm >= distanceNm * 0.7) continue;
+      if (primaryMatch && (!peerMatch || primaryMatch.score <= peerMatch.score)) continue;
+
       const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
-      return angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
-    });
-  }
-
-  for (const peer of peerAirports) {
-    const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
-    const peerMatch = matchRunwayCorridor(ac, peer.runways, mode);
-
-    if (peerMatch && (!primaryMatch || peerMatch.score < primaryMatch.score)) {
-      return true;
-    }
-
-    if (peerDistNm > PEER_TERMINAL_CAPTURE_NM || peerDistNm >= distanceNm * 0.7) continue;
-    if (primaryMatch && (!peerMatch || primaryMatch.score <= peerMatch.score)) continue;
-
-    const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
-    const brgToPeer = (brgFromPeer + 180) % 360;
-    if (mode === 'taking_off') {
-      const headingAwayFromPeer =
-        ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
-      if (headingAwayFromPeer) return true;
-    } else if (mode === 'approaching') {
-      const headingTowardPeer =
-        ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgToPeer) <= 65;
-      if (headingTowardPeer) return true;
+      const brgToPeer = (brgFromPeer + 180) % 360;
+      if (mode === 'taking_off') {
+        const headingAwayFromPeer =
+          ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
+        if (headingAwayFromPeer) return true;
+      } else if (mode === 'approaching') {
+        const headingTowardPeer =
+          ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgToPeer) <= 65;
+        if (headingTowardPeer) return true;
+      }
     }
   }
-  return false;
+
+  const primaryProtected = Boolean(
+    primaryMatch || matchRunwayCorridor(ac, primaryRunways, mode, PEER_PRIMARY_PROTECT_NM)
+  );
+  return isDistantPeerTraffic(ac, distanceNm, mode, peerAirports, primaryProtected, airport);
 }
 
 /**
