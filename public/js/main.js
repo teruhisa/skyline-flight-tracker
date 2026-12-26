@@ -22,7 +22,7 @@ import {
   recordArrivingAircraft,
   serializeKnownArrivalMap,
 } from './domain/towerHandoffTracker.js';
-import { filterAirportActivity } from './domain/airportActivityClassifier.js';
+import { clampAltitudeFt, filterAirportActivity } from './domain/airportActivityClassifier.js';
 import {
   getAirbornePollIntervalMs,
   mergeAirportActivity,
@@ -447,13 +447,14 @@ function renderWatchedFlightBanner(watchedAc) {
     const rwyMeta = watchedAc.runwayId
       ? `RWY ${watchedAc.runwayId}${watchedAc.queueLabel ? ` · ${watchedAc.queueLabel}` : ''}${watchedAc.estWaitMin > 0 ? ` (~${watchedAc.estWaitMin}m)` : ''} · `
       : '';
+    const watchedAltFt = clampAltitudeFt(watchedAc.altFt);
     const detail = surface.isArrivingTaxi
       ? `${rwyMeta}Taxiing In · ${watchedAc.groundSpeedKt ?? 0} kt`
       : watchedAc.phase === 'taxiing'
         ? `${rwyMeta}${watchedAc.groundSpeedKt ?? 0} kt`
         : watchedAc.onGround
           ? 'At Gate · Waiting for pushback/taxi'
-          : `${rwyMeta}${watchedAc.altFt?.toLocaleString() ?? '?'} ft · ${watchedAc.groundSpeedKt ?? '?'} kt`;
+          : `${rwyMeta}${watchedAltFt?.toLocaleString() ?? '?'} ft · ${watchedAc.groundSpeedKt ?? '?'} kt`;
     els.watchedFlightBanner.innerHTML = `
       <div class="aircraft-card-left">
         ${iconSvg}

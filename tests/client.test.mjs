@@ -1275,3 +1275,16 @@ test('QA-010 client wiring: commercialOnly persists across reload and Quick Watc
   assert.match(mapSrc, /getPhaseBadgeMeta\(a\.phase, a\)/);
   assert.match(mapSrc, /aSurface\.isMovingGround\s*\?\s*`\$\{escapeHtml\(a\.groundSpeedKt \?\? '\?'\)\} kt`/);
 });
+
+test('QA-011 client wiring: Quick Watch banner, cluster popup, and route popups clamp negative altitudes via clampAltitudeFt', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  const mapSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'client', 'mapController.js'), 'utf8');
+
+  assert.match(mainSrc, /const watchedAltFt = clampAltitudeFt\(watchedAc\.altFt\);/);
+  assert.match(mainSrc, /watchedAltFt\?\.toLocaleString\(\) \?\? '\?'/);
+
+  assert.match(mapSrc, /const clampedAltFt = clampAltitudeFt\(ac\.altFt\);/);
+  assert.match(mapSrc, /const aAltFt = clampAltitudeFt\(a\.altFt\);/);
+  assert.match(mapSrc, /aAltFt \?\? '\?'/);
+  assert.equal((mapSrc.match(/const posAltFt = clampAltitudeFt\(position\.altFt\);/g) || []).length, 2);
+});

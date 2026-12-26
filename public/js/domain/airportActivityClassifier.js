@@ -79,6 +79,15 @@ function toFiniteNum(val) {
 }
 
 /**
+ * Clamps barometric/geometric altitude to >= 0 ft MSL so sea-level QNH offsets
+ * (e.g. -150 ft on SFO short final) never surface as negative altitudes.
+ */
+export function clampAltitudeFt(altFt) {
+  const n = toFiniteNum(altFt);
+  return n !== null ? Math.max(0, Math.round(n)) : null;
+}
+
+/**
  * Single-responsibility ADS-B aircraft normalizer and airport activity classifier.
  * Identifies aircraft taking off / climbing, taxiing on ground, approaching, or overflying.
  */
@@ -96,9 +105,9 @@ export function normalizeAdsbAircraft(raw) {
   const altFt = onGround
     ? 0
     : rawBaro !== null
-      ? Math.round(rawBaro)
+      ? clampAltitudeFt(rawBaro)
       : rawGeom !== null
-        ? Math.round(rawGeom)
+        ? clampAltitudeFt(rawGeom)
         : null;
 
   const baroRate = toFiniteNum(raw.baro_rate);

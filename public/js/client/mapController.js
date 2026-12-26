@@ -8,7 +8,10 @@ import {
   clusterAircraftByProximity,
   computeUnclusteredZoomForAircraft,
 } from '../domain/aircraftClusterer.js';
-import { selectDefaultActiveAircraft } from '../domain/airportActivityClassifier.js';
+import {
+  clampAltitudeFt,
+  selectDefaultActiveAircraft,
+} from '../domain/airportActivityClassifier.js';
 import { renderAirlineIconSvg } from '../domain/airlineIcon.js';
 import { getPhaseBadgeMeta, renderPhaseIconSvg, resolveSurfaceStatus } from '../domain/phaseIcon.js';
 import { resolveDepartureRunwayHighlight } from '../domain/runwayQueueManager.js';
@@ -68,14 +71,15 @@ export function createAircraftPopupHtml(ac) {
   const badge = getPhaseBadgeMeta(ac.phase, ac);
   const phaseIconSvg = renderPhaseIconSvg(ac.phase, 14, ac);
 
+  const clampedAltFt = clampAltitudeFt(ac.altFt);
   const primaryStat = surface.isArrivingTaxi
     ? 'Taxiing In'
     : ac.phase === 'taxiing'
       ? ac.queueLabel || (surface.isHoldingShort ? 'Hold Short' : 'Taxi')
       : ac.onGround
         ? 'Parked'
-        : ac.altFt !== null && ac.altFt !== undefined
-          ? `${ac.altFt.toLocaleString()} ft`
+        : clampedAltFt !== null
+          ? `${clampedAltFt.toLocaleString()} ft`
           : '—';
   const spdText = ac.groundSpeedKt !== null && ac.groundSpeedKt !== undefined ? `${ac.groundSpeedKt} kt` : '—';
   const rwyToken = ac.runwayId
@@ -727,11 +731,12 @@ export class MapController {
             const aSurface = resolveSurfaceStatus(a);
             const badge = getPhaseBadgeMeta(a.phase, a);
             const miniIcon = renderAirlineIconSvg(a.icaoCode || a.callsign, a.airlineName, 16);
+            const aAltFt = clampAltitudeFt(a.altFt);
             return `<div class="cluster-popup-row">
               ${miniIcon}
               <strong>${escapeHtml(a.iataCode || a.callsign)}</strong>
               <span class="popup-phase-badge mini" style="background:${badge.bg};color:${badge.color};">${escapeHtml(badge.short)}</span>
-              <span class="muted">${aSurface.isMovingGround ? `${escapeHtml(a.groundSpeedKt ?? '?')} kt` : a.onGround ? 'PRK' : `${escapeHtml(a.altFt ?? '?')} ft`}</span>
+              <span class="muted">${aSurface.isMovingGround ? `${escapeHtml(a.groundSpeedKt ?? '?')} kt` : a.onGround ? 'PRK' : `${escapeHtml(aAltFt ?? '?')} ft`}</span>
             </div>`;
           })
           .join('');
@@ -841,10 +846,11 @@ export class MapController {
           iconSize: [24, 24],
           iconAnchor: [12, 12],
         });
+        const posAltFt = clampAltitudeFt(position.altFt);
         window.L.marker([position.lat, planeLon], { icon: planeIcon })
           .bindPopup(
             `<strong>${escapeHtml(flight.flightCode)}</strong> (${escapeHtml(position.sourceLabel)})<br/>` +
-              `Alt: ${position.altFt !== null ? `${position.altFt.toLocaleString('en-US')} ft` : '—'} · ` +
+              `Alt: ${posAltFt !== null ? `${posAltFt.toLocaleString('en-US')} ft` : '—'} · ` +
               `Spd: ${position.groundSpeedKt !== null ? `${position.groundSpeedKt} kt` : '—'}`
           )
           .addTo(this.flightLayer);
@@ -884,10 +890,11 @@ export class MapController {
         iconSize: [24, 24],
         iconAnchor: [12, 12],
       });
+      const posAltFt = clampAltitudeFt(position.altFt);
       window.L.marker([position.lat, position.lon], { icon: planeIcon })
         .bindPopup(
           `<strong>${escapeHtml(flight.flightCode)}</strong> (${escapeHtml(position.sourceLabel)})<br/>` +
-            `Alt: ${position.altFt !== null ? `${position.altFt.toLocaleString('en-US')} ft` : '—'} · ` +
+            `Alt: ${posAltFt !== null ? `${posAltFt.toLocaleString('en-US')} ft` : '—'} · ` +
             `Spd: ${position.groundSpeedKt !== null ? `${position.groundSpeedKt} kt` : '—'}`
         )
         .addTo(this.flightLayer);

@@ -1,7 +1,7 @@
 import { isFlightDateWithinLiveWindow } from './flightCodeParser.js';
 import { planFlightTileCache } from './tileCachePlanner.js';
 import { resolveFlightPosition } from './flightProgressEstimator.js';
-import { filterAirportActivity } from './airportActivityClassifier.js';
+import { clampAltitudeFt, filterAirportActivity } from './airportActivityClassifier.js';
 import { buildRunwayQueues, rankDepartureTaxiing } from './runwayQueueManager.js';
 import { resolveSurfaceStatus } from './phaseIcon.js';
 import {
@@ -248,6 +248,7 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
           ac.callsign === selectedNormalized)
     );
     const surface = resolveSurfaceStatus(ac);
+    const clampedAltFt = clampAltitudeFt(ac.altFt);
     const phaseLabel =
       ac.phase === 'taking_off'
         ? 'T/O'
@@ -289,8 +290,8 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
           ? `${ac.groundSpeedKt ?? 0} kt`
           : ac.onGround
             ? 'PARKED'
-            : ac.altFt !== null
-              ? `${ac.altFt.toLocaleString()} ft`
+            : clampedAltFt !== null
+              ? `${clampedAltFt.toLocaleString()} ft`
               : '—',
       vrateText:
         surface.isArrivingTaxi

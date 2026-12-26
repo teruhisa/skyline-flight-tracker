@@ -23,6 +23,7 @@ import {
   parseFlightCode,
 } from '../public/js/domain/flightCodeParser.js';
 import {
+  clampAltitudeFt,
   classifyAirportAircraft,
   filterAirportActivity,
   normalizeAdsbAircraft,
@@ -3242,4 +3243,126 @@ test('QA-010: arriving taxi-in, holding-short, parked, and ground-vehicle states
   const airborneStale = { ...aa1430TaxiIn, phase: 'taking_off', onGround: false, altFt: 1200, groundSpeedKt: 170 };
   assert.equal(resolveSurfaceStatus(airborneStale).isArrivingTaxi, false);
   assert.equal(getPhaseBadgeMeta('taking_off', airborneStale).label, 'TAKING OFF');
+});
+
+test('QA-011: clamp negative barometric QNH altitudes on SFO short final across normalizer, strips, popups, and chronograph', () => {
+  const sfo = findAirportByCode('SFO');
+
+  // 1. clampAltitudeFt boundary values
+  assert.equal(clampAltitudeFt(-225), 0);
+  assert.equal(clampAltitudeFt(-150), 0);
+  assert.equal(clampAltitudeFt(-1), 0);
+  assert.equal(clampAltitudeFt(-0.4), 0);
+  assert.equal(clampAltitudeFt(0), 0);
+  assert.equal(clampAltitudeFt(13), 13);
+  assert.equal(clampAltitudeFt(574.6), 575);
+  assert.equal(clampAltitudeFt(null), null);
+  assert.equal(clampAltitudeFt(undefined), null);
+  assert.equal(clampAltitudeFt(''), null);
+  assert.equal(clampAltitudeFt(NaN), null);
+
+  // 2. normalizeAdsbAircraft clamps negative alt_baro (UA1509 -150, WN2936 -225) and negative alt_geom fallback
+  const ua1509 = normalizeAdsbAircraft({
+    hex: 'a15090',
+    flight: 'UAL1509 ',
+    lat: 37.611,
+    lon: -122.349,
+    alt_baro: -150,
+    alt_geom: -120,
+    baro_rate: -700,
+    gs: 138,
+    track: 284,
+    t: 'B739',
+    category: 'A3',
+  });
+  const wn2936 = normalizeAdsbAircraft({
+    hex: 'a29360',
+    flight: 'SWA2936 ',
+    lat: 37.606,
+    lon: -122.346,
+    alt_baro: -225,
+    alt_geom: -190,
+    baro_rate: -650,
+    gs: 132,
+    track: 284,
+    t: 'B737',
+    category: 'A3',
+  });
+  const geomFallback = normalizeAdsbAircraft({
+    hex: 'a00099',
+    flight: 'DAL99   ',
+    lat: 37.608,
+    lon: -122.348,
+    alt_baro: null,
+    alt_geom: -80,
+    baro_rate: -600,
+    gs: 130,
+    track: 284,
+    t: 'A320',
+    category: 'A3',
+  });
+  assert.equal(ua1509.altFt, 0);
+  assert.equal(ua1509.onGround, false);
+  assert.equal(wn2936.altFt, 0);
+  assert.equal(wn2936.onGround, false);
+  assert.equal(geomFallback.altFt, 0);
+
+  // 3. End-to-end SFO classification -> ARR queue strips -> map popup -> chronograph parity
+  const activity = classifyAirportAircraft([ua1509, wn2936], sfo);
+  assert.equal(activity.approaching.length, 2);
+
+  const arrVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: activity,
+    activityFilter: 'queue_arr',
+    settings: { commercialOnly: true },
+  });
+  assert.equal(arrVm.rows.length, 2);
+  for (const row of arrVm.rows) {
+    assert.equal(row.altText, '0 ft');
+    assert.equal(row.altText.includes('-'), false);
+  }
+
+  for (const ac of activity.approaching) {
+    const popup = createAircraftPopupHtml(ac);
+    assert.ok(popup.includes('>0 ft<'));
+    assert.equal(popup.includes('-150'), false);
+    assert.equal(popup.includes('-225'), false);
+
+    const chrono = renderBiCompaxChronographSvg({
+      altFt: ac.altFt,
+      groundSpeedKt: ac.groundSpeedKt,
+      verticalRateFpm: ac.verticalRateFpm,
+    });
+    assert.ok(chrono.includes('aria-label="Altitude 0 ft'));
+    assert.ok(chrono.includes('>0</text>'));
+  }
+
+  // 4. Presenter and popup also clamp raw/unnormalized negative altFt defensively
+  const rawNegativeActivity = {
+    airport: sfo,
+    takingOff: [],
+    taxiing: [],
+    ground: [],
+    overflight: [],
+    approaching: [
+      { ...ua1509, altFt: -150, phase: 'approaching', distanceNm: 0.8 },
+      { ...wn2936, altFt: -225, phase: 'approaching', distanceNm: 0.9 },
+    ],
+    counts: { takingOff: 0, taxiing: 0, ground: 0, approaching: 2, overflight: 0, active: 2, total: 2 },
+  };
+  const rawArrVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: rawNegativeActivity,
+    activityFilter: 'queue_arr',
+    settings: { commercialOnly: true },
+  });
+  assert.deepEqual(
+    rawArrVm.rows.map((r) => r.altText),
+    ['0 ft', '0 ft']
+  );
+  assert.ok(createAircraftPopupHtml(rawNegativeActivity.approaching[0]).includes('>0 ft<'));
+  assert.ok(createAircraftPopupHtml(rawNegativeActivity.approaching[1]).includes('>0 ft<'));
+  assert.equal(createAircraftPopupHtml(rawNegativeActivity.approaching[0]).includes('-150'), false);
+  assert.equal(createAircraftPopupHtml(rawNegativeActivity.approaching[1]).includes('-225'), false);
 });
