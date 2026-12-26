@@ -374,9 +374,14 @@ export function buildRouteBriefingViewModel({
   if (!flight) return null;
   const dest = flight.destination || null;
   const destIata = dest?.iata || flight.destIata || null;
-  const originCountry = flight.origin?.country || null;
-  const destCountry = dest?.country || null;
-  const isInternational = Boolean(originCountry && destCountry && originCountry !== destCountry);
+  const originCountry = flight.origin?.country
+    ? String(flight.origin.country).trim().toUpperCase()
+    : null;
+  const destCountry = dest?.country
+    ? String(dest.country).trim().toUpperCase()
+    : null;
+  const hasKnownRouteCountries = Boolean(originCountry && destCountry);
+  const isInternational = hasKnownRouteCountries && originCountry !== destCountry;
 
   const isWithinLiveWindow = isFlightDateWithinLiveWindow(flight.date, nowMs);
   const flightDayMs =
@@ -446,7 +451,11 @@ export function buildRouteBriefingViewModel({
       ? `${arrTerm} · ${arrGate}`
       : arrTerm || arrGate || (destIata ? `${destIata} ARR` : 'TBD');
   const beltText = flight.schedule?.arrBaggage ? `Belt ${flight.schedule.arrBaggage}` : null;
-  const entryLabel = isInternational ? 'Intl Entry' : 'Domestic';
+  const entryLabel = hasKnownRouteCountries
+    ? isInternational
+      ? 'Intl Entry'
+      : 'Domestic'
+    : null;
   const arrivalMetaParts = [
     beltText,
     `~${guide.taxiEstMin}m taxi`,

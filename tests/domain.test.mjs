@@ -4250,10 +4250,10 @@ test('QA-020: parses Eurocontrol alphanumeric ATC callsigns, preserves commercia
   assert.ok(padded?.callsignCandidates.includes('AFR03QF'));
 
   // 3 digits + 2 letters & unknown A3 Eurocontrol airline pass; 4 digits + 2 letters rejected
-  const unknownEuro = parseFlightCode('TVF45CD');
-  assert.equal(unknownEuro?.icaoCode, 'TVF45CD');
-  assert.equal(isCommercialAircraft('TVF45CD', unknownEuro, { category: 'A3' }), true);
-  assert.equal(isCommercialAircraft('TVF45CD', unknownEuro, { category: 'A1' }), false);
+  const unknownEuro = parseFlightCode('ZZQ45CD');
+  assert.equal(unknownEuro?.icaoCode, 'ZZQ45CD');
+  assert.equal(isCommercialAircraft('ZZQ45CD', unknownEuro, { category: 'A3' }), true);
+  assert.equal(isCommercialAircraft('ZZQ45CD', unknownEuro, { category: 'A1' }), false);
   assert.equal(parseFlightCode('BAW123AB')?.icaoCode, 'BAW123AB');
   assert.equal(parseFlightCode('BAW1234AB'), null);
 
@@ -5248,4 +5248,126 @@ test('QA-025: filters distant/off-centerline LGA and ORY traffic from JFK/CDG qu
     isRouteConsistentWithPosition(lhr, cdg, { lat: 49.00, lon: 2.61, altFt: 1200, verticalRateFpm: -700, groundSpeedKt: 140, onGround: false }, { airportIata: 'CDG', phase: 'approaching' }),
     true
   );
+});
+
+test('QA-026: omits Domestic/Intl tag when origin country is unknown and registers major hub carriers for OpenSky null-category fallback', () => {
+  const sfo = findAirportByCode('SFO');
+  const lax = findAirportByCode('LAX');
+  const jfk = findAirportByCode('JFK');
+  const cdg = findAirportByCode('CDG');
+  const ory = findAirportByCode('ORY');
+  const icn = findAirportByCode('ICN');
+  const nowMs = Date.parse('2026-12-26T18:00:00Z');
+
+  // 1. Live CDG repro: KE504 (HL8077, B777-200LR, origin null -> CDG) must NOT display "Domestic"
+  const ke504Vm = buildRouteBriefingViewModel({
+    flight: {
+      flightCode: 'KE504',
+      icaoCode: 'KAL504',
+      airlineName: 'Korean Air',
+      origin: null,
+      destination: cdg,
+      arrivalIso: '2026-12-26T19:00:00Z',
+      liveAdsb: { aircraftType: 'B77L', registration: 'HL8077' },
+    },
+    position: { source: 'LIVE_ADSB', progressPct: 50 },
+    destTimeZone: 'Europe/Paris',
+    nowMs,
+  });
+  assert.equal(ke504Vm.arrival.airportName, 'Paris Charles de Gaulle');
+  assert.equal(ke504Vm.arrival.metaLine, '~13m taxi');
+  assert.equal(ke504Vm.arrival.metaLine.includes('Domestic'), false);
+  assert.equal(ke504Vm.arrival.metaLine.includes('Intl Entry'), false);
+
+  // Missing/blank origin.country or dest.country also omits Domestic/Intl Entry
+  const missingOriginCountry = buildRouteBriefingViewModel({
+    flight: {
+      origin: { iata: 'XXX', country: '   ' },
+      destination: cdg,
+      schedule: { arrBaggage: '12' },
+    },
+    position: { progressPct: 50 },
+    nowMs,
+  });
+  assert.equal(missingOriginCountry.arrival.metaLine, 'Belt 12 · ~13m taxi');
+
+  const missingDestCountry = buildRouteBriefingViewModel({
+    flight: {
+      origin: icn,
+      destination: { iata: 'CDG', name: 'Paris Charles de Gaulle', country: null },
+    },
+    position: { progressPct: 50 },
+    nowMs,
+  });
+  assert.equal(missingDestCountry.arrival.metaLine, '~13m taxi');
+
+  // Known domestic & international routes preserve accurate tags
+  const domesticCdg = buildRouteBriefingViewModel({
+    flight: { origin: ory, destination: cdg },
+    position: { progressPct: 50 },
+    nowMs,
+  });
+  assert.equal(domesticCdg.arrival.metaLine, '~13m taxi · Domestic');
+
+  const domesticSfo = buildRouteBriefingViewModel({
+    flight: { origin: sfo, destination: lax },
+    position: { progressPct: 50 },
+    nowMs,
+  });
+  assert.equal(domesticSfo.arrival.metaLine, '~13m taxi · Domestic');
+
+  const intlCdg = buildRouteBriefingViewModel({
+    flight: { origin: icn, destination: cdg },
+    position: { progressPct: 50 },
+    nowMs,
+  });
+  assert.equal(intlCdg.arrival.metaLine, '~13m taxi · Intl Entry');
+
+  // 2. Major hub carriers remain commercial under OpenSky fallback (category: null)
+  const carriers = [
+    ['FJI870', 'FJ870', 'FJI870', 'FJ', 'FJI', 'Fiji Airways'],
+    ['KQA003', 'KQ3', 'KQA3', 'KQ', 'KQA', 'Kenya Airways'],
+    ['ETH500', 'ET500', 'ETH500', 'ET', 'ETH', 'Ethiopian Airlines'],
+    ['TVF45CD', 'TO45CD', 'TVF45CD', 'TO', 'TVF', 'Transavia France'],
+    ['DAH1002', 'AH1002', 'DAH1002', 'AH', 'DAH', 'Air Algérie'],
+    ['TTW217', 'IT217', 'TTW217', 'IT', 'TTW', 'Tigerair Taiwan'],
+  ];
+  for (const [raw, iataCode, icaoCode, airlineIata, airlineIcao, airlineName] of carriers) {
+    const parsed = parseFlightCode(raw);
+    assert.ok(parsed, `Expected ${raw} to parse`);
+    assert.equal(parsed.iataCode, iataCode);
+    assert.equal(parsed.icaoCode, icaoCode);
+    assert.equal(parsed.airlineIata, airlineIata);
+    assert.equal(parsed.airlineIcao, airlineIcao);
+    assert.equal(parsed.airlineName, airlineName);
+    assert.equal(isCommercialAircraft(raw, parsed, { category: null }), true, `${raw} must stay commercial with category: null`);
+    assert.ok(renderAirlineIconSvg(raw, airlineName).includes(`>${airlineIata}<`));
+  }
+
+  // End-to-end Commercial only filter keeps OpenSky category: null flights visible at SFO and JFK
+  const sfoOpenSky = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: 'c80001', flight: 'FJI870  ', lat: 37.618, lon: -122.382, alt_baro: 'ground', baro_rate: 0, gs: 12, track: 280, t: 'A359', category: null },
+        { hex: 'a00001', flight: 'N172SP  ', r: 'N172SP', lat: 37.64, lon: -122.41, alt_baro: 1800, baro_rate: 600, gs: 105, track: 280, t: 'C172', category: null },
+      ],
+      sfo
+    ),
+    { commercialOnly: true }
+  );
+  assert.deepEqual(sfoOpenSky.taxiing.map((a) => a.iataCode), ['FJ870']);
+  assert.equal(sfoOpenSky.counts.total, 1);
+
+  const jfkOpenSky = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: '04c001', flight: 'KQA003  ', lat: 40.66, lon: -73.81, alt_baro: 2400, baro_rate: 2100, gs: 195, track: 310, t: 'B788', category: null },
+        { hex: 'a00002', flight: 'EJA412  ', r: 'N412QS', lat: 40.67, lon: -73.82, alt_baro: 3000, baro_rate: 1700, gs: 210, track: 300, t: 'CL35', category: null },
+      ],
+      jfk
+    ),
+    { commercialOnly: true }
+  );
+  assert.deepEqual(jfkOpenSky.takingOff.map((a) => a.iataCode), ['KQ3']);
+  assert.equal(jfkOpenSky.counts.total, 1);
 });

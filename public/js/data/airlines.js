@@ -79,6 +79,12 @@ export const AIRLINES = Object.freeze([
   { iata: 'FR', icao: 'RYR', name: 'Ryanair' },
   { iata: 'U2', icao: 'EZY', name: 'easyJet' },
   { iata: 'EC', icao: 'EJU', name: 'easyJet Europe' },
+  { iata: 'FJ', icao: 'FJI', name: 'Fiji Airways' },
+  { iata: 'KQ', icao: 'KQA', name: 'Kenya Airways' },
+  { iata: 'ET', icao: 'ETH', name: 'Ethiopian Airlines' },
+  { iata: 'TO', icao: 'TVF', name: 'Transavia France' },
+  { iata: 'AH', icao: 'DAH', name: 'Air Algérie' },
+  { iata: 'IT', icao: 'TTW', name: 'Tigerair Taiwan' },
 ]);
 
 export const AIRLINE_BY_IATA = new Map(AIRLINES.map((a) => [a.iata, a]));
