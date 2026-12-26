@@ -3659,10 +3659,11 @@ test('QA-013: SFO 10L/10R takeoff rolls classify as DEP, empty-DEP/ARR fallbacks
   );
   const sfoSeEmptyDepQ = buildRunwayQueues(sfoSeEmptyDep, sfo);
   assert.deepEqual(sfoSeEmptyDepQ.activeRunways.arrivals, ['19L']);
-  assert.deepEqual(sfoSeEmptyDepQ.activeRunways.departures, []);
   const emptyDepUa999Rwy = sfoSeEmptyDepQ.departureQueue[0]?.runwayId;
   assert.ok(emptyDepUa999Rwy);
   assert.equal(['19L', '19R', '01L', '01R'].includes(emptyDepUa999Rwy), false);
+  assert.deepEqual(sfoSeEmptyDepQ.activeRunways.departures, [emptyDepUa999Rwy]);
+  assertCoherentRunwayIds(sfo, sfoSeEmptyDepQ.activeRunways.departures, sfoSeEmptyDepQ.activeRunways.arrivals, 'SFO SE EmptyDep Taxiing');
 
   // 4. Reviewer note: HND empty activeDepIds while ARR 34R active must NOT fall back to opposing 16R
   const hndNorthArrOnly = classifyAirportAircraft(
@@ -5370,4 +5371,130 @@ test('QA-026: omits Domestic/Intl tag when origin country is unknown and registe
   );
   assert.deepEqual(jfkOpenSky.takingOff.map((a) => a.iataCode), ['KQ3']);
   assert.equal(jfkOpenSky.counts.total, 1);
+});
+
+test('QA-029: populates activeRunways.departures from non-opposing queued taxiing departures when no airborne departures exist', () => {
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  const assertCoherent = (airport, q, label) => {
+    const runways = AIRPORT_RUNWAYS[airport.iata];
+    const byId = new Map(runways.map((r) => [r.id, r]));
+    const ids = [
+      ...q.activeRunways.departures,
+      ...q.activeRunways.arrivals,
+      ...q.departureQueue.map((ac) => ac.runwayId).filter(Boolean),
+      ...q.arrivalQueue.map((ac) => ac.runwayId).filter(Boolean),
+    ];
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const a = byId.get(ids[i]);
+        const b = byId.get(ids[j]);
+        const ha = initialBearingDeg(a.threshLat, a.threshLon, a.endLat, a.endLon);
+        const hb = initialBearingDeg(b.threshLat, b.threshLon, b.endLat, b.endLon);
+        assert.ok(angularDiffDeg(ha, hb) < 135, `${label}: opposing runways ${ids[i]} vs ${ids[j]}`);
+      }
+    }
+  };
+
+  const hnd = findAirportByCode('HND');
+  const hnd34R = AIRPORT_RUNWAYS.HND.find((r) => r.id === '34R');
+  const hnd23 = AIRPORT_RUNWAYS.HND.find((r) => r.id === '23');
+  const hnd05 = AIRPORT_RUNWAYS.HND.find((r) => r.id === '05');
+  const hdg34R = initialBearingDeg(hnd34R.threshLat, hnd34R.threshLon, hnd34R.endLat, hnd34R.endLon);
+  const hdg23 = initialBearingDeg(hnd23.threshLat, hnd23.threshLon, hnd23.endLat, hnd23.endLon);
+  const hdg05 = initialBearingDeg(hnd05.threshLat, hnd05.threshLon, hnd05.endLat, hnd05.endLon);
+
+  // 1. Live HND v81 repro: 0 airborne departures, ARR 34R, IJ411 & NH850 queued on 34R, MM859 queued on 23
+  const arr34RPt = destPoint(hnd34R.threshLat, hnd34R.threshLon, (hdg34R + 180) % 360, 4.0);
+  const nh850Pt = destPoint(hnd34R.threshLat, hnd34R.threshLon, (hdg34R + 180) % 360, 0.12);
+  const hndActivity = {
+    takingOff: [],
+    approaching: [
+      { hex: 'arr34r', callsign: 'ANA200', iataCode: 'NH200', lat: arr34RPt.lat, lon: arr34RPt.lon, altFt: 1400, headingDeg: Math.round(hdg34R), groundSpeedKt: 145, phase: 'approaching', distanceNm: 4.0 },
+    ],
+    taxiing: [
+      { hex: 'ij4110', callsign: 'SJO411', iataCode: 'IJ411', lat: hnd34R.threshLat, lon: hnd34R.threshLon, altFt: 0, onGround: true, headingDeg: Math.round(hdg34R), groundSpeedKt: 8, phase: 'taxiing', distanceNm: 1.1 },
+      { hex: 'mm8590', callsign: 'APJ859', iataCode: 'MM859', lat: hnd23.threshLat, lon: hnd23.threshLon, altFt: 0, onGround: true, headingDeg: Math.round(hdg23), groundSpeedKt: 10, phase: 'taxiing', distanceNm: 1.4 },
+      { hex: 'nh8500', callsign: 'ANA850', iataCode: 'NH850', lat: nh850Pt.lat, lon: nh850Pt.lon, altFt: 0, onGround: true, headingDeg: Math.round(hdg34R), groundSpeedKt: 6, phase: 'taxiing', distanceNm: 1.2 },
+    ],
+    ground: [],
+    overflight: [],
+    counts: { takingOff: 0, approaching: 1, taxiing: 3, ground: 0, overflight: 0, active: 4, total: 4 },
+  };
+  const hndQ = buildRunwayQueues(hndActivity, hnd);
+  assert.equal(hndQ.departureQueue.length, 3);
+  assert.equal(hndQ.departureQueue.find((ac) => ac.hex === 'ij4110')?.runwayId, '34R');
+  assert.equal(hndQ.departureQueue.find((ac) => ac.hex === 'nh8500')?.runwayId, '34R');
+  assert.equal(hndQ.departureQueue.find((ac) => ac.hex === 'mm8590')?.runwayId, '23');
+  assert.deepEqual(hndQ.activeRunways, { departures: ['34R', '23'], arrivals: ['34R'] });
+  assertCoherent(hnd, hndQ, 'HND QA-029 repro');
+
+  const hndVm = buildAirportViewModel({
+    primaryAirport: hnd,
+    airportActivity: hndActivity,
+    activityFilter: 'queue_dep',
+  });
+  assert.deepEqual(hndVm.runwaySummary.departures, ['34R', '23']);
+  assert.deepEqual(hndVm.runwaySummary.arrivals, ['34R']);
+
+  // 2. Count-priority ordering: 2 departures on 23 and 1 on 34R yields ['23', '34R']
+  const mm860Pt = destPoint(hnd23.threshLat, hnd23.threshLon, (hdg23 + 180) % 360, 0.12);
+  const hnd23MajorQ = buildRunwayQueues(
+    {
+      ...hndActivity,
+      taxiing: [
+        hndActivity.taxiing[0],
+        hndActivity.taxiing[1],
+        { hex: 'mm8600', callsign: 'APJ860', iataCode: 'MM860', lat: mm860Pt.lat, lon: mm860Pt.lon, altFt: 0, onGround: true, headingDeg: Math.round(hdg23), groundSpeedKt: 5, phase: 'taxiing', distanceNm: 1.5 },
+      ],
+    },
+    hnd
+  );
+  assert.deepEqual(hnd23MajorQ.activeRunways, { departures: ['23', '34R'], arrivals: ['34R'] });
+  assertCoherent(hnd, hnd23MajorQ, 'HND 23 majority');
+
+  // 3. Single queued runway on HND (34R only or 23 only) reflects that runway without opposing 05/16R
+  const hnd34ROnlyQ = buildRunwayQueues(
+    { ...hndActivity, taxiing: [hndActivity.taxiing[0]] },
+    hnd
+  );
+  assert.deepEqual(hnd34ROnlyQ.activeRunways, { departures: ['34R'], arrivals: ['34R'] });
+  const hnd23OnlyQ = buildRunwayQueues(
+    { ...hndActivity, taxiing: [hndActivity.taxiing[1]] },
+    hnd
+  );
+  assert.deepEqual(hnd23OnlyQ.activeRunways, { departures: ['23'], arrivals: ['34R'] });
+
+  // 4. Empty airborne sky (0 takingOff AND 0 approaching) with taxiing on 34R & 23 stays coherent
+  const hndTaxiOnlyQ = buildRunwayQueues(
+    { ...hndActivity, approaching: [] },
+    hnd
+  );
+  assert.deepEqual(hndTaxiOnlyQ.activeRunways.departures, ['34R', '23']);
+  assert.deepEqual(hndTaxiOnlyQ.activeRunways.arrivals, ['34L', '22']);
+  assertCoherent(hnd, hndTaxiOnlyQ, 'HND taxi-only');
+
+  // 5. When an airborne departure exists, activeDepIds still takes precedence over taxiing seed
+  const dep05Pt = destPoint(hnd05.endLat, hnd05.endLon, hdg05, 1.5);
+  const hndAirborneWinsQ = buildRunwayQueues(
+    {
+      ...hndActivity,
+      takingOff: [
+        { hex: 'dep050', callsign: 'JAL10', iataCode: 'JL10', lat: dep05Pt.lat, lon: dep05Pt.lon, altFt: 1200, headingDeg: Math.round(hdg05), groundSpeedKt: 175, phase: 'taking_off', distanceNm: 2.0 },
+      ],
+      taxiing: [hndActivity.taxiing[0]],
+    },
+    hnd
+  );
+  assert.deepEqual(hndAirborneWinsQ.activeRunways, { departures: ['05'], arrivals: ['34R'] });
+  assertCoherent(hnd, hndAirborneWinsQ, 'HND airborne precedence');
 });

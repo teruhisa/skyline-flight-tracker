@@ -160,6 +160,31 @@ function rankAssignedRunwayIds(aircraftList, runways, maxCount = 3) {
 }
 
 /**
+ * Ranks assigned runway IDs while rejecting any runway that opposes anchorHeadings
+ * or an already-accepted higher-ranked runway.
+ */
+function rankNonOpposingAssignedRunwayIds(
+  aircraftList,
+  runways,
+  runwayById,
+  anchorHeadings = [],
+  maxCount = 3
+) {
+  const acceptedIds = [];
+  const acceptedHeadings = [...anchorHeadings];
+  for (const id of rankAssignedRunwayIds(aircraftList, runways, runways.length)) {
+    const rwy = runwayById.get(id);
+    if (!rwy) continue;
+    const hdg = getRunwayTrueHeading(rwy);
+    if (isOpposingHeadings(hdg, acceptedHeadings)) continue;
+    acceptedIds.push(id);
+    acceptedHeadings.push(hdg);
+    if (acceptedIds.length >= maxCount) break;
+  }
+  return acceptedIds;
+}
+
+/**
  * Greedily elects non-opposing runway headings around anchorHeadings using parallel-heading
  * cluster weight and caller-supplied tie-break ranks so a snapshot never assigns opposing ends.
  */
@@ -799,13 +824,25 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     : runways.length
       ? rankAssignedRunwayIds(approaching, runways)
       : [];
+  const effectiveArrHeadings = getRunwayHeadings(runways, effectiveArrSeed);
+  const taxiDepSeed =
+    !effectiveDepSeed.length && runways.length
+      ? rankNonOpposingAssignedRunwayIds(
+          departureTaxiing,
+          runways,
+          runwayById,
+          effectiveArrHeadings
+        )
+      : [];
   const taxiAnchorHeadings = collectAssignedRunwayHeadings(departureTaxiing, runwayById);
   const fallbackDepIds = effectiveDepSeed.length
     ? effectiveDepSeed
-    : selectFallbackRunways(runways, 'departure', [
-        ...getRunwayHeadings(runways, effectiveArrSeed),
-        ...taxiAnchorHeadings,
-      ]);
+    : taxiDepSeed.length
+      ? taxiDepSeed
+      : selectFallbackRunways(runways, 'departure', [
+          ...effectiveArrHeadings,
+          ...taxiAnchorHeadings,
+        ]);
   const fallbackArrIds = effectiveArrSeed.length
     ? effectiveArrSeed
     : selectFallbackRunways(runways, 'arrival', [
