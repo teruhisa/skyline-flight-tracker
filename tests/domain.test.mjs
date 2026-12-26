@@ -975,6 +975,46 @@ test('routeValidator: validates enroute corridor, rejects stale PHL->ATL for SFO
   );
   assert.equal(rolloutQueues.arrivalRollouts.length, 1);
 
+  // Regression (WN3239 at OAK appearing in SFO departure queue):
+  // 1) Taxiing at OAK (9.2 NM from SFO) MUST be excluded from SFO taxiing & ground, while included at OAK!
+  const oak = findAirportByCode('OAK');
+  const wn3239TaxiOak = {
+    hex: 'a55055',
+    flight: 'SWA3239 ',
+    r: 'N441WN',
+    t: 'B737',
+    alt_baro: 'ground',
+    gs: 8.2,
+    true_heading: 129.38,
+    lat: 37.705891,
+    lon: -122.21713,
+    category: 'A3',
+  };
+  const sfoWithOakTaxi = classifyAirportAircraft([wn3239TaxiOak], sfo);
+  assert.equal(sfoWithOakTaxi.taxiing.length, 0, 'OAK taxiing WN3239 must not appear in SFO taxiing/DEP');
+  assert.equal(sfoWithOakTaxi.ground.length, 0, 'OAK ground WN3239 must not appear in SFO parked/ground');
+  const oakWithOakTaxi = classifyAirportAircraft([wn3239TaxiOak], oak);
+  assert.equal(oakWithOakTaxi.taxiing.length, 1, 'OAK taxiing WN3239 must appear when viewing OAK');
+
+  // 2) Low-altitude takeoff climbing out of OAK RWY 30 MUST NOT enter SFO takingOff/DEP!
+  const wn3239TakeoffOak = {
+    hex: 'a55056',
+    flight: 'SWA3239 ',
+    t: 'B737',
+    alt_baro: 1400,
+    baro_rate: 2100,
+    gs: 175,
+    track: 298,
+    lat: 37.728,
+    lon: -122.255,
+    category: 'A3',
+  };
+  const sfoWithOakTakeoff = classifyAirportAircraft([wn3239TakeoffOak], sfo);
+  assert.equal(sfoWithOakTakeoff.takingOff.length, 0, 'OAK takeoff must not enter SFO departure queue');
+  assert.equal(sfoWithOakTakeoff.overflight.length, 1);
+  const oakWithOakTakeoff = classifyAirportAircraft([wn3239TakeoffOak], oak);
+  assert.equal(oakWithOakTakeoff.takingOff.length, 1, 'OAK takeoff must appear in OAK departure queue');
+
   // Presenter never renders stale 'landed' status when live ADS-B shows departing/taxiing
   const depVm = buildFlightDetailViewModel(
     {

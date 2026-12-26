@@ -1,6 +1,7 @@
 import { angularDiffDeg, haversineNm, initialBearingDeg } from './geoMath.js';
 import { parseFlightCode } from './flightCodeParser.js';
 import { AIRLINE_BY_IATA, AIRLINE_BY_ICAO } from '../data/airlines.js';
+import { AIRPORTS } from '../data/airports.js';
 
 const NON_COMMERCIAL_PREFIXES = new Set([
   'EJA', // NetJets
@@ -30,6 +31,9 @@ const COMMERCIAL_CATEGORIES = new Set(['A3', 'A4', 'A5']);
 const NON_COMMERCIAL_CATEGORIES = new Set(['A1', 'A7', 'B1', 'B2', 'B3', 'B4', 'B6', 'B7', 'C1', 'C2', 'C3']);
 const GROUND_VEHICLE_CATEGORIES = new Set(['C1', 'C2', 'C3']);
 const TAXIING_MIN_SPEED_KT = 3;
+const MAX_AIRFIELD_SURFACE_NM = 3.8;
+const PEER_AIRPORT_SEARCH_NM = 45;
+const PEER_TERMINAL_CAPTURE_NM = 5.0;
 
 /**
  * Classifies whether an ADS-B aircraft is a scheduled commercial airline flight
@@ -156,6 +160,33 @@ export function classifyAirportAircraft(aircraftList, airport) {
     };
   }
 
+  const airportIata = airport?.iata ? String(airport.iata).trim().toUpperCase() : null;
+  const peerAirports = AIRPORTS.filter(
+    (peer) =>
+      peer.iata !== airportIata &&
+      haversineNm(airport.lat, airport.lon, peer.lat, peer.lon) <= PEER_AIRPORT_SEARCH_NM
+  );
+
+  const belongsToPeerAirport = (ac, distanceNm, mode) => {
+    for (const peer of peerAirports) {
+      const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
+      if (peerDistNm > PEER_TERMINAL_CAPTURE_NM || peerDistNm >= distanceNm * 0.7) continue;
+      if (mode === 'surface') return true;
+      const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
+      const brgToPeer = (brgFromPeer + 180) % 360;
+      if (mode === 'taking_off') {
+        const headingAwayFromPeer =
+          ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
+        if (headingAwayFromPeer && (ac.altFt ?? 99999) <= 6500) return true;
+      } else if (mode === 'approaching') {
+        const headingTowardPeer =
+          ac.headingDeg === null || angularDiffDeg(ac.headingDeg, brgToPeer) <= 65;
+        if (headingTowardPeer && (ac.altFt ?? 99999) <= 5500) return true;
+      }
+    }
+    return false;
+  };
+
   for (const raw of aircraftList) {
     const ac = raw?.hex && 'onGround' in raw ? raw : normalizeAdsbAircraft(raw);
     if (!ac) continue;
@@ -170,20 +201,28 @@ export function classifyAirportAircraft(aircraftList, airport) {
 
     let phase = 'overflight';
 
-    const airportIata = airport?.iata ? String(airport.iata).trim().toUpperCase() : null;
     const isKnownArrivalByRoute = Boolean(
       airportIata &&
         ac.arrIata &&
         String(ac.arrIata).toUpperCase() === airportIata &&
         String(ac.depIata || '').toUpperCase() !== airportIata
     );
+    const isOtherAirportDeparture = Boolean(
+      airportIata && ac.depIata && String(ac.depIata).toUpperCase() !== airportIata
+    );
+    const isOtherAirportArrival = Boolean(
+      airportIata && ac.arrIata && String(ac.arrIata).toUpperCase() !== airportIata
+    );
     let isArrivingTaxi = false;
 
-    const onAirfieldSurface =
-      ac.onGround ||
-      (ac.altFt !== null && ac.altFt <= 150 && (ac.groundSpeedKt ?? 0) < 75 && distanceNm <= 4.5);
+    const isSurfaceAltitude =
+      ac.onGround || (ac.altFt !== null && ac.altFt <= 150 && (ac.groundSpeedKt ?? 0) < 75);
 
-    if (onAirfieldSurface) {
+    if (isSurfaceAltitude) {
+      // Ignore ground/taxiing traffic at neighboring metro airports (e.g. OAK/SJC when viewing SFO)
+      if (distanceNm > MAX_AIRFIELD_SURFACE_NM || belongsToPeerAirport(ac, distanceNm, 'surface')) {
+        continue;
+      }
       if (isKnownArrivalByRoute) {
         // Arriving flight rolling out or taxiing to gate must NEVER enter the Departure Queue
         phase = 'ground';
@@ -197,6 +236,8 @@ export function classifyAirportAircraft(aircraftList, airport) {
       distanceNm <= 22 &&
       ac.altFt !== null &&
       ac.altFt <= 16000 &&
+      !isOtherAirportDeparture &&
+      !belongsToPeerAirport(ac, distanceNm, 'taking_off') &&
       (ac.verticalRateFpm >= 250 ||
         (ac.altFt <= 3500 && (ac.groundSpeedKt ?? 0) >= 95 && headingAway && ac.verticalRateFpm >= 0))
     ) {
@@ -205,6 +246,8 @@ export function classifyAirportAircraft(aircraftList, airport) {
       distanceNm <= 24 &&
       ac.altFt !== null &&
       ac.altFt <= 13000 &&
+      !isOtherAirportArrival &&
+      !belongsToPeerAirport(ac, distanceNm, 'approaching') &&
       (ac.verticalRateFpm <= -250 || (ac.altFt <= 4000 && headingToward))
     ) {
       phase = 'approaching';
