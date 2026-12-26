@@ -26,7 +26,7 @@ const NON_COMMERCIAL_PREFIXES = new Set([
 ]);
 
 const REGISTRATION_CALLSIGN_REGEX =
-  /^(N[1-9][0-9]{0,4}[A-Z]{0,2}|C-?[FG][A-Z]{3}|G-?[A-Z]{4}|JA[0-9]{3,4}[A-Z]?|VH-?[A-Z]{3}|D-?[A-Z]{4}|F-?[A-Z]{4})$/;
+  /^(N[1-9][0-9]{0,4}[A-Z]{0,2}|C-?[FG][A-Z]{3}|G-?[A-Z]{4}|JA[0-9]{3,4}[A-Z]?|VH-?[A-Z]{3}|D-?[A-Z]{4}|F-?[A-Z]{4}|EI-?[A-Z]{3})$/;
 
 const COMMERCIAL_CATEGORIES = new Set(['A3', 'A4', 'A5']);
 const NON_COMMERCIAL_CATEGORIES = new Set(['A1', 'A7', 'B1', 'B2', 'B3', 'B4', 'B6', 'B7', 'C1', 'C2', 'C3']);
@@ -209,7 +209,11 @@ export function isCommercialAircraft(rawCallsign, parsed, raw = {}) {
   if (NON_COMMERCIAL_CATEGORIES.has(category)) return false;
 
   // Large/Heavy airliner category with standard 3-letter ICAO + 1-4 digit flight number
-  if (COMMERCIAL_CATEGORIES.has(category) && /^[A-Z]{3}[0-9]{1,4}[A-Z]?$/.test(cs)) {
+  // or Eurocontrol 1-3 digit + 1-2 letter alphanumeric ATC callsign
+  if (
+    COMMERCIAL_CATEGORIES.has(category) &&
+    /^[A-Z]{3}(?:[0-9]{1,4}[A-Z]?|[0-9]{1,3}[A-Z]{2})$/.test(cs)
+  ) {
     return true;
   }
 

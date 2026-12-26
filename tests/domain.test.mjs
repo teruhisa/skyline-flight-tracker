@@ -29,6 +29,7 @@ import {
   clampAltitudeFt,
   classifyAirportAircraft,
   filterAirportActivity,
+  isCommercialAircraft,
   normalizeAdsbAircraft,
   selectDefaultActiveAircraft,
 } from '../public/js/domain/airportActivityClassifier.js';
@@ -4202,4 +4203,94 @@ test('QA-018: ARRIVAL TIMETABLE reflects live active arrival runways for primary
   );
   assert.equal(ta504Vm.route.destIata, 'GUA');
   assert.equal(ta504Vm.route.destTimeZone, 'America/Guatemala');
+});
+
+test('QA-020: parses Eurocontrol alphanumeric ATC callsigns, preserves commercial CDG traffic, registers EJU/SJO, and excludes registrations', () => {
+  const cases = [
+    ['AFR23QF', 'AF23QF', 'AFR23QF', 'AF', 'AFR', 'Air France'],
+    ['AFR72QZ', 'AF72QZ', 'AFR72QZ', 'AF', 'AFR', 'Air France'],
+    ['AFR91PA', 'AF91PA', 'AFR91PA', 'AF', 'AFR', 'Air France'],
+    ['EZY61TK', 'U261TK', 'EZY61TK', 'U2', 'EZY', 'easyJet'],
+    ['EJU72TJ', 'EC72TJ', 'EJU72TJ', 'EC', 'EJU', 'easyJet Europe'],
+    ['BAW83LM', 'BA83LM', 'BAW83LM', 'BA', 'BAW', 'British Airways'],
+    ['DLH4XY', 'LH4XY', 'DLH4XY', 'LH', 'DLH', 'Lufthansa'],
+  ];
+
+  for (const [raw, iataCode, icaoCode, airlineIata, airlineIcao, airlineName] of cases) {
+    const parsed = parseFlightCode(raw);
+    assert.ok(parsed, `Expected ${raw} to parse`);
+    assert.equal(parsed.iataCode, iataCode);
+    assert.equal(parsed.icaoCode, icaoCode);
+    assert.equal(parsed.airlineIata, airlineIata);
+    assert.equal(parsed.airlineIcao, airlineIcao);
+    assert.equal(parsed.airlineName, airlineName);
+    assert.ok(parsed.callsignCandidates.includes(icaoCode));
+    assert.equal(isCommercialAircraft(raw, parsed, { category: 'A3' }), true, `${raw} must be commercial`);
+
+    // 2-char IATA round-trip used by client lookupFlight(parsed.iataCode)
+    const roundTrip = parseFlightCode(iataCode);
+    assert.ok(roundTrip, `Expected ${iataCode} round-trip to parse`);
+    assert.equal(roundTrip.icaoCode, icaoCode);
+    assert.ok(roundTrip.callsignCandidates.includes(icaoCode));
+  }
+
+  // Leading-zero Eurocontrol suffix preserves padded ICAO candidate for adsbdb/live lookup
+  const padded = parseFlightCode('AFR03QF');
+  assert.equal(padded?.icaoCode, 'AFR3QF');
+  assert.ok(padded?.callsignCandidates.includes('AFR3QF'));
+  assert.ok(padded?.callsignCandidates.includes('AFR03QF'));
+
+  // 3 digits + 2 letters & unknown A3 Eurocontrol airline pass; 4 digits + 2 letters rejected
+  const unknownEuro = parseFlightCode('TVF45CD');
+  assert.equal(unknownEuro?.icaoCode, 'TVF45CD');
+  assert.equal(isCommercialAircraft('TVF45CD', unknownEuro, { category: 'A3' }), true);
+  assert.equal(isCommercialAircraft('TVF45CD', unknownEuro, { category: 'A1' }), false);
+  assert.equal(parseFlightCode('BAW123AB')?.icaoCode, 'BAW123AB');
+  assert.equal(parseFlightCode('BAW1234AB'), null);
+
+  // SJO (Spring Airlines Japan, IATA IJ) observed live at HND resolves airline name and icon monogram
+  const sjo445 = parseFlightCode('SJO445');
+  assert.equal(sjo445?.iataCode, 'IJ445');
+  assert.equal(sjo445?.icaoCode, 'SJO445');
+  assert.equal(sjo445?.airlineName, 'Spring Airlines Japan');
+  assert.ok(renderAirlineIconSvg('SJO445', 'Spring Airlines Japan').includes('>IJ<'));
+  assert.ok(renderAirlineIconSvg('EJU72TJ', 'easyJet Europe').includes('>EC<'));
+
+  // Aircraft registrations remain strictly excluded from parseFlightCode & commercial classification
+  for (const reg of ['N172SP', 'N412QS', 'C172SP', 'G-EUUX', 'GEUUX', 'F-HZUA', 'FHZUA', 'EI-EBA', 'EIEBA', 'ZZ23AB']) {
+    assert.equal(parseFlightCode(reg), null, `${reg} must not parse as flight code`);
+    assert.equal(isCommercialAircraft(reg, null, { category: 'A3' }), false, `${reg} must not classify as commercial`);
+  }
+  assert.equal(isCommercialAircraft('JA801A', parseFlightCode('JA801A'), { category: 'A3' }), false);
+  assert.equal(isCommercialAircraft('AFR23QF', parseFlightCode('AFR23QF'), { r: 'AFR23QF', category: 'A3' }), false);
+
+  // End-to-end CDG Commercial-only filter keeps all 5 live European alphanumeric flights
+  const cdg = findAirportByCode('CDG');
+  const cdgActivity = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: '390001', flight: 'AFR23QF ', lat: 49.02, lon: 2.58, alt_baro: 2200, baro_rate: 1800, gs: 185, track: 266, t: 'A320', category: 'A3' },
+        { hex: '390002', flight: 'AFR72QZ ', lat: 49.00, lon: 2.66, alt_baro: 1800, baro_rate: -750, gs: 145, track: 266, t: 'A320', category: 'A3' },
+        { hex: '390003', flight: 'AFR91PA ', lat: 49.03, lon: 2.49, alt_baro: 3100, baro_rate: 2100, gs: 205, track: 266, t: 'BCS3', category: 'A3' },
+        { hex: '400001', flight: 'EZY61TK ', lat: 49.00, lon: 2.43, alt_baro: 2800, baro_rate: 1600, gs: 190, track: 266, t: 'A319', category: 'A3' },
+        { hex: '440001', flight: 'EJU72TJ ', lat: 49.01, lon: 2.69, alt_baro: 2400, baro_rate: -800, gs: 148, track: 266, t: 'A320', category: 'A3' },
+        { hex: '400099', flight: 'G-EZTA  ', r: 'G-EZTA', lat: 49.01, lon: 2.54, alt_baro: 'ground', gs: 12, track: 266, t: 'A320', category: 'A3' },
+        { hex: '4ca001', flight: 'EI-EBA  ', r: 'EI-EBA', lat: 49.01, lon: 2.56, alt_baro: 'ground', gs: 10, track: 266, t: 'B738', category: 'A3' },
+      ],
+      cdg
+    ),
+    { commercialOnly: true }
+  );
+  const keptCodes = [
+    ...cdgActivity.takingOff,
+    ...cdgActivity.approaching,
+    ...cdgActivity.taxiing,
+    ...cdgActivity.ground,
+    ...cdgActivity.overflight,
+  ].map((a) => a.icaoCode);
+  for (const cs of ['AFR23QF', 'AFR72QZ', 'AFR91PA', 'EZY61TK', 'EJU72TJ']) {
+    assert.ok(keptCodes.includes(cs), `Expected ${cs} to remain visible under Commercial-only filter at CDG`);
+  }
+  assert.equal(keptCodes.includes('G-EZTA'), false);
+  assert.equal(keptCodes.includes('EI-EBA'), false);
 });

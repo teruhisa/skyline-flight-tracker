@@ -1,19 +1,39 @@
 import { AIRLINE_BY_IATA, AIRLINE_BY_ICAO } from '../data/airlines.js';
 
-const FLIGHT_CODE_REGEX = /^([A-Z]{3}|(?=[A-Z0-9]{2})(?:[A-Z][A-Z0-9]|[0-9][A-Z]))\s*[- ]?\s*0*([1-9][0-9]{0,3})([A-Z]?)$/;
+const ICAO_FLIGHT_CODE_REGEX = /^([A-Z]{3})\s*[- ]?\s*(0*)([1-9][0-9]{0,3})([A-Z]?)$/;
+const ICAO_EUROCONTROL_REGEX = /^([A-Z]{3})\s*[- ]?\s*(0*)([1-9][0-9]{0,2})([A-Z]{2})$/;
+const IATA_FLIGHT_CODE_REGEX =
+  /^((?=[A-Z0-9]{2})(?:[A-Z][A-Z0-9]|[0-9][A-Z]))\s*[- ]?\s*(0*)([1-9][0-9]{0,3})([A-Z]?)$/;
+const IATA_EUROCONTROL_REGEX =
+  /^((?=[A-Z0-9]{2})(?:[A-Z][A-Z0-9]|[0-9][A-Z]))\s*[- ]?\s*(0*)([1-9][0-9]{0,2})([A-Z]{2})$/;
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
+function matchFlightCode(cleaned) {
+  const icaoMatch = cleaned.match(ICAO_FLIGHT_CODE_REGEX) || cleaned.match(ICAO_EUROCONTROL_REGEX);
+  if (icaoMatch) return icaoMatch;
+
+  const iataMatch = cleaned.match(IATA_FLIGHT_CODE_REGEX);
+  if (iataMatch) return iataMatch;
+
+  // Allow 2-letter Eurocontrol suffixes on 2-char IATA codes only for known airlines
+  // so tail registrations like N172SP / C172SP never parse as flight codes.
+  const iataEuroMatch = cleaned.match(IATA_EUROCONTROL_REGEX);
+  if (iataEuroMatch && AIRLINE_BY_IATA.has(iataEuroMatch[1])) return iataEuroMatch;
+
+  return null;
+}
+
 /**
- * Parses and normalizes manual or calendar flight codes (e.g., UA1947, JL01, UAL1947, JAL001).
+ * Parses and normalizes manual, calendar, and ATC callsigns (e.g., UA1947, JL01, UAL1947, AFR23QF).
  */
 export function parseFlightCode(input) {
   if (!input || typeof input !== 'string') return null;
   const cleaned = input.trim().toUpperCase();
   if (!/^[A-Z0-9 -]+$/.test(cleaned)) return null;
-  const match = cleaned.match(FLIGHT_CODE_REGEX);
+  const match = matchFlightCode(cleaned);
   if (!match) return null;
 
-  const [, rawPrefix, numberDigits, suffix] = match;
+  const [, rawPrefix, leadingZeros, numberDigits, suffix] = match;
   const flightNumber = `${numberDigits}${suffix || ''}`;
 
   let airline = null;
@@ -33,6 +53,9 @@ export function parseFlightCode(input) {
   const candidates = new Set();
   if (airlineIcao) {
     candidates.add(`${airlineIcao}${flightNumber}`);
+    if (leadingZeros && suffix) {
+      candidates.add(`${airlineIcao}${leadingZeros}${flightNumber}`);
+    }
     if (numberDigits.length < 4 && !suffix) {
       candidates.add(`${airlineIcao}${numberDigits.padStart(3, '0')}`);
       candidates.add(`${airlineIcao}${numberDigits.padStart(2, '0')}`);

@@ -1487,3 +1487,80 @@ test('QA-018: /api/destination-weather serves SAL/GUA spokes and accepts validat
     assert.ok(secondWxUrl.includes('latitude=35.5494'), `Expected second lat in ${secondWxUrl}`);
   });
 });
+
+test('API contract (QA-020): /api/flight-lookup resolves Eurocontrol alphanumeric callsigns via adsbdb.com for both ICAO and IATA inputs', async () => {
+  const adsbdbLookups = [];
+  await withServer(
+    async ({ baseUrl }) => {
+      for (const code of ['AFR23QF', 'AF23QF', 'EJU72TJ', 'EC72TJ', 'SJO445']) {
+        const res = await fetch(`${baseUrl}/api/flight-lookup?code=${code}&date=2026-12-26&preview=1`);
+        assert.equal(res.status, 200, `Expected 200 for ${code}`);
+        const json = await res.json();
+        assert.equal(json.ok, true);
+        if (code.startsWith('AF')) {
+          assert.equal(json.flight.icaoCode, 'AFR23QF');
+          assert.equal(json.flight.origin?.iata, 'CDG');
+          assert.equal(json.flight.destination?.iata, 'LHR');
+        } else if (code.startsWith('EJ') || code.startsWith('EC')) {
+          assert.equal(json.flight.icaoCode, 'EJU72TJ');
+          assert.equal(json.flight.airlineName, 'easyJet Europe');
+          assert.equal(json.flight.origin?.iata, 'CDG');
+        } else {
+          assert.equal(json.flight.icaoCode, 'SJO445');
+          assert.equal(json.flight.airlineName, 'Spring Airlines Japan');
+        }
+      }
+      assert.ok(adsbdbLookups.some((p) => p.endsWith('/AFR23QF')));
+      assert.ok(adsbdbLookups.some((p) => p.endsWith('/EJU72TJ')));
+      assert.ok(adsbdbLookups.some((p) => p.endsWith('/SJO445')));
+
+      // Registration callsigns still return 400
+      assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=N172SP&preview=1`)).status, 400);
+      assert.equal((await fetch(`${baseUrl}/api/flight-lookup?code=EI-EBA&preview=1`)).status, 400);
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://api.adsbdb.com') {
+            adsbdbLookups.push(parsed.pathname);
+            if (parsed.pathname.endsWith('/AFR23QF') || parsed.pathname.endsWith('/EJU72TJ')) {
+              return new Response(
+                JSON.stringify({
+                  response: {
+                    flightroute: {
+                      callsign: parsed.pathname.split('/').pop(),
+                      origin: {
+                        iata_code: 'CDG',
+                        icao_code: 'LFPG',
+                        name: 'Paris Charles de Gaulle',
+                        municipality: 'Paris',
+                        country_iso_name: 'FR',
+                        latitude: 49.0097,
+                        longitude: 2.5479,
+                      },
+                      destination: {
+                        iata_code: 'LHR',
+                        icao_code: 'EGLL',
+                        name: 'London Heathrow',
+                        municipality: 'London',
+                        country_iso_name: 'GB',
+                        latitude: 51.47,
+                        longitude: -0.4543,
+                      },
+                    },
+                  },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            return new Response(JSON.stringify({ response: 'unknown callsign' }), {
+              status: 404,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});
