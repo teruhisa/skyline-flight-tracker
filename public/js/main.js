@@ -200,6 +200,13 @@ function showFeedback(message, isError = false, options = {}) {
   }
 }
 
+function clearFeedback() {
+  if (!els.lookupFeedback) return;
+  els.lookupFeedback.classList.add('hidden');
+  els.lookupFeedback.classList.remove('error', 'loading');
+  els.lookupFeedback.textContent = '';
+}
+
 function syncLoadingChrome() {
   const fetchingRadar = Boolean(state.radarPollInFlight || state.airportLoading);
   const fetchingAny = Boolean(fetchingRadar || state.routeLookupInFlight);
@@ -396,7 +403,11 @@ function renderSavedTripsList() {
 
   els.savedFlightsList.querySelectorAll('.trip-card').forEach((card) => {
     card.addEventListener('click', () => {
-      state.activeFlightId = card.dataset.flightId;
+      const nextFlightId = card.dataset.flightId;
+      if (state.routeViewMode === 'preview' || nextFlightId !== state.activeFlightId) {
+        clearFeedback();
+      }
+      state.activeFlightId = nextFlightId;
       state.routeViewMode = 'saved';
       sheetCurtain.expand(true);
       persist();
@@ -518,6 +529,8 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
   const date = normalizeFlightDate(dateRaw);
   const displayCode = parsed?.iataCode || String(callsign || '').trim().toUpperCase();
   if (!displayCode) return;
+
+  clearFeedback();
 
   // Monotonic sequence immediately invalidates any prior flight's in-flight lookup
   state.previewRequestSeq += 1;
@@ -1124,6 +1137,7 @@ async function locatePrimaryAirport() {
         state.airportActivity = null;
         state.airportUpdatedAt = null;
         hydrateKnownArrivalsForAirport(nearest.iata);
+        clearFeedback();
       }
       state.primaryAirport = nearest;
       persist();
@@ -1174,6 +1188,7 @@ function renderAirportSearchResults(query) {
       state.airborneSeenMap.clear();
       hydrateKnownArrivalsForAirport(state.primaryAirport?.iata);
       state.dismissedDepartureIds.clear();
+      clearFeedback();
       els.airportPicker.classList.add('hidden');
       persist();
       syncLoadingChrome();
@@ -1303,11 +1318,13 @@ async function handleDeleteFlightCache(flight) {
 
 async function handleRemoveFlight(flight) {
   if (!flight) return;
+  const wasActive = state.routeViewMode !== 'preview' && flight.id === state.activeFlightId;
   await deleteFlightMapPack(flight.id).catch(() => {});
   delete state.cachedPacks[flight.id];
   delete state.unitedTelemetryByFlight[flight.id];
   state.trips = state.trips.filter((t) => t.id !== flight.id);
   state.activeFlightId = state.trips[0]?.id || null;
+  if (wasActive) clearFeedback();
   persist();
   renderAll();
 }

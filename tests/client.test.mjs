@@ -1796,3 +1796,86 @@ test('QA-027: United Test Sample Fix stays strictly on great-circle route, block
   assert.match(mainSrc, /Switched to sample \$\{trip\.flightCode\}\$\{routeSuffix\} because \$\{previousFlightCode\} is not a United flight\./);
   assert.match(mainSrc, /if \(telOrigin && telDest\) \{\s*trip\.origin = telOrigin;\s*trip\.destination = telDest;/);
 });
+
+test('QA-028: clearFeedback resets transient Route banner and clears on flight switch, hub switch, Airport preview, and active removal', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+
+  // Extract showFeedback + clearFeedback from main.js and verify runtime DOM state transitions in vm
+  const showMatch = mainSrc.match(/function showFeedback\([\s\S]*?\n\}/);
+  const clearMatch = mainSrc.match(/function clearFeedback\([\s\S]*?\n\}/);
+  assert.ok(showMatch && clearMatch, 'Expected showFeedback and clearFeedback helpers in main.js');
+
+  const classes = new Set(['hidden']);
+  const lookupFeedback = {
+    textContent: '',
+    innerHTML: '',
+    classList: {
+      add: (...names) => names.forEach((n) => classes.add(n)),
+      remove: (...names) => names.forEach((n) => classes.delete(n)),
+      contains: (name) => classes.has(name),
+    },
+  };
+  const sandbox = {
+    els: { lookupFeedback },
+    renderAzimuthScopeSvg: () => '<svg></svg>',
+    escapeHtml: (s) => String(s),
+  };
+  vm.runInNewContext(`${showMatch[0]}\n${clearMatch[0]}`, sandbox);
+
+  // 1. United demo notice or Calendar import toast displays, then clears completely
+  sandbox.showFeedback('Switched to sample UA1947 (LGA → IAH) because JL1 is not a United flight.');
+  assert.equal(classes.has('hidden'), false);
+  assert.ok(lookupFeedback.textContent.includes('UA1947'));
+  sandbox.clearFeedback();
+  assert.equal(classes.has('hidden'), true);
+  assert.equal(lookupFeedback.textContent, '');
+
+  // 2. Loading/error toast classes are stripped too
+  sandbox.showFeedback('Syncing Google Calendar (.ics feed)…', false, { loading: true });
+  assert.equal(classes.has('loading'), true);
+  sandbox.showFeedback('Imported 2 flight(s) from pasted itinerary.', true);
+  assert.equal(classes.has('error'), true);
+  sandbox.clearFeedback();
+  assert.equal(classes.has('hidden'), true);
+  assert.equal(classes.has('error'), false);
+  assert.equal(classes.has('loading'), false);
+  assert.equal(lookupFeedback.textContent, '');
+
+  // 3. Missing DOM element is handled safely without throwing
+  sandbox.els.lookupFeedback = null;
+  assert.doesNotThrow(() => sandbox.clearFeedback());
+
+  // 4. Verify all context-transition wiring points in main.js
+  // Saved trip selection clears when switching flights or exiting preview mode
+  assert.match(
+    mainSrc,
+    /const nextFlightId = card\.dataset\.flightId;\s*if \(state\.routeViewMode === 'preview' \|\| nextFlightId !== state\.activeFlightId\) \{\s*clearFeedback\(\);\s*\}/
+  );
+  // New Airport preview (strip tap, map marker tap, Quick Watch match) clears stale feedback
+  assert.match(
+    mainSrc,
+    /async function loadTransientRoutePreview[\s\S]*?if \(!displayCode\) return;\s*clearFeedback\(\);/
+  );
+  // Switching primary airport via picker or GPS clears stale hub feedback
+  assert.match(
+    mainSrc,
+    /state\.dismissedDepartureIds\.clear\(\);\s*clearFeedback\(\);\s*els\.airportPicker\.classList\.add\('hidden'\);/
+  );
+  assert.match(
+    mainSrc,
+    /if \(state\.primaryAirport\?\.iata !== nearest\.iata\) \{\s*state\.airportActivity = null;\s*state\.airportUpdatedAt = null;\s*hydrateKnownArrivalsForAirport\(nearest\.iata\);\s*clearFeedback\(\);\s*\}/
+  );
+  // Removing the active saved flight clears its stale feedback
+  assert.match(
+    mainSrc,
+    /const wasActive = state\.routeViewMode !== 'preview' && flight\.id === state\.activeFlightId;[\s\S]*?if \(wasActive\) clearFeedback\(\);/
+  );
+  // switchTab('flights') must NOT clear feedback unconditionally (United demo calls showFeedback then switchTab)
+  assert.match(
+    mainSrc,
+    /function switchTab\(tabName\) \{[\s\S]*?if \(tabName === 'flights'\) \{\s*state\.routeViewMode = resolveRouteTabViewMode\(state\);\s*\}/
+  );
+  const switchTabMatch = mainSrc.match(/function switchTab\(tabName\) \{[\s\S]*?\n\}/);
+  assert.ok(switchTabMatch);
+  assert.equal(switchTabMatch[0].includes('clearFeedback'), false);
+});

@@ -249,6 +249,20 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       `document.querySelector('#calendar-modal').classList.contains('hidden') && document.querySelector('#saved-flights-list').textContent.includes('2026-12-26')`,
       { label: 'Calendar modal closes and adds 2026-12-26 trip to saved list' }
     );
+    await browser.waitFor(
+      `!document.querySelector('#flight-lookup-feedback').classList.contains('hidden') && document.querySelector('#flight-lookup-feedback').textContent.includes('Imported 1 flight(s) from pasted itinerary.')`,
+      { label: 'Calendar import displays transient Route feedback banner' }
+    );
+
+    // QA-028: Switching to a different saved flight (JL1) clears the stale Calendar import toast
+    await browser.evalJs(`(() => {
+      const btn = Array.from(document.querySelectorAll('#saved-flights-list .trip-card')).find((el) => el.textContent.includes('JL1'));
+      if (btn) btn.click();
+    })()`);
+    await browser.waitFor(
+      `document.querySelector('#flight-lookup-feedback').classList.contains('hidden') && document.querySelector('#flight-lookup-feedback').textContent === ''`,
+      { label: 'QA-028: selecting a different saved flight clears stale feedback banner' }
+    );
 
     // 10. United Free Wi-Fi Demo Fix: select UA1947 and verify strict 'United Free Wi-Fi' source on active flight card
     await browser.evalJs(`(() => {
@@ -262,8 +276,8 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
     await browser.evalJs(`document.querySelector('#united-wifi-drawer').open = true`);
     await browser.click('#btn-demo-united');
     await browser.waitFor(
-      `document.querySelector('#active-flight-card').textContent.includes('United Free Wi-Fi')`,
-      { label: 'United Free Wi-Fi telemetry strictly reflected in active flight card' }
+      `document.querySelector('#active-flight-card').textContent.includes('United Free Wi-Fi') && !document.querySelector('#flight-lookup-feedback').classList.contains('hidden')`,
+      { label: 'United Free Wi-Fi telemetry strictly reflected in active flight card with transient feedback' }
     );
 
     // 11. Settings Modal: open, save a custom ICS URL, verify modal closes AND persists in localStorage
@@ -297,6 +311,13 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       `document.querySelector('#airport-title').textContent.includes('HND') && document.querySelector('#activity-list').textContent.includes('NH851')`,
       { label: 'Airport switches to HND and loads HND traffic (NH851)' }
     );
+    // QA-028: Switching primary airport from SFO -> HND clears the stale United demo feedback banner
+    const feedbackAfterHubSwitch = await browser.evalJs(`({
+      hidden: document.querySelector('#flight-lookup-feedback').classList.contains('hidden'),
+      text: document.querySelector('#flight-lookup-feedback').textContent
+    })`);
+    assert.equal(feedbackAfterHubSwitch.hidden, true, 'QA-028: switching primary airport must hide stale Route feedback');
+    assert.equal(feedbackAfterHubSwitch.text, '', 'QA-028: switching primary airport must clear stale Route feedback text');
 
     assert.equal(
       await browser.evalJs(`document.querySelector('#sheet-curtain').dataset.curtainState`),
