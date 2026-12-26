@@ -67,6 +67,7 @@ import {
   computeUnclusteredZoomForAircraft,
 } from '../public/js/domain/aircraftClusterer.js';
 import {
+  buildRouteRefreshContext,
   getAirbornePollIntervalMs,
   mergeAirportActivity,
   mergeRefreshedRouteFlight,
@@ -4837,4 +4838,196 @@ test('QA-023: enforces snapshot-wide non-opposing runway coherence across JFK/HN
   assert.deepEqual(hndProbeQ.activeRunways.departures, ['05']);
   assert.equal(hndProbeQ.activeRunways.departures.includes('16R'), false);
   assert.equal(hndProbeQ.activeRunways.arrivals.includes('16L'), false);
+});
+
+test('QA-024: Route refresh preserves preview radar context (B6724 JFK FINAL #1 vs STI->BOS) and replaces stale_rejected endpoints/schedule (AF6N CDG->JFK)', () => {
+  const jfk = findAirportByCode('JFK');
+  const bos = findAirportByCode('BOS');
+  const cdg = findAirportByCode('CDG');
+  const sti = {
+    iata: 'STI',
+    icao: 'MDST',
+    name: 'Cibao International',
+    city: 'Santiago',
+    country: 'DO',
+    lat: 19.4061,
+    lon: -70.6047,
+  };
+  const nowMs = Date.parse('2026-12-26T20:00:00Z');
+  const isoNow = new Date(nowMs).toISOString();
+
+  // 1. buildRouteRefreshContext preserves originating context for preview flights and returns {} for saved trips
+  const b6724Preview = {
+    id: 'preview_B6724_2026-12-26',
+    isTemporaryPreview: true,
+    source: 'airport_preview',
+    flightCode: 'B6724',
+    icaoCode: 'JBU724',
+    airlineName: 'JetBlue Airways',
+    date: '2026-12-26',
+    origin: null,
+    destination: jfk,
+    previewContext: { airportIata: 'jfk', phase: 'approaching', holdingShort: true, runwayId: '22l' },
+  };
+  assert.deepEqual(buildRouteRefreshContext(b6724Preview), {
+    airportIata: 'JFK',
+    phase: 'approaching',
+    runwayId: '22L',
+  });
+  assert.deepEqual(
+    buildRouteRefreshContext({
+      ...b6724Preview,
+      previewContext: { airportIata: 'JFK', phase: 'taxiing', holdingShort: true, runwayId: '31L' },
+    }),
+    { airportIata: 'JFK', phase: 'taxiing', holdingShort: true, runwayId: '31L' }
+  );
+  assert.deepEqual(
+    buildRouteRefreshContext({
+      ...b6724Preview,
+      isTemporaryPreview: false,
+    }),
+    {}
+  );
+
+  // 2. Preserving B6724 JFK approaching context rejects STI->BOS corridor even with shallow/null vrate or missing liveAdsb
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+  const b6724Ctx = buildRouteRefreshContext(b6724Preview);
+  const jfk22L = AIRPORT_RUNWAYS.JFK.find((r) => r.id === '22L');
+  const hdg22L = initialBearingDeg(jfk22L.threshLat, jfk22L.threshLon, jfk22L.endLat, jfk22L.endLon);
+  const final4nm = destPoint(jfk22L.threshLat, jfk22L.threshLon, (hdg22L + 180) % 360, 4.0);
+  const shallowFinalAdsb = {
+    hex: 'a99724',
+    callsign: 'JBU724',
+    lat: final4nm.lat,
+    lon: final4nm.lon,
+    altFt: 725,
+    groundSpeedKt: 142,
+    verticalRateFpm: -100,
+    headingDeg: Math.round(hdg22L),
+    onGround: false,
+    updatedAt: isoNow,
+  };
+  for (const liveAdsb of [shallowFinalAdsb, null]) {
+    const resolved = resolveAuthoritativeRoute({
+      staticRoute: { provider: 'adsbdb.com', origin: sti, destination: bos },
+      schedule: null,
+      liveAdsb,
+      context: b6724Ctx,
+    });
+    assert.equal(resolved.routeStatus, 'stale_rejected');
+    assert.equal(resolved.origin, null);
+    assert.equal(resolved.destination?.iata, 'JFK');
+    assert.equal(resolved.rejectedRoute, 'STI → BOS');
+  }
+
+  // 3. mergeRefreshedRouteFlight replaces (never keeps via || prev) rejected origin/destination/schedule on AF6N preview
+  const af6nStalePreview = {
+    id: 'preview_AF6N_2026-12-26',
+    isTemporaryPreview: true,
+    source: 'airport_preview',
+    flightCode: 'AF6N',
+    icaoCode: 'AFR6N',
+    airlineName: 'Air France',
+    date: '2026-12-26',
+    origin: cdg,
+    destination: jfk,
+    departureIso: '2026-12-26T10:00:00Z',
+    arrivalIso: '2026-12-26T18:30:00Z',
+    schedule: { provider: 'airlabs', status: 'landed', originIata: 'CDG', destIata: 'JFK' },
+    routeStatus: 'verified_static',
+    routeNote: null,
+    rejectedRoute: null,
+    previewContext: { airportIata: 'JFK', phase: 'taxiing', runwayId: '31L' },
+    liveAdsb: null,
+  };
+  const af6nRefreshed = mergeRefreshedRouteFlight(af6nStalePreview, {
+    flightCode: 'AF6N',
+    origin: jfk,
+    destination: null,
+    departureIso: null,
+    arrivalIso: null,
+    schedule: null,
+    routeStatus: 'stale_rejected',
+    rejectedRoute: 'CDG → JFK',
+    routeNote: "Ignored stale free route (CDG → JFK) that didn't match this aircraft's live position near JFK.",
+    liveAdsb: {
+      hex: '396af6',
+      callsign: 'AFR6N',
+      lat: jfk.lat,
+      lon: jfk.lon,
+      altFt: 0,
+      groundSpeedKt: 7,
+      onGround: true,
+      updatedAt: isoNow,
+    },
+  });
+  assert.equal(af6nRefreshed.origin?.iata, 'JFK');
+  assert.equal(af6nRefreshed.destination, null);
+  assert.equal(af6nRefreshed.departureIso, null);
+  assert.equal(af6nRefreshed.arrivalIso, null);
+  assert.equal(af6nRefreshed.schedule, null);
+  assert.equal(af6nRefreshed.routeStatus, 'stale_rejected');
+  assert.equal(af6nRefreshed.rejectedRoute, 'CDG → JFK');
+  assert.deepEqual(af6nRefreshed.previewContext, af6nStalePreview.previewContext);
+
+  const af6nVm = buildFlightDetailViewModel(
+    af6nRefreshed,
+    { settings: { airlabsKey: '' }, runtimeConfig: { hasServerScheduleKeys: false } },
+    nowMs
+  );
+  assert.equal(af6nVm.hasKnownDestination, false);
+  assert.equal(af6nVm.simplifiedRoute?.originIata, 'JFK');
+  assert.equal(af6nVm.simplifiedRoute?.reasonNote, 'Ignored stale inbound route (CDG → JFK).');
+
+  // 4. stale_rejected with null origin AND null destination clears both endpoints instead of retaining CDG -> JFK
+  const clearedBoth = mergeRefreshedRouteFlight(af6nStalePreview, {
+    flightCode: 'AF6N',
+    origin: null,
+    destination: null,
+    routeStatus: 'stale_rejected',
+    rejectedRoute: 'CDG → JFK',
+    routeNote: "Ignored stale free route (CDG → JFK) that didn't match this aircraft's live position.",
+    liveAdsb: null,
+  });
+  assert.equal(clearedBoth.origin, null);
+  assert.equal(clearedBoth.destination, null);
+  assert.equal(clearedBoth.schedule, null);
+
+  // 5. Saved trips also replace stale_rejected endpoints, and subsequent live_schedule clears stale routeNote/rejectedRoute
+  const savedStale = { ...af6nStalePreview, id: 'flt_AF6N_2026-12-26', isTemporaryPreview: false };
+  const savedRejected = mergeRefreshedRouteFlight(savedStale, {
+    flightCode: 'AF6N',
+    origin: jfk,
+    destination: null,
+    routeStatus: 'stale_rejected',
+    rejectedRoute: 'CDG → JFK',
+    routeNote: 'Ignored stale free route (CDG → JFK).',
+    liveAdsb: null,
+  });
+  assert.equal(savedRejected.origin?.iata, 'JFK');
+  assert.equal(savedRejected.destination, null);
+
+  const recoveredLive = mergeRefreshedRouteFlight(savedRejected, {
+    flightCode: 'AF6N',
+    origin: jfk,
+    destination: cdg,
+    routeStatus: 'live_schedule',
+    routeNote: null,
+    rejectedRoute: null,
+    liveAdsb: null,
+  });
+  assert.equal(recoveredLive.origin?.iata, 'JFK');
+  assert.equal(recoveredLive.destination?.iata, 'CDG');
+  assert.equal(recoveredLive.routeStatus, 'live_schedule');
+  assert.equal(recoveredLive.routeNote, null);
+  assert.equal(recoveredLive.rejectedRoute, null);
 });

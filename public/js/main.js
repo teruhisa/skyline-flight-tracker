@@ -28,6 +28,7 @@ import {
 import { isDepartureLineupOrRoll } from './domain/runwayQueueManager.js';
 import { clampAltitudeFt, filterAirportActivity } from './domain/airportActivityClassifier.js';
 import {
+  buildRouteRefreshContext,
   getAirbornePollIntervalMs,
   mergeAirportActivity,
   mergeRefreshedRouteFlight,
@@ -534,6 +535,31 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
       }
     : null;
 
+  const primaryIata = state.primaryAirport?.iata?.toUpperCase() || null;
+  const effectivePhase = context.phase || stampedLiveAircraft?.phase || null;
+  const isHoldingShortLineup = Boolean(
+    stampedLiveAircraft &&
+      effectivePhase === 'taxiing' &&
+      (stampedLiveAircraft.holdingShort ||
+        isDepartureLineupOrRoll(stampedLiveAircraft, primaryIata))
+  );
+  const isDepartureLineup = Boolean(
+    isHoldingShortLineup || effectivePhase === 'taking_off'
+  );
+  const contextAirportIata = context.airportIata
+    ? String(context.airportIata).trim().toUpperCase()
+    : primaryIata;
+  const previewContext = {
+    ...(contextAirportIata ? { airportIata: contextAirportIata } : {}),
+    ...(effectivePhase ? { phase: effectivePhase } : {}),
+    ...(isHoldingShortLineup || (effectivePhase === 'taxiing' && context.holdingShort === true)
+      ? { holdingShort: true }
+      : {}),
+    ...(stampedLiveAircraft?.runwayId || context.runwayId
+      ? { runwayId: stampedLiveAircraft?.runwayId || context.runwayId }
+      : {}),
+  };
+
   // Drop previous temporary preview immediately and replace with the newly selected flight (never persisted)
   state.previewFlight = {
     id: `preview_${displayCode}_${date}`,
@@ -547,6 +573,7 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
     origin: inferredOrigin,
     destination: inferredDest,
     liveAdsb: stampedLiveAircraft,
+    previewContext,
   };
   state.routeViewMode = 'preview';
   delete state.routeAdsbClearedAtByFlightId[state.previewFlight.id];
@@ -556,16 +583,6 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
   updateRouteTabState();
 
   if (!parsed) return;
-  const primaryIata = state.primaryAirport?.iata?.toUpperCase() || null;
-  const isHoldingShortLineup = Boolean(
-    stampedLiveAircraft &&
-      stampedLiveAircraft.phase === 'taxiing' &&
-      (stampedLiveAircraft.holdingShort ||
-        isDepartureLineupOrRoll(stampedLiveAircraft, primaryIata))
-  );
-  const isDepartureLineup = Boolean(
-    isHoldingShortLineup || stampedLiveAircraft?.phase === 'taking_off'
-  );
   renderAll();
   try {
     const res = await lookupFlight(parsed.iataCode, date, state.settings, {
@@ -595,6 +612,7 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
       id: `preview_${res.flight.flightCode}_${date}`,
       isTemporaryPreview: true,
       source: 'airport_preview',
+      previewContext,
     };
   } catch {
     // Keep immediate transient preview if lookup fails
@@ -635,8 +653,10 @@ async function ensureFreshRoute(flight) {
   const reqSeq = state.previewRequestSeq;
   state.routeRefreshAtByFlightId[flightId] = now;
   try {
-    // Omit preview=1 and stale tap-time phase so /api/flight-lookup fetches live ADS-B telemetry
-    const res = await lookupFlight(flight.flightCode, flight.date, state.settings, {});
+    // Omit preview=1 so /api/flight-lookup fetches live ADS-B telemetry,
+    // while preserving originating radar context for preview flights.
+    const refreshContext = buildRouteRefreshContext(flight);
+    const res = await lookupFlight(flight.flightCode, flight.date, state.settings, refreshContext);
     if (!res?.flight) return;
 
     if (isPreview) {
@@ -716,7 +736,7 @@ async function ensureDestinationWeather(destIata, destAirport = null) {
 function handleSavePreviewFlight() {
   const preview = state.previewFlight;
   if (!preview) return;
-  const { isTemporaryPreview: _ignored, ...rest } = preview;
+  const { isTemporaryPreview: _ignored, previewContext: _ignoredContext, ...rest } = preview;
   const savedTrip = {
     ...rest,
     id: `flt_${preview.flightCode}_${normalizeFlightDate(preview.date)}`,

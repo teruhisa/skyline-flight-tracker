@@ -1082,7 +1082,8 @@ test('QA-006 client wiring & version sync: Route tab refreshes temporary preview
   assert.equal(mainSrc.includes('!activeFlight.isTemporaryPreview'), false);
   assert.equal(mainSrc.includes('ensureFreshSavedRoute'), false);
   assert.match(mainSrc, /if \(state\.activeTab === 'flights' && activeFlight\) \{\s*ensureFreshRoute\(activeFlight\);/);
-  assert.match(mainSrc, /lookupFlight\(flight\.flightCode, flight\.date, state\.settings, \{\}\)/);
+  assert.match(mainSrc, /const refreshContext = buildRouteRefreshContext\(flight\);/);
+  assert.match(mainSrc, /lookupFlight\(flight\.flightCode, flight\.date, state\.settings, refreshContext\)/);
   assert.match(mainSrc, /state\.previewRequestSeq !== reqSeq/);
   assert.match(mainSrc, /mergeRefreshedRouteFlight\(state\.previewFlight, res\.flight\)/);
   assert.match(mainSrc, /routeAdsbClearedAtByFlightId/);
@@ -1561,4 +1562,67 @@ test('QA-018: fetchDestinationWeather forwards validated fallback lat/lon and ma
   assert.match(mainSrc, /async function ensureDestinationWeather\(destIata, destAirport = null\)/);
   assert.match(mainSrc, /ensureDestinationWeather\(activeDestIata, activeFlight\?\.destination\)/);
   assert.match(mainSrc, /fetchDestinationWeather\(code, fallbackCoords\)/);
+});
+
+test('QA-024 client wiring & renderer: previewFlight stores/forwards previewContext, strips it on save, and stale_rejected AF6N renders from JFK without CDG -> JFK or Arrival Timetable', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  assert.match(mainSrc, /buildRouteRefreshContext,/);
+  assert.equal((mainSrc.match(/\bpreviewContext,\s*\n\s*\};/g) || []).length, 2);
+  assert.match(mainSrc, /const \{ isTemporaryPreview: _ignored, previewContext: _ignoredContext, \.\.\.rest \} = preview;/);
+  assert.match(mainSrc, /const refreshContext = buildRouteRefreshContext\(flight\);/);
+  assert.match(mainSrc, /lookupFlight\(flight\.flightCode, flight\.date, state\.settings, refreshContext\)/);
+
+  const jfk = findAirportByCode('JFK');
+  const cdg = findAirportByCode('CDG');
+  const nowMs = Date.parse('2026-12-26T20:00:00Z');
+  const { mergeRefreshedRouteFlight } = await import('../public/js/domain/radarUpdatePolicy.js');
+  const merged = mergeRefreshedRouteFlight(
+    {
+      id: 'preview_AF6N_2026-12-26',
+      isTemporaryPreview: true,
+      flightCode: 'AF6N',
+      icaoCode: 'AFR6N',
+      airlineName: 'Air France',
+      date: '2026-12-26',
+      origin: cdg,
+      destination: jfk,
+      routeStatus: 'verified_static',
+      previewContext: { airportIata: 'JFK', phase: 'taxiing', runwayId: '31L' },
+    },
+    {
+      flightCode: 'AF6N',
+      origin: jfk,
+      destination: null,
+      routeStatus: 'stale_rejected',
+      rejectedRoute: 'CDG → JFK',
+      routeNote: "Ignored stale free route (CDG → JFK) that didn't match this aircraft's live position near JFK.",
+      liveAdsb: {
+        hex: '396af6',
+        callsign: 'AFR6N',
+        lat: jfk.lat,
+        lon: jfk.lon,
+        altFt: 0,
+        groundSpeedKt: 7,
+        aircraftType: 'B77W',
+        onGround: true,
+        updatedAt: new Date(nowMs).toISOString(),
+      },
+    }
+  );
+  const vm = buildFlightDetailViewModel(
+    merged,
+    { settings: { airlabsKey: '' }, runtimeConfig: { hasServerScheduleKeys: false } },
+    nowMs
+  );
+  const container = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    querySelector() { return null; },
+  };
+  renderFlightDetailCard(vm, container, {});
+  assert.ok(container.innerHTML.includes('from JFK'));
+  assert.ok(container.innerHTML.includes('Ignored stale inbound route (CDG → JFK).'));
+  assert.equal(container.innerHTML.includes('CDG → JFK ·'), false);
+  assert.equal(container.innerHTML.includes('CDG → JFK</span>'), false);
+  assert.equal(container.innerHTML.includes('ARRIVAL TIMETABLE'), false);
 });

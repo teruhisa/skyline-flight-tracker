@@ -186,16 +186,39 @@ export function resolveLiveAdsbPhase(liveAdsb, origin = null, destination = null
 }
 
 /**
+ * Builds the originating radar context sent on Route tab refreshes so temporary preview
+ * flights keep their terminal/phase anchor (preventing overflight corridors from hijacking
+ * final approaches or departures when live ADS-B vertical rate or callsign lookup drops out).
+ */
+export function buildRouteRefreshContext(flight) {
+  if (!flight?.isTemporaryPreview) return {};
+  const ctx = flight.previewContext;
+  if (!ctx || typeof ctx !== 'object') return {};
+  const out = {};
+  if (ctx.airportIata) out.airportIata = String(ctx.airportIata).trim().toUpperCase();
+  if (ctx.phase) out.phase = ctx.phase;
+  if (ctx.phase === 'taxiing' && ctx.holdingShort === true) out.holdingShort = true;
+  if (ctx.runwayId) out.runwayId = String(ctx.runwayId).trim().toUpperCase();
+  return out;
+}
+
+/**
  * Merges a live /api/flight-lookup refresh into an existing saved or temporary preview flight,
- * replacing stale liveAdsb (or clearing it if the aircraft left ADS-B coverage) and preserving
- * preview identity flags so preview flights never convert into persisted trips implicitly.
+ * replacing stale liveAdsb (or clearing it if the aircraft left ADS-B coverage), replacing
+ * rejected route endpoints/schedule metadata when routeStatus is 'stale_rejected', and
+ * preserving preview identity flags so preview flights never convert into persisted trips implicitly.
  */
 export function mergeRefreshedRouteFlight(prevFlight, freshFlight) {
   if (!prevFlight) return null;
   if (!freshFlight) return prevFlight;
 
-  const origin = freshFlight.origin || prevFlight.origin || null;
-  const destination = freshFlight.destination || prevFlight.destination || null;
+  const isStaleRejected = freshFlight.routeStatus === 'stale_rejected';
+  const origin = isStaleRejected
+    ? freshFlight.origin ?? null
+    : freshFlight.origin || prevFlight.origin || null;
+  const destination = isStaleRejected
+    ? freshFlight.destination ?? null
+    : freshFlight.destination || prevFlight.destination || null;
   const nextLiveAdsb = freshFlight.liveAdsb
     ? {
         ...freshFlight.liveAdsb,
@@ -207,11 +230,27 @@ export function mergeRefreshedRouteFlight(prevFlight, freshFlight) {
     ...prevFlight,
     origin,
     destination,
-    departureIso: freshFlight.departureIso || prevFlight.departureIso || null,
-    arrivalIso: freshFlight.arrivalIso || prevFlight.arrivalIso || null,
-    schedule: freshFlight.schedule || prevFlight.schedule || null,
-    routeStatus: freshFlight.routeStatus ?? prevFlight.routeStatus ?? null,
-    routeNote: freshFlight.routeNote ?? prevFlight.routeNote ?? null,
+    departureIso: isStaleRejected
+      ? freshFlight.departureIso ?? null
+      : freshFlight.departureIso || prevFlight.departureIso || null,
+    arrivalIso: isStaleRejected
+      ? freshFlight.arrivalIso ?? null
+      : freshFlight.arrivalIso || prevFlight.arrivalIso || null,
+    schedule: isStaleRejected
+      ? freshFlight.schedule ?? null
+      : freshFlight.schedule || prevFlight.schedule || null,
+    routeStatus:
+      freshFlight.routeStatus !== undefined
+        ? freshFlight.routeStatus
+        : prevFlight.routeStatus ?? null,
+    routeNote:
+      freshFlight.routeNote !== undefined
+        ? freshFlight.routeNote
+        : prevFlight.routeNote ?? null,
+    rejectedRoute:
+      freshFlight.rejectedRoute !== undefined
+        ? freshFlight.rejectedRoute
+        : prevFlight.rejectedRoute ?? null,
     liveAdsb: nextLiveAdsb,
   };
 }
