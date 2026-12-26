@@ -5932,3 +5932,178 @@ test('QA-031: adds SIN/AMS/SYD/JNB runway catalogs and peer airports, gates virt
   assert.equal(denQ.arrivalQueue.find((a) => a.hex === 'denlow')?.runwayId, '35');
   assert.equal(denQ.arrivalQueue.find((a) => a.hex === 'denhi1')?.runwayId, null);
 });
+
+test('QA-032: registers APAC/AU/EEA/African carriers (incl. QLK alias) and keeps A0/null commercial airliners under Commercial-only', () => {
+  // 1. No duplicate ICAO codes in AIRLINES; QF primary mapping remains QFA/Qantas
+  const seenIcao = new Set();
+  for (const al of AIRLINES) {
+    assert.equal(seenIcao.has(al.icao), false, `Duplicate airline ICAO: ${al.icao}`);
+    seenIcao.add(al.icao);
+  }
+  const qf = parseFlightCode('QF107');
+  assert.equal(qf?.iataCode, 'QF107');
+  assert.equal(qf?.icaoCode, 'QFA107');
+  assert.equal(qf?.airlineName, 'Qantas');
+
+  // 2. All QA-032 APAC, Australian, EEA, and African carriers normalize IATA codes & stay commercial for A0 and null
+  const carriers = [
+    // APAC
+    ['TGW741', 'TR741', 'TGW741', 'TR', 'TGW', 'Scoot'],
+    ['AXM120', 'AK120', 'AXM120', 'AK', 'AXM', 'AirAsia'],
+    ['XAX522', 'D7522', 'XAX522', 'D7', 'XAX', 'AirAsia X'],
+    ['GIA712', 'GA712', 'GIA712', 'GA', 'GIA', 'Garuda Indonesia'],
+    ['BTK6101', 'ID6101', 'BTK6101', 'ID', 'BTK', 'Batik Air'],
+    ['LNI305', 'JT305', 'LNI305', 'JT', 'LNI', 'Lion Air'],
+    ['CXA801', 'MF801', 'CXA801', 'MF', 'CXA', 'XiamenAir'],
+    ['CSC8802', '3U8802', 'CSC8802', '3U', 'CSC', 'Sichuan Airlines'],
+    ['CHH498', 'HU498', 'CHH498', 'HU', 'CHH', 'Hainan Airlines'],
+    ['IGO214', '6E214', 'IGO214', '6E', 'IGO', 'IndiGo'],
+    ['CEB804', '5J804', 'CEB804', '5J', 'CEB', 'Cebu Pacific'],
+    ['RBA009', 'BI9', 'RBA9', 'BI', 'RBA', 'Royal Brunei Airlines'],
+    ['ALK503', 'UL503', 'ALK503', 'UL', 'ALK', 'SriLankan Airlines'],
+    ['SKY005', 'BC5', 'SKY5', 'BC', 'SKY', 'Skymark Airlines'],
+    ['SFJ041', '7G41', 'SFJ41', '7G', 'SFJ', 'StarFlyer'],
+    ['ADO017', 'HD17', 'ADO17', 'HD', 'ADO', 'AIRDO'],
+    ['JJP201', 'GK201', 'JJP201', 'GK', 'JJP', 'Jetstar Japan'],
+    // Australian
+    ['VOZ925', 'VA925', 'VOZ925', 'VA', 'VOZ', 'Virgin Australia'],
+    ['JST509', 'JQ509', 'JST509', 'JQ', 'JST', 'Jetstar Airways'],
+    ['RXA614', 'ZL614', 'RXA614', 'ZL', 'RXA', 'Rex Airlines'],
+    ['QLK123', 'QF123', 'QLK123', 'QF', 'QLK', 'QantasLink'],
+    // EEA
+    ['TRA67J', 'HV67J', 'TRA67J', 'HV', 'TRA', 'Transavia'],
+    ['KLC1337', 'WA1337', 'KLC1337', 'WA', 'KLC', 'KLM Cityhopper'],
+    ['VLG8312', 'VY8312', 'VLG8312', 'VY', 'VLG', 'Vueling'],
+    ['WZZ241', 'W6241', 'WZZ241', 'W6', 'WZZ', 'Wizz Air'],
+    ['WMT512', 'W4512', 'WMT512', 'W4', 'WMT', 'Wizz Air Malta'],
+    ['EWG902', 'EW902', 'EWG902', 'EW', 'EWG', 'Eurowings'],
+    ['NOZ1402', 'DY1402', 'NOZ1402', 'DY', 'NOZ', 'Norwegian Air Shuttle'],
+    ['NSZ3511', 'D83511', 'NSZ3511', 'D8', 'NSZ', 'Norwegian Air Sweden'],
+    ['BTI612', 'BT612', 'BTI612', 'BT', 'BTI', 'airBaltic'],
+    ['AEE601', 'A3601', 'AEE601', 'A3', 'AEE', 'Aegean Airlines'],
+    ['AEA109', 'UX109', 'AEA109', 'UX', 'AEA', 'Air Europa'],
+    ['BEL2134', 'SN2134', 'BEL2134', 'SN', 'BEL', 'Brussels Airlines'],
+    ['CFG2014', 'DE2014', 'CFG2014', 'DE', 'CFG', 'Condor'],
+    ['TFL301', 'OR301', 'TFL301', 'OR', 'TFL', 'TUI fly Netherlands'],
+    ['TOM418', 'BY418', 'TOM418', 'BY', 'TOM', 'TUI Airways'],
+    // African
+    ['SAA203', 'SA203', 'SAA203', 'SA', 'SAA', 'South African Airways'],
+    ['LNK412', '4Z412', 'LNK412', '4Z', 'LNK', 'Airlink'],
+    ['SFR105', 'FA105', 'SFR105', 'FA', 'SFR', 'FlySafair'],
+    ['MSR840', 'MS840', 'MSR840', 'MS', 'MSR', 'EgyptAir'],
+    ['RAM201', 'AT201', 'RAM201', 'AT', 'RAM', 'Royal Air Maroc'],
+    ['TAR716', 'TU716', 'TAR716', 'TU', 'TAR', 'Tunisair'],
+    ['RWD304', 'WB304', 'RWD304', 'WB', 'RWD', 'RwandAir'],
+    ['MAU042', 'MK42', 'MAU42', 'MK', 'MAU', 'Air Mauritius'],
+    ['DTA578', 'DT578', 'DTA578', 'DT', 'DTA', 'TAAG Angola Airlines'],
+  ];
+  for (const [raw, iataCode, icaoCode, airlineIata, airlineIcao, airlineName] of carriers) {
+    const parsed = parseFlightCode(raw);
+    assert.ok(parsed, `Expected ${raw} to parse`);
+    assert.equal(parsed.iataCode, iataCode);
+    assert.equal(parsed.icaoCode, icaoCode);
+    assert.equal(parsed.airlineIata, airlineIata);
+    assert.equal(parsed.airlineIcao, airlineIcao);
+    assert.equal(parsed.airlineName, airlineName);
+    assert.equal(isCommercialAircraft(raw, parsed, { category: 'A0' }), true, `${raw} must stay commercial with category A0`);
+    assert.equal(isCommercialAircraft(raw, parsed, { category: null }), true, `${raw} must stay commercial with category null`);
+    const iconSvg = renderAirlineIconSvg(raw, airlineName);
+    if (airlineIata === 'QF') {
+      assert.ok(iconSvg.includes('/icons/airlines/QF.png'), `${raw} should reuse Qantas logo`);
+    } else {
+      assert.ok(iconSvg.includes(`>${airlineIata}<`), `${raw} monogram should render ${airlineIata}`);
+    }
+  }
+
+  // 3. Unknown ICAO carriers with category A0 or null stay commercial iff aircraft type is a known airliner
+  const zzyParsed = parseFlightCode('ZZY123');
+  for (const typeCode of ['B738', 'A320', 'B789', 'A359', 'A20N', 'E295']) {
+    assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: 'A0', t: typeCode }), true, `${typeCode} A0`);
+    assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: null, t: typeCode }), true, `${typeCode} null`);
+  }
+  assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: 'A0', t: 'C172' }), false);
+  assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: 'A0', t: 'CL35' }), false);
+  assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: 'A0' }), false);
+  assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: 'A1', t: 'B738' }), false);
+  assert.equal(isCommercialAircraft('ZZY123', zzyParsed, { category: 'A2', t: 'B738' }), false);
+  for (const nonComm of [
+    ['N123AB', null, { category: 'A0', t: 'B738' }],
+    ['VH-ABC', null, { category: 'A0', t: 'B738' }],
+    ['G-EZTA', null, { category: 'A0', t: 'A320' }],
+    ['EJA412', parseFlightCode('EJA412'), { category: 'A0', t: 'B738' }],
+    ['RCH101', parseFlightCode('RCH101'), { category: 'A0', t: 'B789' }],
+  ]) {
+    assert.equal(isCommercialAircraft(...nonComm), false, `${nonComm[0]} must remain non-commercial`);
+  }
+
+  // 4. End-to-end SYD, AMS, SIN, and JNB live probe regressions under Commercial-only
+  const syd = findAirportByCode('SYD');
+  const sydComm = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: '7c6b01', flight: 'VOZ925  ', lat: syd.lat + 0.02, lon: syd.lon, alt_baro: 1400, baro_rate: 1800, gs: 185, track: 347, t: 'B738', category: 'A0' },
+        { hex: '7c6b02', flight: 'VOZ555  ', lat: syd.lat + 0.03, lon: syd.lon - 0.01, alt_baro: 2100, baro_rate: 1900, gs: 195, track: 345, t: 'B738', category: 'A0' },
+        { hex: '7c6b03', flight: 'JST509  ', lat: syd.lat - 0.02, lon: syd.lon + 0.01, alt_baro: 1600, baro_rate: 1700, gs: 180, track: 165, t: 'A320', category: 'A0' },
+        { hex: '7c6b04', flight: 'JST604  ', lat: syd.lat, lon: syd.lon + 0.002, alt_baro: 'ground', baro_rate: 0, gs: 85, track: 347, t: 'A320', category: 'A0' },
+        { hex: '780a01', flight: 'CXA801  ', lat: syd.lat + 0.05, lon: syd.lon + 0.05, alt_baro: 7400, baro_rate: 1600, gs: 250, track: 110, t: 'B789', category: 'A0' },
+        { hex: '7c6b99', flight: 'VH-ABC  ', r: 'VH-ABC', lat: syd.lat + 0.01, lon: syd.lon + 0.01, alt_baro: 900, baro_rate: 600, gs: 95, track: 300, t: 'P28A', category: 'A0' },
+      ],
+      syd
+    ),
+    { commercialOnly: true }
+  );
+  assert.deepEqual(sydComm.takingOff.map((a) => a.iataCode).sort(), ['JQ509', 'MF801', 'VA555', 'VA925']);
+  assert.deepEqual(sydComm.taxiing.map((a) => a.iataCode), ['JQ604']);
+  assert.equal(sydComm.counts.total, 5);
+
+  const ams = findAirportByCode('AMS');
+  const amsComm = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: '484001', flight: 'TRA67J  ', lat: ams.lat, lon: ams.lon + 0.04, alt_baro: 400, baro_rate: -650, gs: 135, track: 270, t: 'B738', category: null },
+        { hex: '484002', flight: 'TRA69V  ', lat: ams.lat - 0.05, lon: ams.lon - 0.08, alt_baro: 11200, baro_rate: -1100, gs: 260, track: 80, t: 'B738', category: null },
+        { hex: '484003', flight: 'TRA28Z  ', lat: ams.lat + 0.002, lon: ams.lon, alt_baro: 'ground', baro_rate: 0, gs: 12, track: 90, t: 'B738', category: null },
+        { hex: '484004', flight: 'TRA59F  ', lat: ams.lat, lon: ams.lon + 0.003, alt_baro: 'ground', baro_rate: 0, gs: 10, track: 180, t: 'A21N', category: null },
+        { hex: '484005', flight: 'TRA10K  ', lat: ams.lat + 0.03, lon: ams.lon, alt_baro: 2200, baro_rate: 1800, gs: 190, track: 0, t: 'B738', category: null },
+      ],
+      ams
+    ),
+    { commercialOnly: true }
+  );
+  assert.equal(amsComm.counts.total, 5);
+  assert.ok(
+    [...amsComm.takingOff, ...amsComm.approaching, ...amsComm.taxiing].every((a) => a.iataCode.startsWith('HV'))
+  );
+
+  const sin = findAirportByCode('SIN');
+  const sinComm = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: '76cd01', flight: 'TGW741  ', lat: sin.lat + 0.03, lon: sin.lon + 0.01, alt_baro: 1800, baro_rate: 1600, gs: 185, track: 20, t: 'A20N', category: null },
+      ],
+      sin
+    ),
+    { commercialOnly: true }
+  );
+  assert.deepEqual(sinComm.takingOff.map((a) => a.iataCode), ['TR741']);
+
+  const jnb = findAirportByCode('JNB');
+  const jnbComm = filterAirportActivity(
+    classifyAirportAircraft(
+      [
+        { hex: '00b001', flight: 'SAA203  ', lat: jnb.lat + 0.03, lon: jnb.lon + 0.01, alt_baro: jnb.elevationFt + 1500, baro_rate: 1800, gs: 190, track: 30, t: 'A333', category: 'A0' },
+        { hex: '00b002', flight: 'LNK412  ', lat: jnb.lat - 0.03, lon: jnb.lon - 0.01, alt_baro: jnb.elevationFt + 900, baro_rate: -700, gs: 140, track: 30, t: 'E190', category: null },
+        { hex: '00b003', flight: 'SFR105  ', lat: jnb.lat + 0.002, lon: jnb.lon, alt_baro: 'ground', baro_rate: 0, gs: 14, track: 30, t: 'B738', category: 'A0' },
+        { hex: '00b004', flight: 'MSR840  ', lat: jnb.lat + 0.04, lon: jnb.lon + 0.02, alt_baro: jnb.elevationFt + 2400, baro_rate: 1600, gs: 205, track: 25, t: 'B789', category: null },
+        { hex: '00b005', flight: 'RAM201  ', lat: jnb.lat - 0.04, lon: jnb.lon - 0.02, alt_baro: jnb.elevationFt + 1200, baro_rate: -750, gs: 145, track: 25, t: 'B788', category: 'A0' },
+      ],
+      jnb
+    ),
+    { commercialOnly: true }
+  );
+  assert.equal(jnbComm.counts.total, 5);
+  assert.deepEqual(
+    [...jnbComm.takingOff, ...jnbComm.approaching, ...jnbComm.taxiing].map((a) => a.iataCode).sort(),
+    ['4Z412', 'AT201', 'FA105', 'MS840', 'SA203']
+  );
+});

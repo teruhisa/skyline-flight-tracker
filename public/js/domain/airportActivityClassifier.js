@@ -3,6 +3,7 @@ import { parseFlightCode } from './flightCodeParser.js';
 import { AIRLINE_BY_IATA, AIRLINE_BY_ICAO } from '../data/airlines.js';
 import { AIRPORTS, PEER_ONLY_AIRPORTS } from '../data/airports.js';
 import { getCorridorRunways } from '../data/runways.js';
+import { AIRCRAFT_SPECS } from './routeBriefing.js';
 
 const NON_COMMERCIAL_PREFIXES = new Set([
   'EJA', // NetJets
@@ -30,6 +31,18 @@ const REGISTRATION_CALLSIGN_REGEX =
 
 const COMMERCIAL_CATEGORIES = new Set(['A3', 'A4', 'A5']);
 const NON_COMMERCIAL_CATEGORIES = new Set(['A1', 'A7', 'B1', 'B2', 'B3', 'B4', 'B6', 'B7', 'C1', 'C2', 'C3']);
+const ICAO_COMMERCIAL_CALLSIGN_REGEX = /^[A-Z]{3}(?:[0-9]{1,4}[A-Z]?|[0-9]{1,3}[A-Z]{2})$/;
+const EXTRA_COMMERCIAL_AIRLINER_TYPES = new Set([
+  'A318', 'A338', 'A342', 'A343', 'A346', 'A306',
+  'B37M', 'B3XM', 'B712', 'B733', 'B734', 'B735', 'B736', 'B762', 'B773',
+  'E290', 'E295', 'AT45', 'AT46', 'AT75', 'DH8A', 'DH8B', 'DH8C', 'C919',
+]);
+
+function isCommercialAirlinerType(rawType) {
+  const code = String(rawType || '').trim().toUpperCase();
+  if (!code) return false;
+  return Object.hasOwn(AIRCRAFT_SPECS, code) || EXTRA_COMMERCIAL_AIRLINER_TYPES.has(code);
+}
 const GROUND_VEHICLE_CATEGORIES = new Set(['C1', 'C2', 'C3']);
 const TAXIING_MIN_SPEED_KT = 3;
 const MAX_AIRFIELD_SURFACE_NM = 3.8;
@@ -259,11 +272,15 @@ export function isCommercialAircraft(rawCallsign, parsed, raw = {}) {
   if (NON_COMMERCIAL_CATEGORIES.has(category)) return false;
 
   // Large/Heavy airliner category with standard 3-letter ICAO + 1-4 digit flight number
-  // or Eurocontrol 1-3 digit + 1-2 letter alphanumeric ATC callsign
-  if (
-    COMMERCIAL_CATEGORIES.has(category) &&
-    /^[A-Z]{3}(?:[0-9]{1,4}[A-Z]?|[0-9]{1,3}[A-Z]{2})$/.test(cs)
-  ) {
+  // or Eurocontrol 1-3 digit + 1-2 letter alphanumeric ATC callsign.
+  // Also preserve A0 (unspecified) / null-category OpenSky tracks when aircraft type is a known airliner.
+  if (!ICAO_COMMERCIAL_CALLSIGN_REGEX.test(cs)) return false;
+
+  if (COMMERCIAL_CATEGORIES.has(category)) {
+    return true;
+  }
+
+  if ((!category || category === 'A0') && isCommercialAirlinerType(raw.t || raw.aircraftType)) {
     return true;
   }
 

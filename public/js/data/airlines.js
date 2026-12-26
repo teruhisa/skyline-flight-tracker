@@ -85,7 +85,62 @@ export const AIRLINES = Object.freeze([
   { iata: 'TO', icao: 'TVF', name: 'Transavia France' },
   { iata: 'AH', icao: 'DAH', name: 'Air Algérie' },
   { iata: 'IT', icao: 'TTW', name: 'Tigerair Taiwan' },
+  // APAC
+  { iata: 'TR', icao: 'TGW', name: 'Scoot' },
+  { iata: 'AK', icao: 'AXM', name: 'AirAsia' },
+  { iata: 'D7', icao: 'XAX', name: 'AirAsia X' },
+  { iata: 'GA', icao: 'GIA', name: 'Garuda Indonesia' },
+  { iata: 'ID', icao: 'BTK', name: 'Batik Air' },
+  { iata: 'JT', icao: 'LNI', name: 'Lion Air' },
+  { iata: 'MF', icao: 'CXA', name: 'XiamenAir' },
+  { iata: '3U', icao: 'CSC', name: 'Sichuan Airlines' },
+  { iata: 'HU', icao: 'CHH', name: 'Hainan Airlines' },
+  { iata: '6E', icao: 'IGO', name: 'IndiGo' },
+  { iata: '5J', icao: 'CEB', name: 'Cebu Pacific' },
+  { iata: 'BI', icao: 'RBA', name: 'Royal Brunei Airlines' },
+  { iata: 'UL', icao: 'ALK', name: 'SriLankan Airlines' },
+  { iata: 'BC', icao: 'SKY', name: 'Skymark Airlines' },
+  { iata: '7G', icao: 'SFJ', name: 'StarFlyer' },
+  { iata: 'HD', icao: 'ADO', name: 'AIRDO' },
+  { iata: 'GK', icao: 'JJP', name: 'Jetstar Japan' },
+  // Australian (QLK shares IATA QF with mainline QFA; AIRLINE_BY_IATA keeps first entry)
+  { iata: 'VA', icao: 'VOZ', name: 'Virgin Australia' },
+  { iata: 'JQ', icao: 'JST', name: 'Jetstar Airways' },
+  { iata: 'ZL', icao: 'RXA', name: 'Rex Airlines' },
+  { iata: 'QF', icao: 'QLK', name: 'QantasLink' },
+  // EEA
+  { iata: 'HV', icao: 'TRA', name: 'Transavia' },
+  { iata: 'WA', icao: 'KLC', name: 'KLM Cityhopper' },
+  { iata: 'VY', icao: 'VLG', name: 'Vueling' },
+  { iata: 'W6', icao: 'WZZ', name: 'Wizz Air' },
+  { iata: 'W4', icao: 'WMT', name: 'Wizz Air Malta' },
+  { iata: 'EW', icao: 'EWG', name: 'Eurowings' },
+  { iata: 'DY', icao: 'NOZ', name: 'Norwegian Air Shuttle' },
+  { iata: 'D8', icao: 'NSZ', name: 'Norwegian Air Sweden' },
+  { iata: 'BT', icao: 'BTI', name: 'airBaltic' },
+  { iata: 'A3', icao: 'AEE', name: 'Aegean Airlines' },
+  { iata: 'UX', icao: 'AEA', name: 'Air Europa' },
+  { iata: 'SN', icao: 'BEL', name: 'Brussels Airlines' },
+  { iata: 'DE', icao: 'CFG', name: 'Condor' },
+  { iata: 'OR', icao: 'TFL', name: 'TUI fly Netherlands' },
+  { iata: 'BY', icao: 'TOM', name: 'TUI Airways' },
+  // African
+  { iata: 'SA', icao: 'SAA', name: 'South African Airways' },
+  { iata: '4Z', icao: 'LNK', name: 'Airlink' },
+  { iata: 'FA', icao: 'SFR', name: 'FlySafair' },
+  { iata: 'MS', icao: 'MSR', name: 'EgyptAir' },
+  { iata: 'AT', icao: 'RAM', name: 'Royal Air Maroc' },
+  { iata: 'TU', icao: 'TAR', name: 'Tunisair' },
+  { iata: 'WB', icao: 'RWD', name: 'RwandAir' },
+  { iata: 'MK', icao: 'MAU', name: 'Air Mauritius' },
+  { iata: 'DT', icao: 'DTA', name: 'TAAG Angola Airlines' },
 ]);
 
-export const AIRLINE_BY_IATA = new Map(AIRLINES.map((a) => [a.iata, a]));
+// Preserve the primary mainline entry when regional affiliates share an IATA code (e.g. QFA before QLK).
+export const AIRLINE_BY_IATA = new Map();
+for (const airline of AIRLINES) {
+  if (!AIRLINE_BY_IATA.has(airline.iata)) {
+    AIRLINE_BY_IATA.set(airline.iata, airline);
+  }
+}
 export const AIRLINE_BY_ICAO = new Map(AIRLINES.map((a) => [a.icao, a]));
