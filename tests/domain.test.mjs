@@ -3366,3 +3366,82 @@ test('QA-011: clamp negative barometric QNH altitudes on SFO short final across 
   assert.equal(createAircraftPopupHtml(rawNegativeActivity.approaching[0]).includes('-150'), false);
   assert.equal(createAircraftPopupHtml(rawNegativeActivity.approaching[1]).includes('-225'), false);
 });
+
+test('QA-012: resolve ICAO BCS3/BCS1 A220 specs (AC761), normalize Avianca El Salvador TAI560->TA560, and keep A223/A221 aliases', () => {
+  const sfo = findAirportByCode('SFO');
+  const yyz = findAirportByCode('YYZ');
+  const nowMs = Date.parse('2026-12-25T20:00:00Z');
+
+  // 1. Official ICAO BCS3/BCS1 designators resolve to A220-300/A220-100 specs
+  const bcs3 = lookupAircraftSpecs('bcs3');
+  assert.equal(bcs3.code, 'BCS3');
+  assert.equal(bcs3.model, 'A220-300');
+  assert.equal(bcs3.bodyClass, 'NARROWBODY');
+  assert.equal(bcs3.isWidebody, false);
+  assert.equal(bcs3.cabinAlt, '7.2k ft cabin');
+  assert.equal(bcs3.cruise, 'M0.80');
+
+  const bcs1 = lookupAircraftSpecs('BCS1');
+  assert.equal(bcs1.code, 'BCS1');
+  assert.equal(bcs1.model, 'A220-100');
+  assert.equal(bcs1.bodyClass, 'NARROWBODY');
+  assert.equal(bcs1.isWidebody, false);
+
+  // Legacy IATA-style aliases remain intact
+  assert.equal(lookupAircraftSpecs('A223').model, 'A220-300');
+  assert.equal(lookupAircraftSpecs('A221').model, 'A220-100');
+
+  // AC761 (Air Canada A220-300, type BCS3) route briefing resolves model instead of "Aircraft BCS3"
+  const ac761Briefing = buildRouteBriefingViewModel({
+    flight: {
+      id: 'preview_AC761_2026-12-25',
+      flightCode: 'AC761',
+      icaoCode: 'ACA761',
+      airlineName: 'Air Canada',
+      date: '2026-12-25',
+      origin: yyz,
+      destination: sfo,
+      liveAdsb: { aircraftType: 'BCS3', registration: 'C-GJXE' },
+    },
+    position: { source: 'LIVE_ADSB', progressPct: 80 },
+    nowMs,
+  });
+  assert.equal(ac761Briefing.airframe.model, 'A220-300');
+  assert.equal(ac761Briefing.airframe.model.includes('Aircraft BCS3'), false);
+
+  // 2. Avianca El Salvador ICAO TAI560 normalizes cleanly to IATA TA560
+  const parsedTai = parseFlightCode('TAI560');
+  assert.equal(parsedTai?.iataCode, 'TA560');
+  assert.equal(parsedTai?.icaoCode, 'TAI560');
+  assert.equal(parsedTai?.airlineIata, 'TA');
+  assert.equal(parsedTai?.airlineIcao, 'TAI');
+  assert.equal(parsedTai?.airlineName, 'Avianca El Salvador');
+  assert.ok(parsedTai?.callsignCandidates.includes('TAI560'));
+
+  const parsedTa = parseFlightCode('TA560');
+  assert.equal(parsedTa?.iataCode, 'TA560');
+  assert.equal(parsedTa?.icaoCode, 'TAI560');
+  assert.equal(parsedTa?.airlineName, 'Avianca El Salvador');
+
+  // Live SFO ADS-B classification treats TAI560 as commercial Avianca El Salvador flight TA560
+  const tai560 = normalizeAdsbAircraft({
+    hex: '0a1234',
+    flight: 'TAI560  ',
+    lat: 37.55,
+    lon: -122.25,
+    alt_baro: 2500,
+    baro_rate: -750,
+    gs: 155,
+    track: 284,
+    t: 'A20N',
+    category: 'A3',
+  });
+  assert.equal(tai560.iataCode, 'TA560');
+  assert.equal(tai560.icaoCode, 'TAI560');
+  assert.equal(tai560.airlineName, 'Avianca El Salvador');
+  assert.equal(tai560.isCommercial, true);
+
+  const taiIcon = renderAirlineIconSvg('TAI560');
+  assert.ok(taiIcon.includes('>TA<'));
+  assert.ok(taiIcon.includes('Avianca El Salvador'));
+});

@@ -1288,3 +1288,12 @@ test('QA-011 client wiring: Quick Watch banner, cluster popup, and route popups 
   assert.match(mapSrc, /aAltFt \?\? '\?'/);
   assert.equal((mapSrc.match(/const posAltFt = clampAltitudeFt\(position\.altFt\);/g) || []).length, 2);
 });
+
+test('QA-012 client wiring: manual add-flight confirmation toast matches Cache Map button label', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  const rendererSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'client', 'sduiRenderer.js'), 'utf8');
+
+  assert.equal(mainSrc.includes('Cache Map for Flight'), false);
+  assert.match(mainSrc, /Tap "Cache Map" before boarding\./);
+  assert.match(rendererSrc, /\$\{isCached \? 'Refresh Cache' : 'Cache Map'\}/);
+});

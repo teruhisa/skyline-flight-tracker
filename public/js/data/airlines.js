@@ -72,6 +72,7 @@ export const AIRLINES = Object.freeze([
   { iata: 'NZ', icao: 'ANZ', name: 'Air New Zealand' },
   { iata: 'LA', icao: 'LAN', name: 'LATAM Airlines' },
   { iata: 'AV', icao: 'AVA', name: 'Avianca' },
+  { iata: 'TA', icao: 'TAI', name: 'Avianca El Salvador' },
   { iata: 'CM', icao: 'CMP', name: 'Copa Airlines' },
   { iata: 'FI', icao: 'ICE', name: 'Icelandair' },
   { iata: 'FR', icao: 'RYR', name: 'Ryanair' },

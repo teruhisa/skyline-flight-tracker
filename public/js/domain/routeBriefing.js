@@ -9,6 +9,9 @@ import { haversineNm } from './geoMath.js';
  * into a deterministic, offline-safe view model.
  */
 
+const A220_300_SPEC = Object.freeze({ model: 'A220-300', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.2k ft cabin', cruise: 'M0.80', comfort: '2-3 cabin · Huge windows & bins' });
+const A220_100_SPEC = Object.freeze({ model: 'A220-100', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.2k ft cabin', cruise: 'M0.80', comfort: '2-3 cabin · Huge windows & bins' });
+
 export const AIRCRAFT_SPECS = Object.freeze({
   B789: { model: 'B787-9 Dreamliner', bodyClass: 'WIDEBODY', isWidebody: true, cabinAlt: '6k ft cabin', cruise: 'M0.85', comfort: '2-aisle · Low jet-lag cabin' },
   B788: { model: 'B787-8 Dreamliner', bodyClass: 'WIDEBODY', isWidebody: true, cabinAlt: '6k ft cabin', cruise: 'M0.85', comfort: '2-aisle · Low jet-lag cabin' },
@@ -38,8 +41,10 @@ export const AIRCRAFT_SPECS = Object.freeze({
   A320: { model: 'A320', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.6k ft cabin', cruise: 'M0.78', comfort: '18" wider cabin · 3-3 layout' },
   A20N: { model: 'A320neo', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.3k ft cabin', cruise: 'M0.79', comfort: 'Quiet neo · 18" seats' },
   A319: { model: 'A319', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.6k ft cabin', cruise: 'M0.78', comfort: 'Compact · Quick deplaning' },
-  A223: { model: 'A220-300', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.2k ft cabin', cruise: 'M0.80', comfort: '2-3 cabin · Huge windows & bins' },
-  A221: { model: 'A220-100', bodyClass: 'NARROWBODY', isWidebody: false, cabinAlt: '7.2k ft cabin', cruise: 'M0.80', comfort: '2-3 cabin · Huge windows & bins' },
+  BCS3: A220_300_SPEC,
+  BCS1: A220_100_SPEC,
+  A223: A220_300_SPEC,
+  A221: A220_100_SPEC,
   E75L: { model: 'Embraer E175', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
   E75S: { model: 'Embraer E175', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },
   E170: { model: 'Embraer E170', bodyClass: 'REGIONAL', isWidebody: false, cabinAlt: '7.8k ft cabin', cruise: 'M0.78', comfort: '2-2 layout · No middle seats' },

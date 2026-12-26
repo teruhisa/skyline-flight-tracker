@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'skyline-shell-v66';
+const SHELL_CACHE = 'skyline-shell-v67';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
 const MAX_RUNTIME_TILES = 250;

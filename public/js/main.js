@@ -1186,7 +1186,7 @@ async function handleManualFlightAdd(codeRaw, dateRaw, context = {}) {
           : flight.origin
             ? `${flight.origin.iata} → TBD`
             : 'Route not found in free DB yet';
-      showFeedback(`Added ${flight.flightCode} (${routeLabel}). Tap "Cache Map for Flight" before boarding.`);
+      showFeedback(`Added ${flight.flightCode} (${routeLabel}). Tap "Cache Map" before boarding.`);
     }
     renderAll();
   } catch (err) {
