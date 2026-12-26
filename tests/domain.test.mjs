@@ -72,6 +72,8 @@ import {
 import {
   filterTowerAirborneAircraft,
   isHandedOffFromTower,
+  isKnownArrivalAircraft,
+  recordArrivingAircraft,
 } from '../public/js/domain/towerHandoffTracker.js';
 import {
   buildRecessedRunwayHtml,
@@ -888,17 +890,90 @@ test('routeValidator: validates enroute corridor, rejects stale PHL->ATL for SFO
   assert.equal(resolvedStaleLandedDep.destination, null);
   assert.match(resolvedStaleLandedDep.routeNote, /prior landed leg \(ATL → SFO\)/);
 
-  // Taxiing at SFO also rejects inbound landed leg (ATL -> SFO) instead of treating SFO as destination
-  const taxiingAtSfo = { lat: 37.618, lon: -122.38, altFt: 0, verticalRateFpm: 0, onGround: true, phase: 'taxiing' };
-  const resolvedTaxiingSfo = resolveAuthoritativeRoute({
+  // Taxiing at SFO allows legitimate just-landed arrival (EWR -> SFO, e.g. UA1755 taxiing to gate)
+  const taxiingAtSfo = { lat: 37.6207, lon: -122.3928, altFt: 0, verticalRateFpm: 0, onGround: true, phase: 'taxiing' };
+  const resolvedTaxiInArrival = resolveAuthoritativeRoute({
     staticRoute: null,
-    schedule: { provider: 'airlabs', status: 'landed', originIata: 'ATL', destIata: 'SFO' },
+    schedule: { provider: 'airlabs', status: 'landed', originIata: 'EWR', destIata: 'SFO' },
     liveAdsb: taxiingAtSfo,
     context: { airportIata: 'SFO', phase: 'taxiing' },
   });
-  assert.equal(resolvedTaxiingSfo.scheduleValid, false);
-  assert.equal(resolvedTaxiingSfo.origin.iata, 'SFO');
-  assert.equal(resolvedTaxiingSfo.destination, null);
+  assert.equal(resolvedTaxiInArrival.routeStatus, 'live_schedule');
+  assert.equal(resolvedTaxiInArrival.origin.iata, 'EWR');
+  assert.equal(resolvedTaxiInArrival.destination.iata, 'SFO');
+
+  // Regression (UA1755 arriving at SFO):
+  // 1) true_heading on surface ADS-B is captured into headingDeg
+  const ua1755Raw = {
+    hex: 'a0b845',
+    flight: 'UAL1755 ',
+    r: 'N14545',
+    t: 'A21N',
+    alt_baro: 'ground',
+    gs: 8.8,
+    true_heading: 160.31,
+    lat: 37.620679,
+    lon: -122.392785,
+    category: 'A3',
+    arrIata: 'SFO',
+    depIata: 'EWR',
+  };
+  const normUa1755 = normalizeAdsbAircraft(ua1755Raw);
+  assert.equal(normUa1755.headingDeg, 160);
+  assert.equal(normUa1755.arrIata, 'SFO');
+
+  // 2) Arriving flight with arrIata === SFO taxiing on surface MUST NOT enter DEP queue (goes to ground as TAXI IN)
+  const classifiedWithArr = classifyAirportAircraft([ua1755Raw], sfo);
+  assert.equal(classifiedWithArr.taxiing.length, 0, 'Arriving UA1755 (arrIata=SFO) must not enter taxiing/DEP');
+  assert.equal(classifiedWithArr.ground.length, 1);
+  assert.equal(classifiedWithArr.ground[0].isArrivingTaxi, true);
+
+  // 3) Keyless ADS-B arrival previously seen approaching (knownArrivalMap) is excluded from DEP queue once on ground
+  const knownArr = new Map();
+  recordArrivingAircraft(knownArr, [{ hex: 'a0b845', callsign: 'UAL1755', iataCode: 'UA1755' }], 100000);
+  assert.equal(isKnownArrivalAircraft({ hex: 'a0b845' }, knownArr, 120000), true);
+  const keylessTaxiUa1755 = classifyAirportAircraft([{ ...ua1755Raw, arrIata: null, depIata: null }], sfo);
+  assert.equal(keylessTaxiUa1755.taxiing.length, 1);
+  const depVmFiltered = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity: keylessTaxiUa1755,
+      activityFilter: 'queue_dep',
+      knownArrivalMap: knownArr,
+      settings: { commercialOnly: true },
+    },
+    120000
+  );
+  assert.equal(depVmFiltered.rows.length, 0, 'Known arriving UA1755 must be excluded from DEP queue');
+  const groundVm = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity: keylessTaxiUa1755,
+      activityFilter: 'ground',
+      knownArrivalMap: knownArr,
+      settings: { commercialOnly: true },
+    },
+    120000
+  );
+  assert.equal(groundVm.rows.length, 1);
+  assert.equal(groundVm.rows[0].phaseLabel, 'TAXI IN');
+
+  // 4) High-speed landing rollout on SFO arrival runway 28R (not active departure runway) excluded from DEP queue
+  const rolloutActivity = classifyAirportAircraft(
+    [
+      { hex: 'dep01', flight: 'UAL100 ', lat: 37.624, lon: -122.368, alt_baro: 1200, baro_rate: 2200, gs: 180, track: 14, t: 'B739', category: 'A3' },
+      { hex: 'arr01', flight: 'UAL200 ', lat: 37.595, lon: -122.305, alt_baro: 1300, baro_rate: -750, gs: 148, track: 284, t: 'B77W', category: 'A5' },
+      { hex: 'roll1', flight: 'UAL1755 ', lat: 37.6211, lon: -122.3752, alt_baro: 'ground', gs: 52, true_heading: 294, t: 'A21N', category: 'A3' },
+    ],
+    sfo
+  );
+  const rolloutQueues = buildRunwayQueues(rolloutActivity, sfo);
+  assert.equal(
+    rolloutQueues.departureQueue.some((a) => a.hex === 'roll1'),
+    false,
+    'High-speed arrival rollout on RWY 28R must not enter Departure Queue'
+  );
+  assert.equal(rolloutQueues.arrivalRollouts.length, 1);
 
   // Presenter never renders stale 'landed' status when live ADS-B shows departing/taxiing
   const depVm = buildFlightDetailViewModel(

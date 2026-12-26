@@ -2,7 +2,11 @@ import { planFlightTileCache } from './tileCachePlanner.js';
 import { resolveFlightPosition } from './flightProgressEstimator.js';
 import { filterAirportActivity } from './airportActivityClassifier.js';
 import { buildRunwayQueues } from './runwayQueueManager.js';
-import { filterTowerAirborneAircraft } from './towerHandoffTracker.js';
+import {
+  filterTowerAirborneAircraft,
+  isKnownArrivalAircraft,
+  recordArrivingAircraft,
+} from './towerHandoffTracker.js';
 import { buildDualClockViewModel, resolveAirportTimeZone } from './airportTimezone.js';
 import {
   buildRouteBriefingViewModel,
@@ -61,6 +65,29 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
   const queues = buildRunwayQueues(filteredActivity, airport);
   const selectedRunway = state.selectedRunway || 'ALL';
 
+  // Remember approaching aircraft so that once they touch down and taxi in, they never enter DEP queue
+  if (state.knownArrivalMap && filteredActivity?.approaching?.length) {
+    recordArrivingAircraft(state.knownArrivalMap, filteredActivity.approaching, nowMs);
+  }
+
+  // Separate any taxiing aircraft known to be an arrival (seen approaching or resolved with dest === airport)
+  const depTaxiingKept = [];
+  const arrivalTaxiToGround = [...(queues.arrivalRollouts || [])];
+  for (const ac of queues.enrichedTaxiing || []) {
+    if (ac.isArrivingTaxi || isKnownArrivalAircraft(ac, state.knownArrivalMap, nowMs)) {
+      arrivalTaxiToGround.push({
+        ...ac,
+        phase: 'ground',
+        isArrivingTaxi: true,
+        queuePosition: null,
+        queueLabel: null,
+        estWaitMin: 0,
+      });
+    } else {
+      depTaxiingKept.push(ac);
+    }
+  }
+
   // Apply 10s / Airport Tower ATC handoff window to airborne departures in the DEP Queue bay
   const towerWindow = state.airborneSeenMap
     ? filterTowerAirborneAircraft(queues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
@@ -81,15 +108,25 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
 
   const activeDepartureQueue = [
     ...towerWindow.kept,
-    ...(queues.enrichedTaxiing || []),
+    ...depTaxiingKept,
   ].filter((ac) => !isDismissedDep(ac));
+
+  const mergedGround = [...arrivalTaxiToGround, ...(filteredActivity?.ground || [])];
 
   const enrichedActivity = filteredActivity
     ? {
         ...filteredActivity,
         takingOff: towerWindow.kept,
-        taxiing: queues.enrichedTaxiing,
+        taxiing: depTaxiingKept,
         approaching: queues.enrichedApproaching,
+        ground: mergedGround,
+        counts: {
+          ...(filteredActivity.counts || {}),
+          takingOff: towerWindow.kept.length,
+          taxiing: depTaxiingKept.length,
+          approaching: (queues.enrichedApproaching || []).length,
+          ground: mergedGround.length,
+        },
       }
     : null;
 
@@ -174,7 +211,9 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
             ? ac.queuePosition === 1
               ? 'FINAL'
               : 'APPROACH'
-            : 'PARKED';
+            : ac.isArrivingTaxi
+              ? 'TAXI IN'
+              : 'PARKED';
 
     return {
       type: 'atc_strip',

@@ -12,6 +12,7 @@ import {
   isRouteTabEnabled,
   resolveSelectedAirportAircraft,
 } from './domain/presenter.js';
+import { recordArrivingAircraft } from './domain/towerHandoffTracker.js';
 import { filterAirportActivity } from './domain/airportActivityClassifier.js';
 import { getAirbornePollIntervalMs, mergeAirportActivity, POLL_POLICY } from './domain/radarUpdatePolicy.js';
 import { renderAirlineIconSvg } from './domain/airlineIcon.js';
@@ -78,6 +79,7 @@ const state = {
   destinationWeatherByIata: {},
   routeRefreshAtByFlightId: {},
   airborneSeenMap: new Map(),
+  knownArrivalMap: new Map(),
   dismissedDepartureIds: new Set(),
   handoffExpiryTimer: null,
   watchedFlightCode: persisted.watchedFlightCode || '',
@@ -522,6 +524,24 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
     });
     // Drop stale response if user switched to a different flight or cleared selection
     if (state.previewRequestSeq !== reqSeq || !state.selectedStripCallsign) return;
+    // If lookup reveals this aircraft is actually ARRIVING at the active airport (not departing),
+    // record it in knownArrivalMap so it leaves the Departure Queue immediately!
+    const primaryIata = state.primaryAirport?.iata?.toUpperCase() || null;
+    if (
+      primaryIata &&
+      res.flight?.destination?.iata?.toUpperCase() === primaryIata &&
+      res.flight?.origin?.iata?.toUpperCase() !== primaryIata
+    ) {
+      recordArrivingAircraft(state.knownArrivalMap, [
+        {
+          hex: res.flight.liveAdsb?.hex || stampedLiveAircraft?.hex || null,
+          iataCode: res.flight.flightCode,
+          icaoCode: res.flight.icaoCode,
+          callsign: stampedLiveAircraft?.callsign || res.flight.icaoCode,
+        },
+      ]);
+    }
+
     state.previewFlight = {
       ...res.flight,
       liveAdsb: res.flight.liveAdsb || stampedLiveAircraft || null,
@@ -1040,6 +1060,7 @@ function renderAirportSearchResults(query) {
       state.routeLookupInFlight = false;
       state.routeLookupFlightId = null;
       state.airborneSeenMap.clear();
+      state.knownArrivalMap.clear();
       state.dismissedDepartureIds.clear();
       els.airportPicker.classList.add('hidden');
       persist();

@@ -11,7 +11,52 @@ export const TOWER_HANDOFF_POLICY = Object.freeze({
   handoffAltitudeFt: 2500,
   handoffDistanceNm: 4.0,
   pruneStaleEntryMs: 10 * 60 * 1000,
+  knownArrivalTtlMs: 20 * 60 * 1000,
 });
+
+function extractAircraftKeys(ac) {
+  if (!ac) return [];
+  return [ac.hex, ac.iataCode, ac.icaoCode, ac.callsign]
+    .map((v) => String(v || '').trim().toUpperCase())
+    .filter(Boolean);
+}
+
+/**
+ * Records arriving aircraft (seen approaching or resolved with destination === airport)
+ * so that once they touch down and taxi to the gate they are NEVER placed in the Departure Queue.
+ */
+export function recordArrivingAircraft(
+  knownArrivalMap = new Map(),
+  aircraftList = [],
+  nowMs = Date.now(),
+  ttlMs = TOWER_HANDOFF_POLICY.knownArrivalTtlMs
+) {
+  if (!knownArrivalMap) return;
+  for (const ac of aircraftList) {
+    for (const k of extractAircraftKeys(ac)) {
+      knownArrivalMap.set(k, nowMs);
+    }
+  }
+  for (const [k, ts] of knownArrivalMap.entries()) {
+    if (nowMs - ts > ttlMs) knownArrivalMap.delete(k);
+  }
+}
+
+export function isKnownArrivalAircraft(
+  ac,
+  knownArrivalMap = null,
+  nowMs = Date.now(),
+  ttlMs = TOWER_HANDOFF_POLICY.knownArrivalTtlMs
+) {
+  if (!ac || !knownArrivalMap || !knownArrivalMap.size) return false;
+  for (const k of extractAircraftKeys(ac)) {
+    const ts = knownArrivalMap.get(k);
+    if (ts !== undefined && nowMs - ts <= ttlMs) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function isHandedOffFromTower(ac) {
   if (!ac) return true;

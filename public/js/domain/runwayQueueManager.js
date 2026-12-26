@@ -151,12 +151,50 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     .slice(0, 3)
     .map(([id]) => id);
 
-  // 2. Assign taxiing aircraft to active departure runways & classify holding short vs taxiing
-  const taxiing = (classifiedActivity.taxiing || []).map((ac) => {
+  const activeDepSet = new Set(activeDepIds);
+  const activeArrHeadings = runways
+    .filter((r) => activeArrIds.includes(r.id))
+    .map((r) => r.headingDeg);
+  const arrOnlyRunways = runways.filter(
+    (r) =>
+      !activeDepSet.has(r.id) &&
+      (activeArrIds.includes(r.id) ||
+        r.role === 'arrival' ||
+        activeArrHeadings.some((hdg) => angularDiffDeg(r.headingDeg, hdg) <= 10))
+  );
+
+  // Detect high-speed landing rollouts on active arrival-only runways so arrivals never enter DEP queue
+  const isOnArrivalRollout = (ac) => {
+    if (!arrOnlyRunways.length || (ac.groundSpeedKt ?? 0) < 28) return false;
+    for (const rwy of arrOnlyRunways) {
+      const rwyLenNm = haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+      const trueHdg = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+      const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+      const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+      const relRad = toRadians(brg - trueHdg);
+      const alongNm = distNm * Math.cos(relRad);
+      const crossM = Math.abs(distNm * Math.sin(relRad)) * 1852;
+      const hdgOk = ac.headingDeg === null || angularDiffDeg(ac.headingDeg, trueHdg) <= 35;
+      if (crossM <= 75 && alongNm >= 0.2 && alongNm <= rwyLenNm + 0.15 && hdgOk) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 2. Assign taxiing aircraft to active departure runways & separate landing rollouts
+  const departureTaxiing = [];
+  const arrivalRollouts = [];
+  for (const ac of classifiedActivity.taxiing || []) {
+    if (ac.isArrivingTaxi || isOnArrivalRollout(ac)) {
+      arrivalRollouts.push({ ...ac, phase: 'ground', isArrivingTaxi: true, isArrivalRollout: true });
+      continue;
+    }
     const { runwayId, distToThreshNm } = assignRunwayForAircraft(ac, airport, runways, activeDepIds);
     const holdingShort = distToThreshNm !== null && distToThreshNm <= 0.45;
-    return { ...ac, runwayId, distToThreshNm, holdingShort };
-  });
+    departureTaxiing.push({ ...ac, runwayId, distToThreshNm, holdingShort });
+  }
+  const taxiing = departureTaxiing;
 
   // 3. Build ordered Takeoff Queue per runway (airborne roll/initial climb -> holding short -> taxiing by threshold distance)
   const runwayDepRank = new Map();
@@ -228,6 +266,7 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     enrichedTakingOff: rankedTakingOff,
     enrichedTaxiing: rankedTaxiing,
     enrichedApproaching: arrivalQueue,
+    arrivalRollouts,
   };
 }
 

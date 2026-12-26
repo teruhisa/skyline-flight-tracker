@@ -8,7 +8,6 @@ const MAX_CORRIDOR_DETOUR_RATIO = 0.28;
 function isDepartingContext(liveAdsb, context = {}) {
   return (
     context.phase === 'taking_off' ||
-    context.phase === 'taxiing' ||
     Boolean(
       liveAdsb &&
         !liveAdsb.onGround &&
@@ -17,6 +16,10 @@ function isDepartingContext(liveAdsb, context = {}) {
         (liveAdsb.verticalRateFpm ?? 0) >= 250
     )
   );
+}
+
+function isTaxiingContext(liveAdsb, context = {}) {
+  return context.phase === 'taxiing' || Boolean(liveAdsb?.onGround);
 }
 
 function isApproachingContext(liveAdsb, context = {}) {
@@ -79,6 +82,12 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
       }
       if (ctxCode) return String(destination.iata || '').toUpperCase() === ctxCode;
     }
+    if (isTaxiingContext(liveAdsb, context) && ctxCode) {
+      return (
+        String(origin.iata || '').toUpperCase() === ctxCode ||
+        String(destination.iata || '').toUpperCase() === ctxCode
+      );
+    }
     return Boolean(origin.iata && destination.iata);
   }
 
@@ -113,8 +122,12 @@ export function isRouteConsistentWithPosition(origin, destination, liveAdsb, con
     if (ctxAirport) {
       const distOrig = haversineKm(ctxAirport.lat, ctxAirport.lon, origin.lat, origin.lon);
       const distDest = haversineKm(ctxAirport.lat, ctxAirport.lon, destination.lat, destination.lon);
-      if (context.phase === 'taking_off' || context.phase === 'taxiing') {
+      if (context.phase === 'taking_off') {
         return distOrig <= MAX_TERMINAL_MISMATCH_KM;
+      }
+      if (context.phase === 'taxiing') {
+        // Taxiing on the airfield can be either taxi-out (origin) OR taxi-in after landing (destination)
+        return Math.min(distOrig, distDest) <= MAX_TERMINAL_MISMATCH_KM;
       }
       if (context.phase === 'approaching') return distDest <= MAX_TERMINAL_MISMATCH_KM;
     }
@@ -139,14 +152,15 @@ export function isScheduleConsistentWithContext(
     return false;
   }
 
+  // Note: on-ground 'taxiing' aircraft may have just landed (status: 'landed', dest === airport)
+  // so only reject 'landed' when the aircraft is confirmed airborne (taking_off / approaching / climbing)
   const statusLower = String(schedule?.status || '').trim().toLowerCase();
-  const isActivelyMoving =
+  const isActivelyAirborne =
     context.phase === 'taking_off' ||
-    context.phase === 'taxiing' ||
     context.phase === 'approaching' ||
     Boolean(liveAdsb && !liveAdsb.onGround && (liveAdsb.altFt ?? 0) >= 300);
 
-  if (statusLower === 'landed' && isActivelyMoving) {
+  if (statusLower === 'landed' && isActivelyAirborne) {
     return false;
   }
 
@@ -278,7 +292,7 @@ export function resolveAuthoritativeRoute({
   const departing = isDepartingContext(liveAdsb, context);
   const approaching = isApproachingContext(liveAdsb, context);
 
-  if (localAirport && departing) {
+  if (localAirport && (departing || context.phase === 'taxiing')) {
     return {
       origin: localAirport,
       destination: null,

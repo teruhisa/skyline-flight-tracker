@@ -103,12 +103,14 @@ export function normalizeAdsbAircraft(raw) {
     baroRate !== null ? Math.round(baroRate) : geomRate !== null ? Math.round(geomRate) : 0;
 
   const gsVal = toFiniteNum(raw.gs);
-  const trackVal = toFiniteNum(raw.track);
+  const trackVal = toFiniteNum(raw.track ?? raw.true_heading ?? raw.mag_heading);
   const seenVal = toFiniteNum(raw.seen);
   const groundSpeedKt = gsVal !== null ? Math.round(gsVal) : null;
-  const headingDeg = trackVal !== null ? Math.round(trackVal) : null;
+  const headingDeg = trackVal !== null ? Math.round(((trackVal % 360) + 360) % 360) : null;
   const aircraftCategory = raw.category ? String(raw.category).trim().toUpperCase() : null;
   const isGroundVehicle = Boolean(aircraftCategory && GROUND_VEHICLE_CATEGORIES.has(aircraftCategory));
+  const depIata = raw.depIata || raw.dep_iata ? String(raw.depIata || raw.dep_iata).trim().toUpperCase() : null;
+  const arrIata = raw.arrIata || raw.arr_iata ? String(raw.arrIata || raw.arr_iata).trim().toUpperCase() : null;
 
   return {
     hex: String(raw.hex ?? '').toLowerCase(),
@@ -123,6 +125,8 @@ export function normalizeAdsbAircraft(raw) {
     registration: raw.r || null,
     aircraftType: raw.t || null,
     aircraftDesc: raw.desc || null,
+    depIata,
+    arrIata,
     lat,
     lon,
     onGround,
@@ -166,12 +170,25 @@ export function classifyAirportAircraft(aircraftList, airport) {
 
     let phase = 'overflight';
 
+    const airportIata = airport?.iata ? String(airport.iata).trim().toUpperCase() : null;
+    const isKnownArrivalByRoute = Boolean(
+      airportIata &&
+        ac.arrIata &&
+        String(ac.arrIata).toUpperCase() === airportIata &&
+        String(ac.depIata || '').toUpperCase() !== airportIata
+    );
+    let isArrivingTaxi = false;
+
     const onAirfieldSurface =
       ac.onGround ||
       (ac.altFt !== null && ac.altFt <= 150 && (ac.groundSpeedKt ?? 0) < 75 && distanceNm <= 4.5);
 
     if (onAirfieldSurface) {
-      if (!ac.isGroundVehicle && (ac.groundSpeedKt ?? 0) >= TAXIING_MIN_SPEED_KT) {
+      if (isKnownArrivalByRoute) {
+        // Arriving flight rolling out or taxiing to gate must NEVER enter the Departure Queue
+        phase = 'ground';
+        isArrivingTaxi = (ac.groundSpeedKt ?? 0) >= TAXIING_MIN_SPEED_KT;
+      } else if (!ac.isGroundVehicle && (ac.groundSpeedKt ?? 0) >= TAXIING_MIN_SPEED_KT) {
         phase = 'taxiing';
       } else {
         phase = 'ground';
@@ -196,6 +213,7 @@ export function classifyAirportAircraft(aircraftList, airport) {
     const enriched = {
       ...ac,
       phase,
+      isArrivingTaxi,
       distanceNm,
       bearingFromAirport: Math.round(bearingFromAirport),
     };
