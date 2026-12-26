@@ -1015,6 +1015,24 @@ test('routeValidator: validates enroute corridor, rejects stale PHL->ATL for SFO
   const oakWithOakTakeoff = classifyAirportAircraft([wn3239TakeoffOak], oak);
   assert.equal(oakWithOakTakeoff.takingOff.length, 1, 'OAK takeoff must appear in OAK departure queue');
 
+  // Regression (UA2635 lining up for SFO 28R while 01R is active departure runway):
+  // 1) Physically lined up on 28R threshold heading ~294° true MUST assign 28R (not 01R!)
+  // 2) Taxiing southeast toward 28L/28R thresholds (0.25 NM away) MUST assign 28L/28R (never 01R 0.66 NM away!)
+  const ua2635Flow = classifyAirportAircraft(
+    [
+      { hex: 'dep01', flight: 'UAL100 ', lat: 37.624, lon: -122.368, alt_baro: 1200, baro_rate: 2200, gs: 180, track: 14, t: 'B739', category: 'A3' },
+      { hex: 'arr01', flight: 'UAL200 ', lat: 37.595, lon: -122.305, alt_baro: 1300, baro_rate: -750, gs: 148, track: 284, t: 'B77W', category: 'A5' },
+      { hex: 'u2635a', flight: 'UAL2635 ', lat: 37.6143, lon: -122.3590, alt_baro: 'ground', gs: 10, true_heading: 294, t: 'B38M', category: 'A3' },
+      { hex: 'u2635b', flight: 'UAL2636 ', lat: 37.611543, lon: -122.362752, alt_baro: 'ground', gs: 16.5, true_heading: 118, t: 'B38M', category: 'A3' },
+    ],
+    sfo
+  );
+  const ua2635Queues = buildRunwayQueues(ua2635Flow, sfo);
+  const linedUp28R = ua2635Queues.departureQueue.find((a) => a.hex === 'u2635a');
+  const taxiing28 = ua2635Queues.departureQueue.find((a) => a.hex === 'u2635b');
+  assert.equal(linedUp28R?.runwayId, '28R', 'Aircraft lined up on SFO 28R must be assigned 28R, not 01R');
+  assert.ok(['28L', '28R'].includes(taxiing28?.runwayId), `Aircraft taxiing to 28L/28R must be assigned 28L/28R, got ${taxiing28?.runwayId}`);
+
   // Presenter never renders stale 'landed' status when live ADS-B shows departing/taxiing
   const depVm = buildFlightDetailViewModel(
     {

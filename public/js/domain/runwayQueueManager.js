@@ -51,7 +51,13 @@ function scoreRunwayForAirborne(ac, runway, isApproach) {
   return rel.crossNm * 2.2 + (hdgDiff / 15) + sidePenalty + roleBonus;
 }
 
-export function assignRunwayForAircraft(ac, airport, runways = [], activeDepIds = []) {
+export function assignRunwayForAircraft(
+  ac,
+  airport,
+  runways = [],
+  activeDepIds = [],
+  activeArrIds = []
+) {
   if (!ac || !airport) return { runwayId: null, distToThreshNm: null };
 
   if (!runways.length) {
@@ -80,12 +86,46 @@ export function assignRunwayForAircraft(ac, airport, runways = [], activeDepIds 
     }
   }
 
-  // For taxiing aircraft: prefer active departure runways (detected from live takeoffs), else departure-role runways
-  const candidatePool = activeDepIds.length
-    ? runways.filter((r) => activeDepIds.includes(r.id))
-    : runways.filter((r) => r.role === 'departure' || r.role === 'both');
-  const pool = candidatePool.length ? candidatePool : runways;
+  // For taxiing aircraft: consider all departure/both runways NOT opposing the active airfield flow
+  // (e.g., at SFO under West Plan with 01R/01L & 28R/28L active, allow 28R/28L departures alongside 01R/01L
+  // while excluding opposing 10L/10R/19L/19R).
+  const activeFlowHeadings = runways
+    .filter((r) => activeDepIds.includes(r.id) || activeArrIds.includes(r.id))
+    .map((r) => r.headingDeg);
+  const isOpposingActiveFlow = (rwy) =>
+    activeFlowHeadings.length > 0 &&
+    activeFlowHeadings.some((hdg) => angularDiffDeg(rwy.headingDeg, hdg) >= 135);
 
+  const depCapable = runways.filter((r) => r.role === 'departure' || r.role === 'both');
+  const flowFiltered = depCapable.filter((r) => !isOpposingActiveFlow(r));
+  const pool = flowFiltered.length ? flowFiltered : depCapable.length ? depCapable : runways;
+
+  // Priority 1: Physical on-runway lineup lock (aircraft is directly on a runway threshold aligned for takeoff)
+  let linedUp = null;
+  let linedUpCrossM = Number.POSITIVE_INFINITY;
+  for (const rwy of pool) {
+    const trueHdg = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+    const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const relRad = toRadians(brg - trueHdg);
+    const alongNm = distNm * Math.cos(relRad);
+    const crossM = Math.abs(distNm * Math.sin(relRad)) * 1852;
+    const hdgOk = ac.headingDeg !== null && angularDiffDeg(ac.headingDeg, trueHdg) <= 35;
+    if (hdgOk && crossM <= 75 && alongNm >= -0.08 && alongNm <= 0.45 && crossM < linedUpCrossM) {
+      linedUpCrossM = crossM;
+      linedUp = rwy;
+    }
+  }
+  if (linedUp) {
+    return {
+      runwayId: linedUp.id,
+      distToThreshNm:
+        Math.round(haversineNm(ac.lat, ac.lon, linedUp.threshLat, linedUp.threshLon) * 100) / 100,
+    };
+  }
+
+  // Priority 2: Closest threshold + taxi heading alignment, with a mild tie-breaker bonus for activeDepIds
+  const activeDepSet = new Set(activeDepIds);
   let best = pool[0];
   let bestScore = Number.POSITIVE_INFINITY;
   for (const rwy of pool) {
@@ -93,7 +133,8 @@ export function assignRunwayForAircraft(ac, airport, runways = [], activeDepIds 
     const bearingToThresh = initialBearingDeg(ac.lat, ac.lon, rwy.threshLat, rwy.threshLon);
     const alignBonus =
       ac.headingDeg !== null ? angularDiffDeg(ac.headingDeg, bearingToThresh) / 90 : 0.5;
-    const score = distToThresh * 2.5 + alignBonus * 0.4;
+    const activeBonus = activeDepSet.has(rwy.id) ? -0.18 : 0;
+    const score = distToThresh * 2.5 + alignBonus * 0.4 + activeBonus;
     if (score < bestScore) {
       bestScore = score;
       best = rwy;
@@ -190,7 +231,13 @@ export function buildRunwayQueues(classifiedActivity, airport) {
       arrivalRollouts.push({ ...ac, phase: 'ground', isArrivingTaxi: true, isArrivalRollout: true });
       continue;
     }
-    const { runwayId, distToThreshNm } = assignRunwayForAircraft(ac, airport, runways, activeDepIds);
+    const { runwayId, distToThreshNm } = assignRunwayForAircraft(
+      ac,
+      airport,
+      runways,
+      activeDepIds,
+      activeArrIds
+    );
     const holdingShort = distToThreshNm !== null && distToThreshNm <= 0.45;
     departureTaxiing.push({ ...ac, runwayId, distToThreshNm, holdingShort });
   }
