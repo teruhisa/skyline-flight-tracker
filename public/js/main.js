@@ -12,7 +12,12 @@ import {
   isRouteTabEnabled,
   resolveSelectedAirportAircraft,
 } from './domain/presenter.js';
-import { recordArrivingAircraft } from './domain/towerHandoffTracker.js';
+import {
+  hydrateKnownArrivalMap,
+  mergeKnownArrivalObject,
+  recordArrivingAircraft,
+  serializeKnownArrivalMap,
+} from './domain/towerHandoffTracker.js';
 import { filterAirportActivity } from './domain/airportActivityClassifier.js';
 import { getAirbornePollIntervalMs, mergeAirportActivity, POLL_POLICY } from './domain/radarUpdatePolicy.js';
 import { renderAirlineIconSvg } from './domain/airlineIcon.js';
@@ -79,7 +84,9 @@ const state = {
   destinationWeatherByIata: {},
   routeRefreshAtByFlightId: {},
   airborneSeenMap: new Map(),
-  knownArrivalMap: new Map(),
+  knownArrivalMap: hydrateKnownArrivalMap(
+    persisted.knownArrivalsByAirport?.[String(persisted.primaryAirport?.iata || '').toUpperCase()]
+  ),
   dismissedDepartureIds: new Set(),
   handoffExpiryTimer: null,
   watchedFlightCode: persisted.watchedFlightCode || '',
@@ -234,6 +241,24 @@ function expandCodeCandidates(codeRaw, ac = null) {
 
 function persist() {
   savePersistedState(state);
+}
+
+function hydrateKnownArrivalsForAirport(iataRaw) {
+  const iata = String(iataRaw || '').trim().toUpperCase();
+  state.knownArrivalMap = hydrateKnownArrivalMap(
+    iata ? state.knownArrivalsByAirport?.[iata] : null
+  );
+}
+
+function persistKnownArrivalsForAirport(iataRaw) {
+  const iata = String(iataRaw || '').trim().toUpperCase();
+  if (!iata) return;
+  const serialized = serializeKnownArrivalMap(state.knownArrivalMap);
+  const next = { ...(state.knownArrivalsByAirport || {}) };
+  if (Object.keys(serialized).length > 0) next[iata] = serialized;
+  else delete next[iata];
+  state.knownArrivalsByAirport = next;
+  persist();
 }
 
 function hasConfiguredScheduleKey() {
@@ -540,6 +565,7 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
           callsign: stampedLiveAircraft?.callsign || res.flight.icaoCode,
         },
       ]);
+      persistKnownArrivalsForAirport(primaryIata);
     }
 
     state.previewFlight = {
@@ -961,6 +987,17 @@ async function refreshAirportActivity({ forceGround = true, providerOverride = n
     state.airportActivity = activity;
     state.airportUpdatedAt = fresh.fetchedAt;
     state.airportProvider = fresh.provider;
+    const activeIata = state.primaryAirport?.iata?.toUpperCase() || null;
+    if (activeIata) {
+      let arrivalsChanged = mergeKnownArrivalObject(state.knownArrivalMap, fresh.recentArrivals, nowMs);
+      if (activity?.approaching?.length) {
+        recordArrivingAircraft(state.knownArrivalMap, activity.approaching, nowMs);
+        arrivalsChanged = true;
+      }
+      if (arrivalsChanged) {
+        persistKnownArrivalsForAirport(activeIata);
+      }
+    }
   } catch (err) {
     state.radarUpstreamUnavailable = true;
     if (!state.airportActivity) {
@@ -1012,6 +1049,7 @@ async function locatePrimaryAirport() {
       if (state.primaryAirport?.iata !== nearest.iata) {
         state.airportActivity = null;
         state.airportUpdatedAt = null;
+        hydrateKnownArrivalsForAirport(nearest.iata);
       }
       state.primaryAirport = nearest;
       persist();
@@ -1060,7 +1098,7 @@ function renderAirportSearchResults(query) {
       state.routeLookupInFlight = false;
       state.routeLookupFlightId = null;
       state.airborneSeenMap.clear();
-      state.knownArrivalMap.clear();
+      hydrateKnownArrivalsForAirport(state.primaryAirport?.iata);
       state.dismissedDepartureIds.clear();
       els.airportPicker.classList.add('hidden');
       persist();

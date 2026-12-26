@@ -18,7 +18,7 @@ function extractAircraftKeys(ac) {
   if (!ac) return [];
   return [ac.hex, ac.iataCode, ac.icaoCode, ac.callsign]
     .map((v) => String(v || '').trim().toUpperCase())
-    .filter(Boolean);
+    .filter((v) => v && v !== 'UNKNOWN' && !v.startsWith('~'));
 }
 
 /**
@@ -56,6 +56,81 @@ export function isKnownArrivalAircraft(
     }
   }
   return false;
+}
+
+/**
+ * Serializes non-expired known-arrival entries into a compact plain object
+ * suitable for localStorage persistence or edge-cache snapshots.
+ */
+export function serializeKnownArrivalMap(
+  knownArrivalMap,
+  nowMs = Date.now(),
+  ttlMs = TOWER_HANDOFF_POLICY.knownArrivalTtlMs,
+  maxEntries = 250
+) {
+  if (!knownArrivalMap || typeof knownArrivalMap.entries !== 'function') return {};
+  const fresh = [];
+  for (const [rawKey, rawTs] of knownArrivalMap.entries()) {
+    const key = String(rawKey || '').trim().toUpperCase();
+    const ts = Number(rawTs);
+    if (!key || key === 'UNKNOWN' || key.startsWith('~')) continue;
+    if (!Number.isFinite(ts) || ts > nowMs + 60_000 || nowMs - ts > ttlMs) continue;
+    fresh.push([key, ts]);
+  }
+  fresh.sort((a, b) => b[1] - a[1]);
+  const out = {};
+  for (const [k, ts] of fresh.slice(0, maxEntries)) {
+    out[k] = ts;
+  }
+  return out;
+}
+
+/**
+ * Hydrates a known-arrival Map from a persisted/cached plain object,
+ * pruning stale entries past `ttlMs`.
+ */
+export function hydrateKnownArrivalMap(
+  rawObj,
+  nowMs = Date.now(),
+  ttlMs = TOWER_HANDOFF_POLICY.knownArrivalTtlMs
+) {
+  const map = new Map();
+  mergeKnownArrivalObject(map, rawObj, nowMs, ttlMs);
+  return map;
+}
+
+/**
+ * Merges newer entries from a plain `{ KEY: timestampMs }` object into `targetMap`,
+ * prunes expired entries, and returns true if `targetMap` changed.
+ */
+export function mergeKnownArrivalObject(
+  targetMap,
+  rawObj,
+  nowMs = Date.now(),
+  ttlMs = TOWER_HANDOFF_POLICY.knownArrivalTtlMs
+) {
+  if (!targetMap) return false;
+  let changed = false;
+  if (rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)) {
+    for (const [rawKey, rawTs] of Object.entries(rawObj)) {
+      const key = String(rawKey || '').trim().toUpperCase();
+      const ts = Number(rawTs);
+      if (!key || key === 'UNKNOWN' || key.startsWith('~')) continue;
+      if (!Number.isFinite(ts) || ts > nowMs + 60_000 || nowMs - ts > ttlMs) continue;
+      const existing = targetMap.get(key);
+      if (existing === undefined || ts > existing) {
+        targetMap.set(key, ts);
+        changed = true;
+      }
+    }
+  }
+  for (const [k, ts] of targetMap.entries()) {
+    if (!Number.isFinite(ts) || nowMs - ts > ttlMs) {
+      targetMap.delete(k);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export function isHandedOffFromTower(ac) {

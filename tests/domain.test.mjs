@@ -67,13 +67,17 @@ import {
 } from '../public/js/domain/routeValidator.js';
 import {
   buildRunwayQueues,
+  rankDepartureTaxiing,
   resolveDepartureRunwayHighlight,
 } from '../public/js/domain/runwayQueueManager.js';
 import {
   filterTowerAirborneAircraft,
+  hydrateKnownArrivalMap,
   isHandedOffFromTower,
   isKnownArrivalAircraft,
+  mergeKnownArrivalObject,
   recordArrivingAircraft,
+  serializeKnownArrivalMap,
 } from '../public/js/domain/towerHandoffTracker.js';
 import {
   buildRecessedRunwayHtml,
@@ -1692,4 +1696,168 @@ test('routeBriefing (D2-C): aircraft specs, arrival airport guides, arrival-hour
   assert.equal(staleTaxiKe24.displayStatus, 'en-route');
   assert.equal(staleTaxiKe24.briefing.airframe.clockLabel, 'ENRT');
   assert.equal(staleTaxiKe24.verticalRateFpm, null);
+});
+
+test('QA-002: shared-runway rollouts, TIS-B filtering, contiguous DEP queue re-ranking, and knownArrivalMap persistence', () => {
+  const sfo = findAirportByCode('SFO');
+
+  // 1. Non-aircraft TIS-B synthetic track (~A7D831) must never enter DEP queue even with commercialOnly=false
+  const tisbClassified = classifyAirportAircraft(
+    [
+      { hex: '~a7d831', lat: 37.611, lon: -122.377, alt_baro: 'ground', gs: 12, track: 20, type: 'tisb_trackfile' },
+      { hex: '~b12345', lat: 37.612, lon: -122.378, alt_baro: 'ground', gs: 8, track: 20 },
+      { hex: 'g172sp', flight: 'N172SP  ', r: 'N172SP', lat: 37.610, lon: -122.376, alt_baro: 'ground', gs: 10, track: 24, t: 'C172', category: 'A1' },
+    ],
+    sfo
+  );
+  assert.equal(tisbClassified.taxiing.length, 1);
+  assert.equal(tisbClassified.taxiing[0].hex, 'g172sp', 'Legitimate GA aircraft must remain while TIS-B tracks are excluded');
+  const tisbVm = buildAirportViewModel({
+    primaryAirport: sfo,
+    airportActivity: tisbClassified,
+    activityFilter: 'queue_dep',
+    settings: { commercialOnly: false },
+  });
+  assert.equal(tisbVm.rows.length, 1);
+  assert.equal(tisbVm.rows[0].callsign, 'N172SP');
+
+  // 2. Shared SFO 28R/28L runway (when a heavy departs 28R):
+  //    - Midfield decelerating arrival rollouts (15–80 kt, >=0.55 NM along) MUST be excluded from DEP
+  //    - Low-speed exit on arrival-only 28L (18 kt) MUST be excluded from DEP
+  //    - Heavy lined up at 28R threshold (8 kt, <=0.45 NM), early roll (55 kt, 0.25 NM), and high-speed takeoff roll (125 kt, 1.0 NM) STAY in DEP
+  const sharedRunwayActivity = classifyAirportAircraft(
+    [
+      // Active departures on BOTH 01R and 28R
+      { hex: 'dep01r', flight: 'UAL100  ', lat: 37.624, lon: -122.368, alt_baro: 1200, baro_rate: 2200, gs: 180, track: 24, t: 'B739', category: 'A3' },
+      { hex: 'dep28r', flight: 'UAL837  ', lat: 37.638, lon: -122.412, alt_baro: 1400, baro_rate: 2000, gs: 195, track: 299, t: 'B77W', category: 'A5' },
+      // Active arrivals on 28R and 28L
+      { hex: 'arr28r', flight: 'ACA761  ', lat: 37.595, lon: -122.305, alt_baro: 1100, baro_rate: -700, gs: 145, track: 299, t: 'B789', category: 'A5' },
+      { hex: 'arr28l', flight: 'AAL1430 ', lat: 37.588, lon: -122.295, alt_baro: 1500, baro_rate: -700, gs: 148, track: 299, t: 'A21N', category: 'A3' },
+      // Arrival rollout on SHARED 28R (~0.97 NM along, 52 kt)
+      { hex: 'roll28r', flight: 'UAL2400 ', lat: 37.6211, lon: -122.3752, alt_baro: 'ground', gs: 52, true_heading: 299, t: 'B752', category: 'A3' },
+      // Slower exit rollout on arrOnly 28L (~1.1 NM along, 18 kt)
+      { hex: 'exit28l', flight: 'ACA745  ', lat: 37.6199, lon: -122.3780, alt_baro: 'ground', gs: 18, true_heading: 310, t: 'A220', category: 'A3' },
+      // Real heavy lined up at 28R threshold (~0.08 NM along, 8 kt)
+      { hex: 'line28r', flight: 'DAL400  ', lat: 37.6141, lon: -122.3585, alt_baro: 'ground', gs: 8, true_heading: 299, t: 'A359', category: 'A5' },
+      // Real heavy starting takeoff roll on 28R (~0.25 NM along, 55 kt)
+      { hex: 'init28r', flight: 'DLH455  ', lat: 37.6154, lon: -122.3616, alt_baro: 'ground', gs: 55, true_heading: 299, t: 'A346', category: 'A5' },
+      // Real heavy high-speed takeoff roll past midfield on 28R (~0.97 NM along, 125 kt)
+      { hex: 'fast28r', flight: 'ANA7    ', lat: 37.6211, lon: -122.3752, alt_baro: 'ground', gs: 125, true_heading: 299, t: 'B77W', category: 'A5' },
+    ],
+    sfo
+  );
+  const sharedQueues = buildRunwayQueues(sharedRunwayActivity, sfo);
+  assert.ok(sharedQueues.activeRunways.departures.includes('28R'), 'Heavy departure puts 28R into activeDepIds');
+  assert.equal(sharedQueues.departureQueue.some((a) => a.hex === 'roll28r'), false, 'Midfield arrival rollout on shared 28R must stay out of DEP');
+  assert.equal(sharedQueues.departureQueue.some((a) => a.hex === 'exit28l'), false, '18 kt rollout exit on 28L must stay out of DEP');
+  assert.equal(sharedQueues.arrivalRollouts.some((a) => a.hex === 'roll28r'), true);
+  assert.equal(sharedQueues.arrivalRollouts.some((a) => a.hex === 'exit28l'), true);
+  for (const depHex of ['line28r', 'init28r', 'fast28r']) {
+    assert.equal(
+      sharedQueues.departureQueue.some((a) => a.hex === depHex),
+      true,
+      `Real departure ${depHex} on shared 28R must remain in DEP queue`
+    );
+  }
+
+  // 3. Contiguous DEP queue re-ranking when arrivals (knownArrivalMap) or dismissedDepartureIds are filtered
+  const sixOn01R = classifyAirportAircraft(
+    [
+      { hex: 'd01', flight: 'UAL10   ', lat: 37.624, lon: -122.368, alt_baro: 1200, baro_rate: 2200, gs: 180, track: 24, t: 'B739', category: 'A3' },
+      { hex: 'ua2400', flight: 'UAL2400 ', lat: 37.6098, lon: -122.3765, alt_baro: 'ground', gs: 8, true_heading: 24, t: 'B752', category: 'A3' },
+      { hex: 'ua1118', flight: 'UAL1118 ', lat: 37.6090, lon: -122.3768, alt_baro: 'ground', gs: 9, true_heading: 24, t: 'B738', category: 'A3' },
+      { hex: 'aa1430', flight: 'AAL1430 ', lat: 37.6080, lon: -122.3772, alt_baro: 'ground', gs: 10, true_heading: 24, t: 'A21N', category: 'A3' },
+      { hex: 'dep004', flight: 'DAL401  ', lat: 37.6068, lon: -122.3776, alt_baro: 'ground', gs: 11, true_heading: 24, t: 'A321', category: 'A3' },
+      { hex: 'dep005', flight: 'SWA502  ', lat: 37.6056, lon: -122.3780, alt_baro: 'ground', gs: 12, true_heading: 24, t: 'B738', category: 'A3' },
+      { hex: 'dep006', flight: 'ASA603  ', lat: 37.6044, lon: -122.3784, alt_baro: 'ground', gs: 13, true_heading: 24, t: 'B39M', category: 'A3' },
+    ],
+    sfo
+  );
+  const nowMs = 1_700_000_000_000;
+  const knownArr = new Map();
+  recordArrivingAircraft(
+    knownArr,
+    [
+      { hex: 'ua2400', callsign: 'UAL2400', iataCode: 'UA2400' },
+      { hex: 'ua1118', callsign: 'UAL1118', iataCode: 'UA1118' },
+    ],
+    nowMs
+  );
+
+  // Removing top 2 arrivals (#1 UA2400 and #2 UA1118) must re-rank remaining 4 taxiing flights to #1..#4 (never #3..#6!)
+  const rerankedVm = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity: sixOn01R,
+      activityFilter: 'queue_dep',
+      knownArrivalMap: knownArr,
+      settings: { commercialOnly: true },
+    },
+    nowMs + 5000
+  );
+  const taxiRows = rerankedVm.rows.filter((r) => r.phase === 'taxiing');
+  assert.equal(taxiRows.length, 4);
+  assert.deepEqual(
+    taxiRows.map((r) => r.callsign),
+    ['AA1430', 'DL401', 'WN502', 'AS603']
+  );
+  assert.deepEqual(
+    taxiRows.map((r) => r.queueLabel),
+    ['NEXT #1', '#2 QUEUE', '#3 QUEUE', '#4 QUEUE']
+  );
+  assert.deepEqual(
+    rerankedVm.queues.byRunway['01R'].departures
+      .filter((a) => a.phase === 'taxiing')
+      .map((a) => a.queuePosition),
+    [1, 2, 3, 4]
+  );
+
+  // Removing middle strips via dismissedDepartureIds (#2 DL401 and #3 WN502) must re-rank remaining to #1, #2 (never #1, #4!)
+  const dismissedVm = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity: sixOn01R,
+      activityFilter: 'queue_dep',
+      knownArrivalMap: knownArr,
+      dismissedDepartureIds: new Set(['dep004', 'dep005']),
+      settings: { commercialOnly: true },
+    },
+    nowMs + 5000
+  );
+  const dismissedTaxiRows = dismissedVm.rows.filter((r) => r.phase === 'taxiing');
+  assert.deepEqual(
+    dismissedTaxiRows.map((r) => r.queueLabel),
+    ['NEXT #1', '#2 QUEUE']
+  );
+
+  // Direct rankDepartureTaxiing check preserves independent contiguous numbering per runway
+  const mixed = rankDepartureTaxiing([
+    { hex: 'a', runwayId: '01R', distToThreshNm: 0.9, holdingShort: false, groundSpeedKt: 10 },
+    { hex: 'b', runwayId: '01R', distToThreshNm: 0.2, holdingShort: true, groundSpeedKt: 8 },
+    { hex: 'c', runwayId: '01L', distToThreshNm: 0.6, holdingShort: false, groundSpeedKt: 11 },
+  ]);
+  assert.equal(mixed.find((x) => x.hex === 'b').queueLabel, 'NEXT #1');
+  assert.equal(mixed.find((x) => x.hex === 'a').queueLabel, '#2 QUEUE');
+  assert.equal(mixed.find((x) => x.hex === 'c').queueLabel, '#1 QUEUE');
+
+  // 4. serializeKnownArrivalMap / hydrateKnownArrivalMap / mergeKnownArrivalObject round-trip & TTL pruning
+  const ser = serializeKnownArrivalMap(
+    new Map([
+      ['UA2400', nowMs],
+      ['EXPIRED', nowMs - 25 * 60 * 1000],
+      ['UNKNOWN', nowMs],
+      ['~A7D831', nowMs],
+    ]),
+    nowMs
+  );
+  assert.deepEqual(ser, { UA2400: nowMs });
+  const hydrated = hydrateKnownArrivalMap(ser, nowMs + 1000);
+  assert.equal(hydrated.get('UA2400'), nowMs);
+  assert.equal(hydrated.size, 1);
+  assert.equal(
+    mergeKnownArrivalObject(hydrated, { AA1430: nowMs + 500, OLD: nowMs - 30 * 60 * 1000 }, nowMs + 1000),
+    true
+  );
+  assert.equal(hydrated.has('AA1430'), true);
+  assert.equal(hydrated.has('OLD'), false);
 });

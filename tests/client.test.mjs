@@ -133,6 +133,10 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
       trips: [{ id: 'flt_UA1947_2026-12-24', confirmationCode: 'SECRET1' }],
       activeFlightId: 'flt_UA1947_2026-12-24',
       watchedFlightCode: 'UA1947',
+      knownArrivalsByAirport: {
+        SFO: { UA2400: 1700000000000, BAD: 'not-a-num', ZERO: 0 },
+        '12345': { NO: 1700000000000 },
+      },
       settings: { commercialOnly: false, airlabsKey: 'k', keyHintDismissed: true },
     });
     assert.equal(ok, true);
@@ -140,6 +144,7 @@ test('stateStore: sanitizes corrupt/wrong-typed JSON and handles QuotaExceededEr
     assert.equal(loaded.primaryAirport.iata, 'SFO');
     assert.equal(loaded.trips.length, 1);
     assert.equal(loaded.trips[0].confirmationCode, undefined, 'PNR confirmationCode must not persist in localStorage');
+    assert.deepEqual(loaded.knownArrivalsByAirport, { SFO: { UA2400: 1700000000000 } });
     assert.equal(loaded.settings.commercialOnly, false);
     assert.equal(loaded.settings.keyHintDismissed, true);
 

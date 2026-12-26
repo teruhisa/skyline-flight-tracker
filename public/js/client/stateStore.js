@@ -7,6 +7,7 @@ const DEFAULT_PERSISTED = {
   watchedFlightCode: '',
   cachedPacks: {},
   unitedTelemetryByFlight: {},
+  knownArrivalsByAirport: {},
   settings: {
     googleClientId: '',
     googleIcsUrl: '',
@@ -28,6 +29,24 @@ function sanitizeTrip(trip) {
   return safe;
 }
 
+function sanitizeKnownArrivalsByAirport(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  for (const [rawIata, rawMap] of Object.entries(raw)) {
+    const iata = String(rawIata || '').trim().toUpperCase();
+    if (!/^[A-Z]{3,4}$/.test(iata) || !isPlainObject(rawMap)) continue;
+    const cleanMap = {};
+    for (const [rawKey, rawTs] of Object.entries(rawMap)) {
+      const key = String(rawKey || '').trim().toUpperCase();
+      const ts = Number(rawTs);
+      if (!key || !Number.isFinite(ts) || ts <= 0) continue;
+      cleanMap[key] = ts;
+    }
+    if (Object.keys(cleanMap).length > 0) out[iata] = cleanMap;
+  }
+  return out;
+}
+
 export function loadPersistedState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -45,6 +64,7 @@ export function loadPersistedState() {
       unitedTelemetryByFlight: isPlainObject(parsed.unitedTelemetryByFlight)
         ? parsed.unitedTelemetryByFlight
         : {},
+      knownArrivalsByAirport: sanitizeKnownArrivalsByAirport(parsed.knownArrivalsByAirport),
       settings: {
         googleClientId: typeof rawSettings.googleClientId === 'string' ? rawSettings.googleClientId : '',
         googleIcsUrl: typeof rawSettings.googleIcsUrl === 'string' ? rawSettings.googleIcsUrl : '',
@@ -73,6 +93,7 @@ export function savePersistedState(state) {
       unitedTelemetryByFlight: isPlainObject(state.unitedTelemetryByFlight)
         ? state.unitedTelemetryByFlight
         : {},
+      knownArrivalsByAirport: sanitizeKnownArrivalsByAirport(state.knownArrivalsByAirport),
       settings: isPlainObject(state.settings) ? state.settings : { ...DEFAULT_PERSISTED.settings },
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(toPersist));

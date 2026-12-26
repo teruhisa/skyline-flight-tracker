@@ -111,13 +111,22 @@ export function normalizeAdsbAircraft(raw) {
   const seenVal = toFiniteNum(raw.seen);
   const groundSpeedKt = gsVal !== null ? Math.round(gsVal) : null;
   const headingDeg = trackVal !== null ? Math.round(((trackVal % 360) + 360) % 360) : null;
+  const hex = String(raw.hex ?? '').toLowerCase();
+  const rawType = String(raw.type || '').trim().toLowerCase();
   const aircraftCategory = raw.category ? String(raw.category).trim().toUpperCase() : null;
   const isGroundVehicle = Boolean(aircraftCategory && GROUND_VEHICLE_CATEGORIES.has(aircraftCategory));
+  const isNonAircraftTrack = Boolean(
+    hex.startsWith('~') ||
+      rawCallsign.startsWith('~') ||
+      rawType === 'tisb_trackfile' ||
+      rawType === 'tisb_other' ||
+      (!rawCallsign && !raw.r && rawType.startsWith('tisb'))
+  );
   const depIata = raw.depIata || raw.dep_iata ? String(raw.depIata || raw.dep_iata).trim().toUpperCase() : null;
   const arrIata = raw.arrIata || raw.arr_iata ? String(raw.arrIata || raw.arr_iata).trim().toUpperCase() : null;
 
   return {
-    hex: String(raw.hex ?? '').toLowerCase(),
+    hex,
     callsign: rawCallsign || String(raw.r ?? raw.hex ?? 'UNKNOWN').trim().toUpperCase(),
     iataCode: parsed?.iataCode ?? null,
     icaoCode: parsed?.icaoCode ?? (rawCallsign || null),
@@ -125,6 +134,7 @@ export function normalizeAdsbAircraft(raw) {
     isUnited: Boolean(parsed?.isUnited),
     isCommercial: isCommercialAircraft(rawCallsign, parsed, raw),
     isGroundVehicle,
+    isNonAircraftTrack,
     aircraftCategory,
     registration: raw.r || null,
     aircraftType: raw.t || null,
@@ -220,7 +230,12 @@ export function classifyAirportAircraft(aircraftList, airport) {
 
     if (isSurfaceAltitude) {
       // Ignore ground/taxiing traffic at neighboring metro airports (e.g. OAK/SJC when viewing SFO)
-      if (distanceNm > MAX_AIRFIELD_SURFACE_NM || belongsToPeerAirport(ac, distanceNm, 'surface')) {
+      // and ignore non-aircraft TIS-B synthetic tracks (e.g. "~A7D831") on the airfield surface.
+      if (
+        ac.isNonAircraftTrack ||
+        distanceNm > MAX_AIRFIELD_SURFACE_NM ||
+        belongsToPeerAirport(ac, distanceNm, 'surface')
+      ) {
         continue;
       }
       if (isKnownArrivalByRoute) {

@@ -11,9 +11,69 @@ import {
 import { fetchNearbyAircraft, fetchNearbyAircraftFromAirlabs } from './_shared/adsbClient.js';
 import { classifyAirportAircraft } from '../../public/js/domain/airportActivityClassifier.js';
 import { findAirportByCode, findPrimaryAirport } from '../../public/js/domain/airportLocator.js';
+import {
+  isKnownArrivalAircraft,
+  mergeKnownArrivalObject,
+  recordArrivingAircraft,
+  serializeKnownArrivalMap,
+} from '../../public/js/domain/towerHandoffTracker.js';
 
 const EDGE_CACHE_CONTROL = 'public, max-age=12, s-maxage=15';
 const STALE_FALLBACK_TTL_SEC = 90;
+const RECENT_ARRIVALS_TTL_SEC = 20 * 60;
+const recentArrivalsByAirport = new Map();
+
+export function clearRecentArrivalsCache() {
+  recentArrivalsByAirport.clear();
+}
+
+function getOrCreateArrivalMap(iata, nowMs) {
+  let map = recentArrivalsByAirport.get(iata);
+  if (!map) {
+    map = new Map();
+    recentArrivalsByAirport.set(iata, map);
+  } else {
+    mergeKnownArrivalObject(map, null, nowMs);
+  }
+  return map;
+}
+
+function applyRecentArrivalsToActivity(classified, arrivalMap, nowMs) {
+  if (!classified || !Array.isArray(classified.taxiing) || !arrivalMap?.size) {
+    return classified;
+  }
+  const keptTaxiing = [];
+  const arrivedTaxi = [];
+  for (const ac of classified.taxiing) {
+    if (ac.isArrivingTaxi || isKnownArrivalAircraft(ac, arrivalMap, nowMs)) {
+      arrivedTaxi.push({ ...ac, phase: 'ground', isArrivingTaxi: true });
+    } else {
+      keptTaxiing.push(ac);
+    }
+  }
+  if (!arrivedTaxi.length) return classified;
+  const ground = [...arrivedTaxi, ...(classified.ground || [])].sort(
+    (a, b) => a.distanceNm - b.distanceNm
+  );
+  const active =
+    (classified.takingOff?.length || 0) +
+    keptTaxiing.length +
+    (classified.approaching?.length || 0);
+  return {
+    ...classified,
+    taxiing: keptTaxiing,
+    ground,
+    counts: {
+      takingOff: classified.takingOff?.length || 0,
+      taxiing: keptTaxiing.length,
+      ground: ground.length,
+      approaching: classified.approaching?.length || 0,
+      overflight: classified.overflight?.length || 0,
+      active,
+      total: active + ground.length + (classified.overflight?.length || 0),
+    },
+  };
+}
 
 function quantizeRadiusNm(raw) {
   const n = Number(raw);
@@ -113,8 +173,43 @@ export async function onRequestGet(context) {
   const upstream = useAirlabs
     ? await fetchNearbyAircraftFromAirlabs(airport.lat, airport.lon, radiusNm, airlabsKey, fetchFn)
     : await fetchNearbyAircraft(airport.lat, airport.lon, radiusNm, fetchFn);
-  const classified = classifyAirportAircraft(upstream.aircraft, airport);
+  const nowMs = Date.now();
+  let classified = classifyAirportAircraft(upstream.aircraft, airport);
   const isHealthy = upstream.provider !== 'unavailable' && !upstream.error;
+
+  // Track recently approaching aircraft per airport (isolate-local + PoP edge cache, never for BYOK)
+  // so arriving flights that touch down and taxi in stay out of DEP queue even after client reload.
+  let recentArrivals = {};
+  const trackSharedArrivals = !(useAirlabs && hasByokKey);
+  if (isHealthy && trackSharedArrivals) {
+    const arrivalMap = getOrCreateArrivalMap(airport.iata, nowMs);
+    const arrivalsCacheReq = edgeCache
+      ? new Request(`${url.origin}/__cache/v1/recent-arrivals?iata=${airport.iata}`)
+      : null;
+    if (arrivalsCacheReq) {
+      const cachedArrRes = await matchEdgeCache(edgeCache, arrivalsCacheReq);
+      if (cachedArrRes) {
+        const cachedArrJson = await cachedArrRes.json().catch(() => null);
+        mergeKnownArrivalObject(arrivalMap, cachedArrJson, nowMs);
+      }
+    }
+    const hadApproaching = Boolean(classified.approaching?.length);
+    if (hadApproaching) {
+      recordArrivingAircraft(arrivalMap, classified.approaching, nowMs);
+    }
+    classified = applyRecentArrivalsToActivity(classified, arrivalMap, nowMs);
+    recentArrivals = serializeKnownArrivalMap(arrivalMap, nowMs);
+    if (arrivalsCacheReq && hadApproaching) {
+      const arrivalsRes = new Response(JSON.stringify(recentArrivals), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': `public, max-age=${RECENT_ARRIVALS_TTL_SEC}`,
+        },
+      });
+      await storeEdgeCache(edgeCache, arrivalsCacheReq, arrivalsRes, context);
+    }
+  }
 
   // Stale-if-error PoP fallback: if free ADS-B briefly throttles, serve last healthy <90s snapshot
   if (!isHealthy && edgeCache && staleCacheReq) {
@@ -130,6 +225,7 @@ export async function onRequestGet(context) {
     cached: upstream.cached,
     fetchedAt: upstream.fetchedAt,
     error: upstream.error || null,
+    recentArrivals,
     ...classified,
   };
 

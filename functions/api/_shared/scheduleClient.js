@@ -113,9 +113,20 @@ function matchesLiveContext(record, airportIata, phase) {
   if (!record || !airportIata) return true;
   const ctx = String(airportIata).trim().toUpperCase();
   const status = String(record.status || '').trim().toLowerCase();
-  if (phase === 'taking_off' || phase === 'taxiing') {
+  if (phase === 'taking_off') {
     if (status === 'landed') return false;
     return !record.originIata || record.originIata.toUpperCase() === ctx;
+  }
+  if (phase === 'taxiing') {
+    // Taxiing aircraft may be either taxiing out (origin === ctx) OR taxiing in after landing
+    // (dest === ctx, status === 'landed' allowed so AirLabs detects just-landed arrivals).
+    const originMatches = Boolean(record.originIata && record.originIata.toUpperCase() === ctx);
+    const destMatches = Boolean(record.destIata && record.destIata.toUpperCase() === ctx);
+    if (status === 'landed') {
+      return destMatches && !originMatches;
+    }
+    if (!record.originIata && !record.destIata) return true;
+    return originMatches || destMatches;
   }
   if (phase === 'approaching') {
     if (status === 'landed') return false;

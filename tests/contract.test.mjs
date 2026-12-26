@@ -11,6 +11,7 @@ import {
   fetchNearbyAircraft,
   fetchRouteByCallsigns,
 } from '../functions/api/_shared/adsbClient.js';
+import { clearRecentArrivalsCache } from '../functions/api/airport-activity.js';
 import { normalizeUtcTimestamp } from '../functions/api/_shared/scheduleClient.js';
 import { BUNDLED_AIRLINE_LOGOS } from '../public/js/domain/airlineIcon.js';
 import { APP_SHELL_BUILD } from '../public/js/data/appVersion.js';
@@ -21,6 +22,7 @@ const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
 beforeEach(() => {
   clearAdsbCache();
+  clearRecentArrivalsCache();
 });
 
 async function withServer(fn, envOverrides = {}) {
@@ -991,6 +993,144 @@ test('API contract: KE24 queries padded callsign (KAL24,KAL024) in 1 ADS-B reque
               }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});
+
+test('API contract (QA-002): matchesLiveContext accepts landed taxi-in arrival & airport-activity persists recentArrivals', async () => {
+  // 1. AirLabs /v9/flight returning status:"landed" BOS->SFO for phase=taxiing MUST be accepted without fallback /v9/schedules call
+  let scheduleFallbackCalls = 0;
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(
+        `${baseUrl}/api/flight-lookup?code=UA2400&airport=SFO&phase=taxiing&preview=1`,
+        { headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' } }
+      );
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(scheduleFallbackCalls, 0, 'Landed taxi-in arrival (BOS->SFO) must be accepted without /v9/schedules fallback');
+      assert.equal(json.flight.origin.iata, 'BOS');
+      assert.equal(json.flight.destination.iata, 'SFO');
+      assert.equal(json.flight.schedule.status, 'landed');
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/flight') {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  status: 'landed',
+                  dep_iata: 'BOS',
+                  arr_iata: 'SFO',
+                  dep_time_utc: '2026-12-25 14:00',
+                  arr_time_utc: '2026-12-25 20:10',
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/schedules') {
+            scheduleFallbackCalls += 1;
+            return new Response(JSON.stringify({ response: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return null;
+        },
+      }),
+    }
+  );
+
+  // 2. Stale landed departure (SFO->EWR) while taxiing at SFO is still rejected & falls back to /v9/schedules
+  scheduleFallbackCalls = 0;
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(
+        `${baseUrl}/api/flight-lookup?code=UA999&airport=SFO&phase=taxiing&preview=1`,
+        { headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' } }
+      );
+      assert.equal(res.status, 200);
+      assert.equal(scheduleFallbackCalls, 1, 'Stale landed departure (SFO->EWR) must trigger /v9/schedules fallback');
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/flight') {
+            return new Response(
+              JSON.stringify({
+                response: { status: 'landed', dep_iata: 'SFO', arr_iata: 'EWR' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/schedules') {
+            scheduleFallbackCalls += 1;
+            return new Response(
+              JSON.stringify({
+                response: [{ status: 'scheduled', dep_iata: 'SFO', arr_iata: 'EWR' }],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+
+  // 3. Server-side recentArrivals tracks approaching aircraft across touchdown so fresh reloads never put them in DEP
+  let phaseStep = 1;
+  clearAdsbCache();
+  clearRecentArrivalsCache();
+  await withServer(
+    async ({ baseUrl }) => {
+      const poll1 = await (await fetch(`${baseUrl}/api/airport-activity?iata=SFO`)).json();
+      assert.equal(poll1.approaching.some((a) => a.hex === 'ac7610'), true);
+      assert.ok(poll1.recentArrivals.ACA761, 'Poll 1 must return ACA761 in recentArrivals');
+
+      // Simulate cache expiry before next upstream snapshot where AC761 has touched down and is taxiing at 9 kt
+      phaseStep = 2;
+      clearAdsbCache();
+      const poll2 = await (await fetch(`${baseUrl}/api/airport-activity?iata=SFO`)).json();
+      assert.equal(
+        poll2.taxiing.some((a) => a.hex === 'ac7610'),
+        false,
+        'Recently approaching AC761 taxiing at 9 kt must NOT re-enter taxiing/DEP'
+      );
+      const arrived = poll2.ground.find((a) => a.hex === 'ac7610');
+      assert.ok(arrived, 'AC761 must be reclassified to ground');
+      assert.equal(arrived.isArrivingTaxi, true);
+
+      // BYOK AirLabs request must NOT leak into or mutate shared recentArrivals
+      const byokRes = await (
+        await fetch(`${baseUrl}/api/airport-activity?iata=SFO&provider=airlabs`, {
+          headers: { 'X-Airlabs-Key': 'TEST_KEY' },
+        })
+      ).json();
+      assert.deepEqual(byokRes.recentArrivals, {});
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://api.adsb.lol' && parsed.pathname.startsWith('/v2/lat/37.6213/')) {
+            const ac =
+              phaseStep === 1
+                ? [
+                    { hex: 'ac7610', flight: 'ACA761  ', lat: 37.595, lon: -122.305, alt_baro: 1200, baro_rate: -700, gs: 145, track: 299, t: 'B789', category: 'A5' },
+                  ]
+                : [
+                    { hex: 'ac7610', flight: 'ACA761  ', lat: 37.6205, lon: -122.392, alt_baro: 'ground', gs: 9, true_heading: 165, t: 'B789', category: 'A5' },
+                  ];
+            return new Response(JSON.stringify({ ac }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
           }
           return null;
         },

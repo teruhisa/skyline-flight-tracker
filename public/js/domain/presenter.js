@@ -1,7 +1,7 @@
 import { planFlightTileCache } from './tileCachePlanner.js';
 import { resolveFlightPosition } from './flightProgressEstimator.js';
 import { filterAirportActivity } from './airportActivityClassifier.js';
-import { buildRunwayQueues } from './runwayQueueManager.js';
+import { buildRunwayQueues, rankDepartureTaxiing } from './runwayQueueManager.js';
 import {
   filterTowerAirborneAircraft,
   isKnownArrivalAircraft,
@@ -61,21 +61,22 @@ export function resolveSelectedAirportAircraft(activity, selectedCode) {
 export function buildAirportViewModel(state, nowMs = Date.now()) {
   const airport = state.primaryAirport;
   const commercialOnly = Boolean(state.settings?.commercialOnly);
-  const filteredActivity = filterAirportActivity(state.airportActivity, { commercialOnly });
-  const queues = buildRunwayQueues(filteredActivity, airport);
-  const selectedRunway = state.selectedRunway || 'ALL';
 
-  // Remember approaching aircraft so that once they touch down and taxi in, they never enter DEP queue
-  if (state.knownArrivalMap && filteredActivity?.approaching?.length) {
-    recordArrivingAircraft(state.knownArrivalMap, filteredActivity.approaching, nowMs);
+  // Remember approaching aircraft (including non-commercial) so that once they touch down
+  // and taxi in, they never enter the Departure Queue even if commercialOnly is toggled.
+  if (state.knownArrivalMap && state.airportActivity?.approaching?.length) {
+    recordArrivingAircraft(state.knownArrivalMap, state.airportActivity.approaching, nowMs);
   }
 
-  // Separate any taxiing aircraft known to be an arrival (seen approaching or resolved with dest === airport)
-  const depTaxiingKept = [];
-  const arrivalTaxiToGround = [...(queues.arrivalRollouts || [])];
-  for (const ac of queues.enrichedTaxiing || []) {
+  const filteredActivity = filterAirportActivity(state.airportActivity, { commercialOnly });
+  const selectedRunway = state.selectedRunway || 'ALL';
+
+  // Separate any taxiing aircraft known to be an arrival BEFORE buildRunwayQueues assigns ranks
+  const knownArrivingTaxi = [];
+  const candidateDepTaxiing = [];
+  for (const ac of filteredActivity?.taxiing || []) {
     if (ac.isArrivingTaxi || isKnownArrivalAircraft(ac, state.knownArrivalMap, nowMs)) {
-      arrivalTaxiToGround.push({
+      knownArrivingTaxi.push({
         ...ac,
         phase: 'ground',
         isArrivingTaxi: true,
@@ -84,14 +85,19 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
         estWaitMin: 0,
       });
     } else {
-      depTaxiingKept.push(ac);
+      candidateDepTaxiing.push(ac);
     }
   }
+  const queueInputActivity = filteredActivity
+    ? { ...filteredActivity, taxiing: candidateDepTaxiing }
+    : null;
+  const rawBuiltQueues = buildRunwayQueues(queueInputActivity, airport);
+  const arrivalTaxiToGround = [...(rawBuiltQueues.arrivalRollouts || []), ...knownArrivingTaxi];
 
   // Apply 10s / Airport Tower ATC handoff window to airborne departures in the DEP Queue bay
   const towerWindow = state.airborneSeenMap
-    ? filterTowerAirborneAircraft(queues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
-    : { kept: queues.enrichedTakingOff || [], nextExpiryMs: null };
+    ? filterTowerAirborneAircraft(rawBuiltQueues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
+    : { kept: rawBuiltQueues.enrichedTakingOff || [], nextExpiryMs: null };
 
   const dismissedSet =
     state.dismissedDepartureIds instanceof Set
@@ -106,23 +112,42 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
     return Boolean(id && dismissedSet.has(id));
   };
 
-  const activeDepartureQueue = [
-    ...towerWindow.kept,
-    ...depTaxiingKept,
-  ].filter((ac) => !isDismissedDep(ac));
+  // Filter dismissed departures and re-rank remaining taxiing departures so DEP ranks stay contiguous (#1, #2, #3...)
+  const keptTakingOff = towerWindow.kept.filter((ac) => !isDismissedDep(ac));
+  const depTaxiingKept = rankDepartureTaxiing(
+    (rawBuiltQueues.enrichedTaxiing || []).filter((ac) => !isDismissedDep(ac))
+  );
+  const activeDepartureQueue = [...keptTakingOff, ...depTaxiingKept];
+
+  const updatedByRunway = {};
+  const ensureRwy = (id) => {
+    const key = id || 'UNASSIGNED';
+    if (!updatedByRunway[key]) updatedByRunway[key] = { runwayId: key, departures: [], arrivals: [] };
+    return updatedByRunway[key];
+  };
+  for (const ac of activeDepartureQueue) ensureRwy(ac.runwayId).departures.push(ac);
+  for (const ac of rawBuiltQueues.arrivalQueue || []) ensureRwy(ac.runwayId).arrivals.push(ac);
+
+  const queues = {
+    ...rawBuiltQueues,
+    departureQueue: activeDepartureQueue,
+    enrichedTakingOff: keptTakingOff,
+    enrichedTaxiing: depTaxiingKept,
+    byRunway: updatedByRunway,
+  };
 
   const mergedGround = [...arrivalTaxiToGround, ...(filteredActivity?.ground || [])];
 
   const enrichedActivity = filteredActivity
     ? {
         ...filteredActivity,
-        takingOff: towerWindow.kept,
+        takingOff: keptTakingOff,
         taxiing: depTaxiingKept,
         approaching: queues.enrichedApproaching,
         ground: mergedGround,
         counts: {
           ...(filteredActivity.counts || {}),
-          takingOff: towerWindow.kept.length,
+          takingOff: keptTakingOff.length,
           taxiing: depTaxiingKept.length,
           approaching: (queues.enrichedApproaching || []).length,
           ground: mergedGround.length,
@@ -279,13 +304,19 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
   // Compute exact hidden non-commercial count for the active tab (never blame Commercial-only unless GA is actually hidden)
   let hiddenNonCommercialCount = 0;
   if (commercialOnly && state.airportActivity && !isFeedUnavailable) {
-    const rawQueues = buildRunwayQueues(state.airportActivity, airport);
+    const rawTaxiCandidates = (state.airportActivity.taxiing || []).filter(
+      (ac) => !ac.isArrivingTaxi && !isKnownArrivalAircraft(ac, state.knownArrivalMap, nowMs)
+    );
+    const rawQueues = buildRunwayQueues(
+      { ...state.airportActivity, taxiing: rawTaxiCandidates },
+      airport
+    );
     const rawTowerKept = state.airborneSeenMap
       ? filterTowerAirborneAircraft(rawQueues.enrichedTakingOff || [], new Map(state.airborneSeenMap), nowMs).kept
       : rawQueues.enrichedTakingOff || [];
     const rawAllForTab =
       activeFilter === 'queue_dep'
-        ? [...rawTowerKept, ...(rawQueues.enrichedTaxiing || [])]
+        ? [...rawTowerKept, ...(rawQueues.enrichedTaxiing || [])].filter((ac) => !isDismissedDep(ac))
         : activeFilter === 'queue_arr'
           ? rawQueues.arrivalQueue || []
           : state.airportActivity?.[activeFilter] || [];

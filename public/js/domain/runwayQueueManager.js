@@ -315,6 +315,32 @@ export function assignRunwayForAircraft(
 }
 
 /**
+ * Assigns contiguous per-runway departure queue positions (#1, #2, #3...) to taxiing aircraft
+ * sorted by threshold distance (tie-broken by ground speed). Safe to re-run after filtering
+ * out known arrivals or dismissed strips so queue ranks never skip numbers.
+ */
+export function rankDepartureTaxiing(taxiingList = []) {
+  const runwayDepRank = new Map();
+  const orderedTaxi = [...taxiingList].sort(
+    (a, b) =>
+      (a.distToThreshNm ?? 99) - (b.distToThreshNm ?? 99) ||
+      (b.groundSpeedKt ?? 0) - (a.groundSpeedKt ?? 0)
+  );
+
+  return orderedTaxi.map((ac) => {
+    const key = ac.runwayId || 'ALL';
+    const nextRank = (runwayDepRank.get(key) || 0) + 1;
+    runwayDepRank.set(key, nextRank);
+    return {
+      ...ac,
+      queuePosition: nextRank,
+      queueLabel: ac.holdingShort && nextRank === 1 ? 'NEXT #1' : `#${nextRank} QUEUE`,
+      estWaitMin: Math.max(1, nextRank * 2),
+    };
+  });
+}
+
+/**
  * Enriches classified airport activity with runway assignments, active runway configuration,
  * and ordered ATC takeoff & landing queues.
  */
@@ -388,30 +414,42 @@ export function buildRunwayQueues(classifiedActivity, airport) {
   });
 
   const activeDepSet = new Set(activeDepIds);
+  const activeArrSet = new Set(activeArrIds);
   const activeArrHeadings = runways
-    .filter((r) => activeArrIds.includes(r.id))
+    .filter((r) => activeArrSet.has(r.id))
     .map((r) => getRunwayTrueHeading(r));
-  const arrOnlyRunways = runways.filter(
-    (r) =>
-      !activeDepSet.has(r.id) &&
-      (activeArrIds.includes(r.id) ||
-        r.role === 'arrival' ||
-        activeArrHeadings.some((hdg) => angularDiffDeg(getRunwayTrueHeading(r), hdg) <= 10))
-  );
+  const isArrivalCorridorRunway = (r) =>
+    activeArrSet.has(r.id) ||
+    r.role === 'arrival' ||
+    activeArrHeadings.some((hdg) => angularDiffDeg(getRunwayTrueHeading(r), hdg) <= 10);
+  const arrOnlyRunways = runways.filter((r) => !activeDepSet.has(r.id) && isArrivalCorridorRunway(r));
+  const sharedArrRunways = runways.filter((r) => activeDepSet.has(r.id) && isArrivalCorridorRunway(r));
 
-  // Detect high-speed landing rollouts on active arrival-only runways so arrivals never enter DEP queue
+  const matchesRunwayRollout = (ac, rwy, { minAlongNm, minSpeedKt, maxSpeedKt = Number.POSITIVE_INFINITY }) => {
+    const gs = ac.groundSpeedKt ?? 0;
+    if (gs < minSpeedKt || gs > maxSpeedKt) return false;
+    const rwyLenNm = haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+    const trueHdg = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+    const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const relRad = toRadians(brg - trueHdg);
+    const alongNm = distNm * Math.cos(relRad);
+    const crossM = Math.abs(distNm * Math.sin(relRad)) * 1852;
+    const hdgOk = ac.headingDeg === null || angularDiffDeg(ac.headingDeg, trueHdg) <= 45;
+    return crossM <= 80 && alongNm >= minAlongNm && alongNm <= rwyLenNm + 0.15 && hdgOk;
+  };
+
+  // Detect landing rollouts & high-speed exits on arrival-only runways (>=15 kt)
+  // AND decelerating midfield rollouts (15–80 kt, >=0.55 NM past threshold) on shared
+  // arrival/departure runways (e.g. SFO 28L/28R when a heavy also departs 28L/28R).
   const isOnArrivalRollout = (ac) => {
-    if (!arrOnlyRunways.length || (ac.groundSpeedKt ?? 0) < 28) return false;
     for (const rwy of arrOnlyRunways) {
-      const rwyLenNm = haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
-      const trueHdg = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
-      const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
-      const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
-      const relRad = toRadians(brg - trueHdg);
-      const alongNm = distNm * Math.cos(relRad);
-      const crossM = Math.abs(distNm * Math.sin(relRad)) * 1852;
-      const hdgOk = ac.headingDeg === null || angularDiffDeg(ac.headingDeg, trueHdg) <= 35;
-      if (crossM <= 75 && alongNm >= 0.2 && alongNm <= rwyLenNm + 0.15 && hdgOk) {
+      if (matchesRunwayRollout(ac, rwy, { minAlongNm: 0.2, minSpeedKt: 15 })) {
+        return true;
+      }
+    }
+    for (const rwy of sharedArrRunways) {
+      if (matchesRunwayRollout(ac, rwy, { minAlongNm: 0.55, minSpeedKt: 15, maxSpeedKt: 80 })) {
         return true;
       }
     }
@@ -439,22 +477,7 @@ export function buildRunwayQueues(classifiedActivity, airport) {
   const taxiing = departureTaxiing;
 
   // 3. Build ordered Takeoff Queue per runway (airborne roll/initial climb -> holding short -> taxiing by threshold distance)
-  const runwayDepRank = new Map();
-  const orderedTaxi = [...taxiing].sort(
-    (a, b) => (a.distToThreshNm ?? 99) - (b.distToThreshNm ?? 99) || (b.groundSpeedKt ?? 0) - (a.groundSpeedKt ?? 0)
-  );
-
-  const rankedTaxiing = orderedTaxi.map((ac) => {
-    const key = ac.runwayId || 'ALL';
-    const nextRank = (runwayDepRank.get(key) || 0) + 1;
-    runwayDepRank.set(key, nextRank);
-    return {
-      ...ac,
-      queuePosition: nextRank,
-      queueLabel: ac.holdingShort && nextRank === 1 ? 'NEXT #1' : `#${nextRank} QUEUE`,
-      estWaitMin: Math.max(1, nextRank * 2),
-    };
-  });
+  const rankedTaxiing = rankDepartureTaxiing(taxiing);
 
   const rankedTakingOff = takingOff.map((ac) => ({
     ...ac,
