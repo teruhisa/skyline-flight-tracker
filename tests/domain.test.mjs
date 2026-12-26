@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { AIRPORTS } from '../public/js/data/airports.js';
+import { AIRPORTS, PEER_ONLY_AIRPORTS } from '../public/js/data/airports.js';
 import { AIRLINES } from '../public/js/data/airlines.js';
 import { AIRPORT_RUNWAYS, PEER_CORRIDOR_RUNWAYS, getCorridorRunways } from '../public/js/data/runways.js';
 import {
@@ -4474,4 +4474,174 @@ test('QA-021: maps CDG/JFK/HND/ORY/LGA runway catalogs accurately and enforces c
     unmapped
   );
   assert.deepEqual(noHeadingQ.activeRunways, { departures: ['RWY'], arrivals: [] });
+});
+
+test('QA-022: HPN/TEB/ISP and LBG peer metro filtering blocks JFK/CDG queue leaks and validates routes accurately', () => {
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  // 1. Metadata & timezone integrity: HPN/TEB/ISP in AIRPORTS; LBG remains in PEER_ONLY_AIRPORTS
+  const jfk = findAirportByCode('JFK');
+  const lga = findAirportByCode('LGA');
+  const ewr = findAirportByCode('EWR');
+  const hpn = findAirportByCode('HPN');
+  const teb = findAirportByCode('TEB');
+  const isp = findAirportByCode('ISP');
+  const chs = findAirportByCode('CHS');
+  const pbi = findAirportByCode('PBI');
+  const mco = findAirportByCode('MCO');
+  const lhr = findAirportByCode('LHR');
+  const cdg = findAirportByCode('CDG');
+  const lbg = PEER_ONLY_AIRPORTS.find((ap) => ap.iata === 'LBG');
+
+  assert.ok(hpn && hpn.icao === 'KHPN' && resolveAirportTimeZone(hpn) === 'America/New_York');
+  assert.ok(teb && teb.icao === 'KTEB' && resolveAirportTimeZone(teb) === 'America/New_York');
+  assert.ok(isp && isp.icao === 'KISP' && resolveAirportTimeZone(isp) === 'America/New_York');
+  assert.equal(AIRPORTS.some((ap) => ap.iata === 'LBG'), false);
+  assert.ok(lbg && lbg.icao === 'LFPB' && resolveAirportTimeZone(lbg) === 'Europe/Paris');
+  for (const code of ['HPN', 'TEB', 'ISP', 'LBG']) {
+    assert.ok(PEER_CORRIDOR_RUNWAYS[code]?.length >= 4, `Expected >=4 peer corridor runways for ${code}`);
+  }
+
+  // 2. Live JFK QA-022 probe: MX1366 climbing out of HPN (18.6 nm from JFK, ~7.2 nm from HPN, alt 10,600 ft, hdg 190°)
+  const brgJfkToHpn = initialBearingDeg(jfk.lat, jfk.lon, hpn.lat, hpn.lon);
+  const mxPt = destPoint(jfk.lat, jfk.lon, brgJfkToHpn, 18.6);
+  const mx1366 = {
+    hex: 'a13660',
+    flight: 'MXY1366 ',
+    lat: mxPt.lat,
+    lon: mxPt.lon,
+    alt_baro: 10600,
+    baro_rate: 1800,
+    gs: 290,
+    track: 190,
+    t: 'BCS3',
+    category: 'A3',
+  };
+  const jfkMxRes = classifyAirportAircraft([mx1366], jfk);
+  assert.equal(jfkMxRes.takingOff.length, 0, 'MX1366 departing HPN at 10,600 ft must not leak into JFK takingOff');
+  assert.equal(jfkMxRes.overflight.length, 1);
+  assert.equal(classifyAirportAircraft([mx1366], hpn).takingOff.length, 1, 'MX1366 remains takingOff when viewing HPN');
+
+  // Real JFK northbound departure climbing past HPN (heading away from JFK) must NOT be suppressed
+  const jfkNorthClimb = {
+    hex: 'a99001',
+    flight: 'JBU123  ',
+    lat: mxPt.lat,
+    lon: mxPt.lon,
+    alt_baro: 10600,
+    baro_rate: 1900,
+    gs: 295,
+    track: Math.round(brgJfkToHpn),
+    t: 'A320',
+    category: 'A3',
+  };
+  assert.equal(
+    classifyAirportAircraft([jfkNorthClimb], jfk).takingOff.length,
+    1,
+    'Real JFK departure climbing northbound over HPN must stay in JFK takingOff'
+  );
+
+  // 3. Low-altitude HPN/TEB/ISP ground, takeoff, and approach corridor flights excluded from JFK
+  const hpnGround = { hex: 'hpngnd', flight: 'MXY101  ', lat: hpn.lat, lon: hpn.lon, alt_baro: 'ground', gs: 12, track: 160, category: 'A3' };
+  const tebGround = { hex: 'tebgnd', flight: 'N450GA  ', lat: teb.lat, lon: teb.lon, alt_baro: 'ground', gs: 8, track: 190, category: 'A2' };
+  const ispGround = { hex: 'ispgnd', flight: 'SWA801  ', lat: isp.lat, lon: isp.lon, alt_baro: 'ground', gs: 15, track: 240, category: 'A3' };
+  assert.equal(classifyAirportAircraft([hpnGround, tebGround, ispGround], jfk).taxiing.length, 0);
+  assert.equal(classifyAirportAircraft([hpnGround, tebGround, ispGround], jfk).ground.length, 0);
+
+  for (const [peer, rwyId] of [[hpn, '16'], [teb, '19'], [isp, '24']]) {
+    const rwy = getCorridorRunways(peer.iata).find((r) => r.id === rwyId);
+    const th = initialBearingDeg(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+    const depPt = destPoint(rwy.endLat, rwy.endLon, th, 6.0);
+    const arrPt = destPoint(rwy.threshLat, rwy.threshLon, (th + 180) % 360, 6.0);
+    const depAc = { hex: `${peer.iata}d`, flight: 'MXY200  ', lat: depPt.lat, lon: depPt.lon, alt_baro: 3200, baro_rate: 1800, gs: 200, track: th, category: 'A3' };
+    const arrAc = { hex: `${peer.iata}a`, flight: 'MXY201  ', lat: arrPt.lat, lon: arrPt.lon, alt_baro: 2200, baro_rate: -750, gs: 150, track: th, category: 'A3' };
+    assert.equal(classifyAirportAircraft([depAc], jfk).takingOff.length, 0, `${peer.iata} ${rwyId} climb must not enter JFK takingOff`);
+    assert.equal(classifyAirportAircraft([arrAc], jfk).approaching.length, 0, `${peer.iata} ${rwyId} final must not enter JFK approaching`);
+  }
+
+  // 4. Live CDG QA-022 probe: VJT946 approaching LBG (4.5 nm SW of CDG, 0.34 nm from LBG)
+  const brgCdgToLbg = initialBearingDeg(cdg.lat, cdg.lon, lbg.lat, lbg.lon);
+  const vjtPt = destPoint(cdg.lat, cdg.lon, brgCdgToLbg, 4.5);
+  const vjt946 = {
+    hex: '4d2946',
+    flight: 'VJT946  ',
+    lat: vjtPt.lat,
+    lon: vjtPt.lon,
+    alt_baro: 900,
+    baro_rate: -650,
+    gs: 128,
+    track: 248,
+    t: 'GL6T',
+    category: 'A2',
+  };
+  const cdgVjtRes = classifyAirportAircraft([vjt946], cdg);
+  assert.equal(cdgVjtRes.approaching.length, 0, 'VJT946 approaching LBG (4.5 nm from CDG) must not appear as CDG ARR');
+  assert.equal(cdgVjtRes.overflight.length, 1);
+
+  // 5. Route validation: peer origins/destinations rejected at hub, LBG recognized, real hub finals preserved
+  const jfkClimb = { lat: 40.66, lon: -73.79, altFt: 1500, verticalRateFpm: 2000, groundSpeedKt: 185, onGround: false };
+  for (const [peerOrig, peerDest] of [[hpn, chs], [teb, pbi], [isp, mco]]) {
+    const res = resolveAuthoritativeRoute({
+      staticRoute: { provider: 'adsbdb.com', origin: peerOrig, destination: peerDest },
+      liveAdsb: jfkClimb,
+      context: { airportIata: 'JFK', phase: 'taking_off' },
+    });
+    assert.equal(res.routeStatus, 'stale_rejected', `Expected ${peerOrig.iata}->${peerDest.iata} rejected for JFK departure`);
+    assert.equal(res.origin.iata, 'JFK');
+  }
+  assert.equal(
+    isRouteConsistentWithPosition(hpn, chs, null, { airportIata: 'JFK', phase: 'taking_off' }),
+    false
+  );
+  // Genuine MX1366 physically much closer to HPN (7.2 nm vs 18.6 nm from JFK) preserves HPN->CHS (QA-003 parity)
+  const mxLive = { lat: mxPt.lat, lon: mxPt.lon, altFt: 10600, verticalRateFpm: 1800, groundSpeedKt: 290, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(hpn, chs, mxLive, { airportIata: 'JFK', phase: 'taking_off' }), true);
+
+  // LBG is recognized as nearest peer airport in routeValidator (contextless ground lookup)
+  const parkedLbg = { lat: lbg.lat, lon: lbg.lon, altFt: 0, verticalRateFpm: 0, groundSpeedKt: 0, onGround: true };
+  const lbgStaleRes = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: cdg, destination: lhr },
+    liveAdsb: parkedLbg,
+    context: {},
+  });
+  assert.equal(lbgStaleRes.routeStatus, 'stale_rejected', 'Parked aircraft at LBG must reject stale CDG->LHR');
+  assert.equal(lbgStaleRes.origin.iata, 'LBG');
+
+  const cdgArr = { lat: 49.00, lon: 2.61, altFt: 1200, verticalRateFpm: -700, groundSpeedKt: 140, onGround: false };
+  assert.equal(isRouteConsistentWithPosition(lhr, lbg, cdgArr, { airportIata: 'CDG', phase: 'approaching' }), false);
+
+  // Real hub finals passing near peer airfields (CDG 08R -5nm near LBG, EWR 22R -9nm & LGA 13 -7nm near TEB) stay valid
+  const cdg08R = AIRPORT_RUNWAYS.CDG.find((r) => r.id === '08R');
+  const cdg08RTh = initialBearingDeg(cdg08R.threshLat, cdg08R.threshLon, cdg08R.endLat, cdg08R.endLon);
+  const cdgFinalPt = destPoint(cdg08R.threshLat, cdg08R.threshLon, (cdg08RTh + 180) % 360, 5.0);
+  assert.equal(
+    isRouteConsistentWithPosition(lhr, cdg, { lat: cdgFinalPt.lat, lon: cdgFinalPt.lon, altFt: 1500, verticalRateFpm: -750, groundSpeedKt: 155, onGround: false }, { airportIata: 'CDG', phase: 'approaching' }),
+    true,
+    'Legitimate CDG 08R 5nm final passing near LBG must stay valid'
+  );
+  const ewr22R = AIRPORT_RUNWAYS.EWR.find((r) => r.id === '22R');
+  const ewr22RTh = initialBearingDeg(ewr22R.threshLat, ewr22R.threshLon, ewr22R.endLat, ewr22R.endLon);
+  const ewrFinalPt = destPoint(ewr22R.threshLat, ewr22R.threshLon, (ewr22RTh + 180) % 360, 9.0);
+  assert.equal(
+    isRouteConsistentWithPosition(mco, ewr, { lat: ewrFinalPt.lat, lon: ewrFinalPt.lon, altFt: 2800, verticalRateFpm: -800, groundSpeedKt: 170, onGround: false }, { airportIata: 'EWR', phase: 'approaching' }),
+    true,
+    'Legitimate EWR 22R 9nm final passing near TEB must stay valid'
+  );
+  const lga13 = AIRPORT_RUNWAYS.LGA.find((r) => r.id === '13');
+  const lga13Th = initialBearingDeg(lga13.threshLat, lga13.threshLon, lga13.endLat, lga13.endLon);
+  const lgaFinalPt = destPoint(lga13.threshLat, lga13.threshLon, (lga13Th + 180) % 360, 7.0);
+  assert.equal(
+    isRouteConsistentWithPosition(chs, lga, { lat: lgaFinalPt.lat, lon: lgaFinalPt.lon, altFt: 2200, verticalRateFpm: -750, groundSpeedKt: 165, onGround: false }, { airportIata: 'LGA', phase: 'approaching' }),
+    true,
+    'Legitimate LGA 13 7nm final passing near TEB must stay valid'
+  );
 });

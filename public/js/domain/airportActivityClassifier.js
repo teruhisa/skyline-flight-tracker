@@ -1,7 +1,7 @@
 import { angularDiffDeg, haversineNm, initialBearingDeg, toRadians } from './geoMath.js';
 import { parseFlightCode } from './flightCodeParser.js';
 import { AIRLINE_BY_IATA, AIRLINE_BY_ICAO } from '../data/airlines.js';
-import { AIRPORTS } from '../data/airports.js';
+import { AIRPORTS, PEER_ONLY_AIRPORTS } from '../data/airports.js';
 import { getCorridorRunways } from '../data/runways.js';
 
 const NON_COMMERCIAL_PREFIXES = new Set([
@@ -40,14 +40,10 @@ const PEER_CORRIDOR_MAX_CROSS_NM = 1.5;
 const PEER_CORRIDOR_MAX_HDG_DIFF_DEG = 25;
 const PEER_TAKEOFF_MAX_ALT_FT = 6500;
 const PEER_APPROACH_MAX_ALT_FT = 5500;
-
-/**
- * Non-hub peer airfields excluded from the commercial airport selector so they still
- * filter neighboring metro corridor traffic (e.g. LBG business jets near CDG/ORY).
- */
-const PEER_ONLY_AIRPORTS = Object.freeze([
-  { iata: 'LBG', icao: 'LFPB', name: 'Paris-Le Bourget', city: 'Paris', country: 'FR', lat: 48.9694, lon: 2.4414 },
-]);
+const PEER_DISTANT_PRIMARY_MIN_NM = 12.0;
+const PEER_DISTANT_MAX_NM = 11.0;
+const PEER_DISTANT_RATIO = 0.6;
+const PEER_DISTANT_TAKEOFF_MAX_ALT_FT = 16000;
 
 const ALL_PEER_CANDIDATES = Object.freeze([...AIRPORTS, ...PEER_ONLY_AIRPORTS]);
 
@@ -138,7 +134,7 @@ function matchRunwayCorridor(ac, runways, mode) {
   return best;
 }
 
-function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways) {
+function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways, airport) {
   if (!peerAirports.length) return false;
 
   if (mode === 'surface') {
@@ -148,10 +144,32 @@ function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways
     });
   }
 
-  const maxAltFt = mode === 'taking_off' ? PEER_TAKEOFF_MAX_ALT_FT : PEER_APPROACH_MAX_ALT_FT;
-  if ((ac.altFt ?? 99999) > maxAltFt) return false;
-
   const primaryMatch = matchRunwayCorridor(ac, primaryRunways, mode);
+  const maxAltFt = mode === 'taking_off' ? PEER_TAKEOFF_MAX_ALT_FT : PEER_APPROACH_MAX_ALT_FT;
+  if ((ac.altFt ?? 99999) > maxAltFt) {
+    // Distant peer departures (e.g. HPN->CHS at 10,600 ft, 18.6 nm from JFK / 7.2 nm from HPN)
+    // climbing away from the peer and back toward the primary hub should not enter takingOff.
+    if (
+      mode !== 'taking_off' ||
+      (ac.altFt ?? 99999) > PEER_DISTANT_TAKEOFF_MAX_ALT_FT ||
+      distanceNm < PEER_DISTANT_PRIMARY_MIN_NM ||
+      primaryMatch ||
+      ac.headingDeg === null ||
+      !airport
+    ) {
+      return false;
+    }
+    const brgFromPrimary = initialBearingDeg(airport.lat, airport.lon, ac.lat, ac.lon);
+    if (angularDiffDeg(ac.headingDeg, brgFromPrimary) <= 75) return false;
+    return peerAirports.some((peer) => {
+      const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
+      if (peerDistNm > PEER_DISTANT_MAX_NM || peerDistNm >= distanceNm * PEER_DISTANT_RATIO) {
+        return false;
+      }
+      const brgFromPeer = initialBearingDeg(peer.lat, peer.lon, ac.lat, ac.lon);
+      return angularDiffDeg(ac.headingDeg, brgFromPeer) <= 75;
+    });
+  }
 
   for (const peer of peerAirports) {
     const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
@@ -339,7 +357,7 @@ export function classifyAirportAircraft(aircraftList, airport) {
   }));
 
   const belongsToPeerAirport = (ac, distanceNm, mode) =>
-    isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways);
+    isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways, airport);
 
   for (const raw of aircraftList) {
     const ac = raw?.hex && 'onGround' in raw ? raw : normalizeAdsbAircraft(raw);

@@ -1,6 +1,9 @@
+import { AIRPORTS, PEER_ONLY_AIRPORTS } from '../data/airports.js';
 import { haversineKm } from './geoMath.js';
 import { findAirportByCode, findPrimaryAirport } from './airportLocator.js';
 import { isDepartureLineupOrRoll } from './runwayQueueManager.js';
+
+const ALL_KNOWN_AIRPORTS = Object.freeze([...AIRPORTS, ...PEER_ONLY_AIRPORTS]);
 
 const MAX_TERMINAL_MISMATCH_KM = 120;
 const MAX_GROUND_MISMATCH_KM = 12;
@@ -33,7 +36,9 @@ function isDepartingContext(liveAdsb, context = {}) {
   ) {
     const terminalIata =
       context.airportIata ||
-      (hasLiveCoords(liveAdsb) ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon)?.iata : null);
+      (hasLiveCoords(liveAdsb)
+        ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon, ALL_KNOWN_AIRPORTS)?.iata
+        : null);
     if (terminalIata && isDepartureLineupOrRoll(liveAdsb, terminalIata)) {
       return true;
     }
@@ -78,11 +83,11 @@ function isEndpointConsistentWithTerminal(endpoint, liveAdsb, context = {}, mode
   if (!endpointCode) return false;
 
   const ctxCode = String(context.airportIata || '').trim().toUpperCase();
-  const ctxAirport = ctxCode ? findAirportByCode(ctxCode) : null;
+  const ctxAirport = ctxCode ? findAirportByCode(ctxCode, ALL_KNOWN_AIRPORTS) : null;
   const endpointHasCoords = hasCoords(endpoint);
 
   if (hasLiveCoords(liveAdsb)) {
-    const nearest = findPrimaryAirport(liveAdsb.lat, liveAdsb.lon);
+    const nearest = findPrimaryAirport(liveAdsb.lat, liveAdsb.lon, ALL_KNOWN_AIRPORTS);
     const distToNearest = nearest
       ? haversineKm(liveAdsb.lat, liveAdsb.lon, nearest.lat, nearest.lon)
       : Infinity;
@@ -137,7 +142,9 @@ function isEndpointConsistentWithTerminal(endpoint, liveAdsb, context = {}, mode
     }
 
     // Even without radar context (e.g. direct flight lookup), reject peer metro endpoints at low terminal altitude
+    // unless already explicitly matched to the active radar hub (e.g. CDG 08R passing near LBG, EWR 22R near TEB).
     if (
+      !(explicitMatchingPhase && endpointCode === ctxCode) &&
       nearest &&
       distToNearest <= MAX_LOW_ALT_TERMINAL_KM &&
       Number.isFinite(liveAdsb.altFt) &&
@@ -176,7 +183,7 @@ function hasCoords(airport) {
 function resolveScheduleAirport(iata, meta = {}) {
   const clean = String(iata || '').trim().toUpperCase();
   if (!/^[A-Z]{3,4}$/.test(clean)) return null;
-  const known = findAirportByCode(clean);
+  const known = findAirportByCode(clean, ALL_KNOWN_AIRPORTS);
   if (known) return known;
   return {
     iata: clean,
@@ -323,7 +330,9 @@ export function resolveAuthoritativeRoute({
   }
 
   const inferLocalAirport = () => {
-    const ctxAirport = context.airportIata ? findAirportByCode(context.airportIata) : null;
+    const ctxAirport = context.airportIata
+      ? findAirportByCode(context.airportIata, ALL_KNOWN_AIRPORTS)
+      : null;
     const ctxNearLive =
       ctxAirport &&
       liveAdsb &&
@@ -334,7 +343,7 @@ export function resolveAuthoritativeRoute({
     return (
       (ctxNearLive ? ctxAirport : null) ||
       (liveAdsb && Number.isFinite(liveAdsb.lat) && Number.isFinite(liveAdsb.lon)
-        ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon)
+        ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon, ALL_KNOWN_AIRPORTS)
         : null) ||
       ctxAirport
     );

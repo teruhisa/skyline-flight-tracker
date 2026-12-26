@@ -33,7 +33,8 @@ const IATA_TIMEZONE = Object.freeze({
   DTW: 'America/Detroit', ATL: 'America/New_York', CLT: 'America/New_York',
   RDU: 'America/New_York', MIA: 'America/New_York', FLL: 'America/New_York',
   MCO: 'America/New_York', TPA: 'America/New_York', EWR: 'America/New_York',
-  JFK: 'America/New_York', LGA: 'America/New_York', BOS: 'America/New_York',
+  JFK: 'America/New_York', LGA: 'America/New_York', HPN: 'America/New_York',
+  TEB: 'America/New_York', ISP: 'America/New_York', BOS: 'America/New_York',
   PHL: 'America/New_York', IAD: 'America/New_York', DCA: 'America/New_York',
   BWI: 'America/New_York', PIT: 'America/New_York', CLE: 'America/New_York',
   CVG: 'America/New_York', IND: 'America/Indiana/Indianapolis', SJU: 'America/Puerto_Rico',
@@ -64,7 +65,7 @@ const IATA_TIMEZONE = Object.freeze({
   AKL: 'Pacific/Auckland', CHC: 'Pacific/Auckland', NAN: 'Pacific/Fiji', PPT: 'Pacific/Tahiti',
   // Europe & Middle East
   LHR: 'Europe/London', LGW: 'Europe/London', MAN: 'Europe/London', EDI: 'Europe/London',
-  DUB: 'Europe/Dublin', CDG: 'Europe/Paris', ORY: 'Europe/Paris', AMS: 'Europe/Amsterdam',
+  DUB: 'Europe/Dublin', CDG: 'Europe/Paris', ORY: 'Europe/Paris', LBG: 'Europe/Paris', AMS: 'Europe/Amsterdam',
   FRA: 'Europe/Berlin', MUC: 'Europe/Berlin', BER: 'Europe/Berlin',
   ZRH: 'Europe/Zurich', GVA: 'Europe/Zurich', VIE: 'Europe/Vienna',
   MAD: 'Europe/Madrid', BCN: 'Europe/Madrid', LIS: 'Europe/Lisbon',

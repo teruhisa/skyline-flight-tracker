@@ -110,8 +110,8 @@ export const AIRPORT_RUNWAYS = Object.freeze({
 });
 
 /**
- * Extended-centerline corridor geometry for non-catalog multi-airport metro peers (e.g. LBG)
- * so peer-traffic filtering covers CDG/ORY/LBG without adding LBG to the commercial AIRPORTS catalog.
+ * Extended-centerline corridor geometry for secondary multi-airport metro peers (LBG, HPN, TEB, ISP)
+ * so peer-traffic filtering covers CDG/ORY/LBG and JFK/LGA/EWR/HPN/TEB/ISP without altering AIRPORT_RUNWAYS UI state.
  */
 export const PEER_CORRIDOR_RUNWAYS = Object.freeze({
   LBG: [
@@ -121,6 +121,24 @@ export const PEER_CORRIDOR_RUNWAYS = Object.freeze({
     { id: '21', headingDeg: 205, threshLat: 48.9705, threshLon: 2.4422, endLat: 48.9487, endLon: 2.4269 },
     { id: '09', headingDeg: 85, threshLat: 48.9637, threshLon: 2.4204, endLat: 48.9651, endLon: 2.4456 },
     { id: '27', headingDeg: 265, threshLat: 48.9651, threshLon: 2.4456, endLat: 48.9637, endLon: 2.4204 },
+  ],
+  HPN: [
+    { id: '16', headingDeg: 150, threshLat: 41.0756, threshLon: -73.7133, endLat: 41.0600, endLon: -73.7014 },
+    { id: '34', headingDeg: 330, threshLat: 41.0600, threshLon: -73.7014, endLat: 41.0756, endLon: -73.7133 },
+    { id: '11', headingDeg: 102, threshLat: 41.0671, threshLon: -73.7158, endLat: 41.0644, endLon: -73.7000 },
+    { id: '29', headingDeg: 282, threshLat: 41.0644, threshLon: -73.7000, endLat: 41.0671, endLon: -73.7158 },
+  ],
+  TEB: [
+    { id: '01', headingDeg: 3, threshLat: 40.8386, threshLon: -74.0603, endLat: 40.8578, endLon: -74.0589 },
+    { id: '19', headingDeg: 183, threshLat: 40.8578, threshLon: -74.0589, endLat: 40.8386, endLon: -74.0603 },
+    { id: '06', headingDeg: 48, threshLat: 40.8467, threshLon: -74.0703, endLat: 40.8578, endLon: -74.0542 },
+    { id: '24', headingDeg: 228, threshLat: 40.8578, threshLon: -74.0542, endLat: 40.8467, endLon: -74.0703 },
+  ],
+  ISP: [
+    { id: '06', headingDeg: 47, threshLat: 40.7887, threshLon: -73.1125, endLat: 40.8013, endLon: -73.0945 },
+    { id: '24', headingDeg: 227, threshLat: 40.8013, threshLon: -73.0945, endLat: 40.7887, endLon: -73.1125 },
+    { id: '15R', headingDeg: 133, threshLat: 40.8013, threshLon: -73.1073, endLat: 40.7921, endLon: -73.0941 },
+    { id: '33L', headingDeg: 313, threshLat: 40.7921, threshLon: -73.0941, endLat: 40.8013, endLon: -73.1073 },
   ],
 });
 

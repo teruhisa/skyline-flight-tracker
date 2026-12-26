@@ -57,6 +57,9 @@ export const AIRPORTS = Object.freeze([
   { iata: 'EWR', icao: 'KEWR', name: 'Newark Liberty International', city: 'Newark', country: 'US', lat: 40.6895, lon: -74.1745 },
   { iata: 'JFK', icao: 'KJFK', name: 'John F. Kennedy International', city: 'New York', country: 'US', lat: 40.6413, lon: -73.7781 },
   { iata: 'LGA', icao: 'KLGA', name: 'LaGuardia Airport', city: 'New York', country: 'US', lat: 40.7769, lon: -73.8740 },
+  { iata: 'HPN', icao: 'KHPN', name: 'Westchester County Airport', city: 'White Plains', country: 'US', lat: 41.0670, lon: -73.7076 },
+  { iata: 'TEB', icao: 'KTEB', name: 'Teterboro Airport', city: 'Teterboro', country: 'US', lat: 40.8501, lon: -74.0608 },
+  { iata: 'ISP', icao: 'KISP', name: 'Long Island MacArthur Airport', city: 'Islip', country: 'US', lat: 40.7952, lon: -73.1002 },
   { iata: 'BOS', icao: 'KBOS', name: 'Boston Logan International', city: 'Boston', country: 'US', lat: 42.3656, lon: -71.0096 },
   { iata: 'PHL', icao: 'KPHL', name: 'Philadelphia International', city: 'Philadelphia', country: 'US', lat: 39.8744, lon: -75.2424 },
   { iata: 'IAD', icao: 'KIAD', name: 'Washington Dulles International', city: 'Washington D.C.', country: 'US', lat: 38.9531, lon: -77.4565 },
@@ -210,4 +213,13 @@ export const AIRPORTS = Object.freeze([
   { iata: 'MBJ', icao: 'MKJS', name: 'Sangster International', city: 'Montego Bay', country: 'JM', lat: 18.5037, lon: -77.9134 },
   { iata: 'NAS', icao: 'MYNN', name: 'Lynden Pindling International', city: 'Nassau', country: 'BS', lat: 25.0390, lon: -77.4662 },
   { iata: 'PUJ', icao: 'MDPC', name: 'Punta Cana International', city: 'Punta Cana', country: 'DO', lat: 18.5674, lon: -68.3634 },
+]);
+
+/**
+ * Non-hub peer airfields excluded from the commercial airport selector so they still
+ * filter neighboring metro corridor traffic (e.g. LBG business jets near CDG/ORY)
+ * and prevent peer routes from misresolving as the primary hub.
+ */
+export const PEER_ONLY_AIRPORTS = Object.freeze([
+  { iata: 'LBG', icao: 'LFPB', name: 'Paris-Le Bourget', city: 'Paris', country: 'FR', lat: 48.9694, lon: 2.4414 },
 ]);
