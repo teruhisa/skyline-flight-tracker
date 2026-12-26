@@ -1403,15 +1403,20 @@ test('stripMotion & towerHandoffTracker: detects diffs and prevents altitude jit
   const t0 = filterTowerAirborneAircraft([justLiftedOff, climbedPastTower], seen, 100000);
   assert.equal(t0.kept.length, 1);
   assert.equal(t0.kept[0].hex, 'a1');
+  assert.equal(t0.handedOff.length, 1);
+  assert.equal(t0.handedOff[0].hex, 'a2');
 
   // Round 1 P1 regression: once a2 is handed off at 2800 ft, baro jitter back to 2400 ft MUST NOT re-insert it!
   const jittered = { ...climbedPastTower, altFt: 2400, distanceNm: 2.3 };
   const t2 = filterTowerAirborneAircraft([jittered], seen, 102000);
   assert.equal(t2.kept.length, 0, 'Handed-off flight must stay expired despite altitude jitter');
+  assert.equal(t2.handedOff.length, 1, 'Handed-off flight must remain available for overflight preservation');
 
-  // Exceeding 10s window dequeues cleanly
+  // Exceeding 10s window dequeues cleanly into handedOff
   const t11 = filterTowerAirborneAircraft([justLiftedOff], seen, 110100);
   assert.equal(t11.kept.length, 0);
+  assert.equal(t11.handedOff.length, 1);
+  assert.equal(t11.handedOff[0].hex, 'a1');
 });
 
 test('sheetCurtain (M3 3-state) & selection policy: pure math, detents, and Route tab enablement', () => {
@@ -2230,4 +2235,191 @@ test('QA-004: future-dated manual flights isolate from today ADS-B radar, AirLab
   assert.equal(todayAaVm.displayStatus, 'Taxiing');
   assert.equal(todayAaVm.briefing.airframe.clockLabel, 'TAXI');
   assert.equal(todayAaVm.briefing.airframe.regLabel, 'N172US');
+});
+
+test('QA-005 regression: handed-off SFO departures dequeue from DEP bay but stay preserved in overflight for Quick Watch, map, and selection', () => {
+  const sfo = findAirportByCode('SFO');
+  const airborneSeenMap = new Map();
+  const baseNow = Date.parse('2026-12-25T22:00:00Z');
+
+  // UA2180 already climbing past tower limits (9,175 ft, 14.8 NM) inside SFO 25 NM feed;
+  // UA1947 just lifted off (900 ft, 1.1 NM) still inside tower retention window;
+  // DL1421 taxiing for departure.
+  const airportActivity = {
+    takingOff: [
+      {
+        hex: 'a1c9f0',
+        callsign: 'UAL2180',
+        iataCode: 'UA2180',
+        icaoCode: 'UAL2180',
+        airlineName: 'United Airlines',
+        isUnited: true,
+        isCommercial: true,
+        phase: 'taking_off',
+        onGround: false,
+        altFt: 9175,
+        groundSpeedKt: 286,
+        verticalRateFpm: 2400,
+        headingDeg: 284,
+        distanceNm: 14.8,
+        lat: 37.672,
+        lon: -122.681,
+      },
+      {
+        hex: 'b2d8e1',
+        callsign: 'UAL1947',
+        iataCode: 'UA1947',
+        icaoCode: 'UAL1947',
+        airlineName: 'United Airlines',
+        isUnited: true,
+        isCommercial: true,
+        phase: 'taking_off',
+        onGround: false,
+        altFt: 900,
+        groundSpeedKt: 162,
+        verticalRateFpm: 2100,
+        headingDeg: 283,
+        distanceNm: 1.1,
+        lat: 37.624,
+        lon: -122.401,
+      },
+    ],
+    taxiing: [
+      {
+        hex: 'c3e7d2',
+        callsign: 'DAL1421',
+        iataCode: 'DL1421',
+        icaoCode: 'DAL1421',
+        airlineName: 'Delta Air Lines',
+        isCommercial: true,
+        phase: 'taxiing',
+        onGround: true,
+        altFt: 0,
+        groundSpeedKt: 9,
+        headingDeg: 282,
+        distanceNm: 0.4,
+        lat: 37.616,
+        lon: -122.382,
+      },
+    ],
+    approaching: [],
+    ground: [],
+    overflight: [
+      // Duplicate copy already present in overflight must be deduplicated cleanly
+      {
+        hex: 'a1c9f0',
+        callsign: 'UAL2180',
+        iataCode: 'UA2180',
+        icaoCode: 'UAL2180',
+        isCommercial: true,
+        phase: 'taking_off',
+        altFt: 9175,
+        distanceNm: 14.8,
+      },
+    ],
+    counts: { takingOff: 2, taxiing: 1, approaching: 0, ground: 0, overflight: 1, active: 3, total: 4 },
+  };
+
+  // t=0: UA2180 immediately hands off from DEP Queue bay, UA1947 stays in DEP Queue for 10s
+  const vmT0 = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity,
+      activityFilter: 'queue_dep',
+      watchedFlightCode: 'UA2180',
+      selectedStripCallsign: 'UA2180',
+      airborneSeenMap,
+      settings: { commercialOnly: true },
+    },
+    baseNow
+  );
+
+  // DEP Queue strip bay MUST dequeue UA2180 and keep only UA1947 + DL1421
+  assert.deepEqual(
+    vmT0.rows.map((r) => r.callsign),
+    ['UA1947', 'DL1421']
+  );
+  assert.equal(vmT0.enrichedActivity.counts.takingOff, 1);
+
+  // Handed-off UA2180 MUST be preserved once (deduplicated) in enrichedActivity.overflight with taking_off phase intact
+  const overflightUa2180 = vmT0.enrichedActivity.overflight.filter((a) => a.hex === 'a1c9f0');
+  assert.equal(overflightUa2180.length, 1);
+  assert.equal(overflightUa2180[0].phase, 'taking_off');
+  assert.equal(overflightUa2180[0].altFt, 9175);
+  assert.equal(vmT0.enrichedActivity.counts.overflight, 1);
+  assert.equal(vmT0.enrichedActivity.counts.total, 3);
+
+  // Selection resolution keeps UA2180 selected (does not return null or wipe previewFlight / disable Route tab)
+  const resolvedT0 = resolveSelectedAirportAircraft(vmT0.enrichedActivity, 'UA2180');
+  assert.equal(resolvedT0?.hex, 'a1c9f0');
+  assert.equal(resolvedT0?.altFt, 9175);
+
+  // Map radar keeps UA2180 visible when watched or selected (even across a different runway filter),
+  // while hiding handed-off departures that are neither watched nor selected
+  const visiblePinned = getVisibleRadarAircraft(vmT0.enrichedActivity, {
+    includeParked: false,
+    watchedCodes: ['UA2180', 'UAL2180'],
+    selectedCodes: ['UA2180'],
+    selectedRunway: '28L',
+  });
+  assert.equal(visiblePinned.some((a) => a.hex === 'a1c9f0'), true);
+
+  const visibleUnpinned = getVisibleRadarAircraft(vmT0.enrichedActivity, {
+    includeParked: false,
+    watchedCodes: [],
+    selectedCodes: [],
+  });
+  assert.equal(visibleUnpinned.some((a) => a.hex === 'a1c9f0'), false);
+
+  // t=+11s: UA1947 expires past 10s tower window — leaves DEP Queue bay, moves into overflight, remains trackable!
+  const vmT11 = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity: { ...airportActivity, overflight: [] },
+      activityFilter: 'queue_dep',
+      watchedFlightCode: 'UA1947',
+      selectedStripCallsign: 'UA1947',
+      airborneSeenMap,
+      settings: { commercialOnly: true },
+    },
+    baseNow + 11_000
+  );
+  assert.deepEqual(
+    vmT11.rows.map((r) => r.callsign),
+    ['DL1421']
+  );
+  assert.equal(vmT11.enrichedActivity.counts.takingOff, 0);
+  assert.equal(vmT11.enrichedActivity.counts.overflight, 2);
+  assert.equal(vmT11.enrichedActivity.counts.total, 3);
+  assert.equal(resolveSelectedAirportAircraft(vmT11.enrichedActivity, 'UA1947')?.hex, 'b2d8e1');
+  assert.equal(resolveSelectedAirportAircraft(vmT11.enrichedActivity, 'UA2180')?.hex, 'a1c9f0');
+  assert.equal(
+    getVisibleRadarAircraft(vmT11.enrichedActivity, {
+      includeParked: false,
+      watchedCodes: ['UA1947'],
+      selectedCodes: ['UA1947'],
+    }).some((a) => a.hex === 'b2d8e1'),
+    true
+  );
+
+  // Once the flight actually leaves the 25 NM feed completely, selection resolves to null cleanly
+  const goneActivity = {
+    ...airportActivity,
+    takingOff: [],
+    overflight: [],
+    counts: { takingOff: 0, taxiing: 1, approaching: 0, ground: 0, overflight: 0, active: 1, total: 1 },
+  };
+  const vmGone = buildAirportViewModel(
+    {
+      primaryAirport: sfo,
+      airportActivity: goneActivity,
+      activityFilter: 'queue_dep',
+      watchedFlightCode: 'UA2180',
+      selectedStripCallsign: 'UA2180',
+      airborneSeenMap,
+      settings: { commercialOnly: true },
+    },
+    baseNow + 12_000
+  );
+  assert.equal(resolveSelectedAirportAircraft(vmGone.enrichedActivity, 'UA2180'), null);
 });

@@ -42,6 +42,7 @@ export function resolveSelectedAirportAircraft(activity, selectedCode) {
     ...(activity.taxiing || []),
     ...(activity.approaching || []),
     ...(activity.ground || []),
+    ...(activity.overflight || []),
   ];
   return (
     pool.find(
@@ -95,10 +96,12 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
   const rawBuiltQueues = buildRunwayQueues(queueInputActivity, airport);
   const arrivalTaxiToGround = [...(rawBuiltQueues.arrivalRollouts || []), ...knownArrivingTaxi];
 
-  // Apply 10s / Airport Tower ATC handoff window to airborne departures in the DEP Queue bay
+  // Apply 10s / Airport Tower ATC handoff window to airborne departures in the DEP Queue bay.
+  // Handed-off departures remain in enrichedActivity.overflight so Quick Watch, map pinning,
+  // and active strip selection stay intact while the aircraft is still inside the 25 NM feed.
   const towerWindow = state.airborneSeenMap
     ? filterTowerAirborneAircraft(rawBuiltQueues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
-    : { kept: rawBuiltQueues.enrichedTakingOff || [], nextExpiryMs: null };
+    : { kept: rawBuiltQueues.enrichedTakingOff || [], handedOff: [], nextExpiryMs: null };
 
   const dismissedSet =
     state.dismissedDepartureIds instanceof Set
@@ -115,6 +118,7 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
 
   // Filter dismissed departures and re-rank remaining taxiing departures so DEP ranks stay contiguous (#1, #2, #3...)
   const keptTakingOff = towerWindow.kept.filter((ac) => !isDismissedDep(ac));
+  const handedOffTakingOff = (towerWindow.handedOff || []).filter((ac) => !isDismissedDep(ac));
   const depTaxiingKept = rankDepartureTaxiing(
     (rawBuiltQueues.enrichedTaxiing || []).filter((ac) => !isDismissedDep(ac))
   );
@@ -138,6 +142,17 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
   };
 
   const mergedGround = [...arrivalTaxiToGround, ...(filteredActivity?.ground || [])];
+  const baseOverflight = filteredActivity?.overflight || [];
+  const overflightKeys = new Set(baseOverflight.map((ac) => ac.hex || ac.callsign).filter(Boolean));
+  const mergedOverflight = [
+    ...baseOverflight,
+    ...handedOffTakingOff.filter((ac) => {
+      const k = ac.hex || ac.callsign;
+      return !k || !overflightKeys.has(k);
+    }),
+  ];
+  const nextApproachingCount = (queues.enrichedApproaching || []).length;
+  const nextActiveCount = keptTakingOff.length + depTaxiingKept.length + nextApproachingCount;
 
   const enrichedActivity = filteredActivity
     ? {
@@ -146,12 +161,16 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
         taxiing: depTaxiingKept,
         approaching: queues.enrichedApproaching,
         ground: mergedGround,
+        overflight: mergedOverflight,
         counts: {
           ...(filteredActivity.counts || {}),
           takingOff: keptTakingOff.length,
           taxiing: depTaxiingKept.length,
-          approaching: (queues.enrichedApproaching || []).length,
+          approaching: nextApproachingCount,
           ground: mergedGround.length,
+          overflight: mergedOverflight.length,
+          active: nextActiveCount,
+          total: nextActiveCount + mergedGround.length + mergedOverflight.length,
         },
       }
     : null;
@@ -502,11 +521,7 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
   // the flight date is within ±1 day of nowMs so future/past trips never bleed today's traffic.
   const matchedAirportAc =
     isWithinLiveWindow && state.airportActivity && effectiveFlight.flightCode
-      ? resolveSelectedAirportAircraft(state.airportActivity, effectiveFlight.flightCode) ||
-        resolveSelectedAirportAircraft(
-          { takingOff: state.airportActivity.overflight || [] },
-          effectiveFlight.flightCode
-        )
+      ? resolveSelectedAirportAircraft(state.airportActivity, effectiveFlight.flightCode)
       : null;
   const rawAdsb = isWithinLiveWindow ? matchedAirportAc || effectiveFlight.liveAdsb || null : null;
   const stampedAdsb = rawAdsb

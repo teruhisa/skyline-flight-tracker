@@ -149,8 +149,10 @@ export function isHandedOffFromTower(ac) {
 }
 
 /**
- * Updates `airborneSeenMap` (key -> firstAirborneAtMs) and returns ONLY taking-off aircraft
- * still within Airport Tower ATC control AND within the 10-second post-liftoff retention window,
+ * Updates `airborneSeenMap` (key -> firstAirborneAtMs) and partitions taking-off aircraft into:
+ * - `kept`: still within Airport Tower ATC control AND within the 10-second post-liftoff bay window
+ * - `handedOff`: already past Airport Tower limits (2,500 ft / 4 NM) or expired past 10s, so callers
+ *   can preserve them in `overflight` for Quick Watch, map tracking, and active selection
  * plus `nextExpiryMs` so the UI can trigger exact P2-B dequeue right at the 10s mark.
  */
 export function filterTowerAirborneAircraft(
@@ -160,6 +162,7 @@ export function filterTowerAirborneAircraft(
   policy = TOWER_HANDOFF_POLICY
 ) {
   const kept = [];
+  const handedOff = [];
   let nextExpiryMs = null;
 
   for (const ac of takingOffList) {
@@ -170,6 +173,7 @@ export function filterTowerAirborneAircraft(
     if (isHandedOffFromTower(ac)) {
       // Always mark as expired so brief barometric altitude jitter doesn't re-introduce it
       airborneSeenMap.set(key, nowMs - policy.maxAirborneInBayMs - 1);
+      handedOff.push(ac);
       continue;
     }
 
@@ -181,6 +185,7 @@ export function filterTowerAirborneAircraft(
 
     const elapsedMs = nowMs - firstSeenMs;
     if (elapsedMs > policy.maxAirborneInBayMs) {
+      handedOff.push(ac);
       continue;
     }
 
@@ -203,5 +208,5 @@ export function filterTowerAirborneAircraft(
     }
   }
 
-  return { kept, nextExpiryMs };
+  return { kept, handedOff, nextExpiryMs };
 }
