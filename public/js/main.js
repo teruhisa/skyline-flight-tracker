@@ -23,7 +23,13 @@ import {
   serializeKnownArrivalMap,
 } from './domain/towerHandoffTracker.js';
 import { filterAirportActivity } from './domain/airportActivityClassifier.js';
-import { getAirbornePollIntervalMs, mergeAirportActivity, POLL_POLICY } from './domain/radarUpdatePolicy.js';
+import {
+  getAirbornePollIntervalMs,
+  mergeAirportActivity,
+  mergeRefreshedRouteFlight,
+  POLL_POLICY,
+  shouldRefreshRouteTelemetry,
+} from './domain/radarUpdatePolicy.js';
 import { renderAirlineIconSvg } from './domain/airlineIcon.js';
 
 import { loadPersistedState, savePersistedState } from './client/stateStore.js';
@@ -87,6 +93,7 @@ const state = {
   routeClockTimer: null,
   destinationWeatherByIata: {},
   routeRefreshAtByFlightId: {},
+  routeAdsbClearedAtByFlightId: {},
   airborneSeenMap: new Map(),
   knownArrivalMap: hydrateKnownArrivalMap(
     persisted.knownArrivalsByAirport?.[String(persisted.primaryAirport?.iata || '').toUpperCase()]
@@ -539,6 +546,7 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
     liveAdsb: stampedLiveAircraft,
   };
   state.routeViewMode = 'preview';
+  delete state.routeAdsbClearedAtByFlightId[state.previewFlight.id];
   state.routeLookupInFlight = Boolean(parsed);
   state.routeLookupFlightId = parsed ? state.previewFlight.id : null;
   syncLoadingChrome();
@@ -598,41 +606,53 @@ function handleToggleTempUnit() {
 }
 
 const WEATHER_TTL_MS = 10 * 60 * 1000;
-const ROUTE_LIVE_REFRESH_MS = 90 * 1000;
 
-async function ensureFreshSavedRoute(flight) {
-  if (!flight || flight.isTemporaryPreview || !flight.flightCode || !navigator.onLine) return;
+async function ensureFreshRoute(flight) {
   const now = Date.now();
-  const lastAttempt = state.routeRefreshAtByFlightId[flight.id] || 0;
-  if (now - lastAttempt < ROUTE_LIVE_REFRESH_MS) return;
+  if (
+    !shouldRefreshRouteTelemetry(flight, {
+      isOnline: navigator.onLine,
+      routeLookupInFlight: state.routeLookupInFlight,
+      routeLookupFlightId: state.routeLookupFlightId,
+      routeRefreshAtByFlightId: state.routeRefreshAtByFlightId,
+      nowMs: now,
+    })
+  ) {
+    return;
+  }
 
-  // Only refresh if liveAdsb is missing or stale (> 90s old) and flight date is within ±1 day
-  const adsbTs = flight.liveAdsb?.updatedAt ? Date.parse(flight.liveAdsb.updatedAt) : NaN;
-  if (Number.isFinite(adsbTs) && now - adsbTs < ROUTE_LIVE_REFRESH_MS) return;
-  if (!isFlightDateWithinLiveWindow(flight.date, now)) return;
-
-  state.routeRefreshAtByFlightId[flight.id] = now;
+  const isPreview = Boolean(flight.isTemporaryPreview);
+  const flightId = flight.id;
+  const reqSeq = state.previewRequestSeq;
+  state.routeRefreshAtByFlightId[flightId] = now;
   try {
+    // Omit preview=1 and stale tap-time phase so /api/flight-lookup fetches live ADS-B telemetry
     const res = await lookupFlight(flight.flightCode, flight.date, state.settings, {});
-    const idx = state.trips.findIndex((t) => t.id === flight.id);
-    if (idx < 0 || !res?.flight) return;
-    const prev = state.trips[idx];
-    state.trips[idx] = {
-      ...prev,
-      origin: res.flight.origin || prev.origin,
-      destination: res.flight.destination || prev.destination,
-      departureIso: res.flight.departureIso || prev.departureIso,
-      arrivalIso: res.flight.arrivalIso || prev.arrivalIso,
-      schedule: res.flight.schedule || prev.schedule,
-      // Replace stale liveAdsb with fresh liveAdsb (or clear stale taxiing snapshot if now offshore/gone)
-      liveAdsb: res.flight.liveAdsb || null,
-    };
-    persist();
+    if (!res?.flight) return;
+
+    if (isPreview) {
+      if (!state.previewFlight || state.previewFlight.id !== flightId || state.previewRequestSeq !== reqSeq) {
+        return;
+      }
+      state.previewFlight = mergeRefreshedRouteFlight(state.previewFlight, res.flight);
+    } else {
+      const idx = state.trips.findIndex((t) => t.id === flightId);
+      if (idx < 0) return;
+      state.trips[idx] = mergeRefreshedRouteFlight(state.trips[idx], res.flight);
+      persist();
+    }
+
+    if (res.flight.liveAdsb) {
+      delete state.routeAdsbClearedAtByFlightId[flightId];
+    } else {
+      state.routeAdsbClearedAtByFlightId[flightId] = now;
+    }
+
     if (state.activeTab === 'flights') {
       renderAll();
     }
   } catch {
-    // Keep existing trip offline
+    // Keep existing live telemetry offline or during transient lookup failure
   }
 }
 
@@ -681,6 +701,7 @@ function handleSavePreviewFlight() {
     source: 'manual',
   };
   state.previewFlight = null;
+  state.previewRequestSeq += 1;
   state.routeViewMode = 'saved';
   upsertTrip(savedTrip);
   showFeedback(`Saved ${savedTrip.flightCode} to Route.`);
@@ -824,8 +845,8 @@ function renderAll() {
   if (state.activeTab === 'flights' && shouldFetchWeather) {
     ensureDestinationWeather(activeDestIata);
   }
-  if (state.activeTab === 'flights' && activeFlight && !activeFlight.isTemporaryPreview) {
-    ensureFreshSavedRoute(activeFlight);
+  if (state.activeTab === 'flights' && activeFlight) {
+    ensureFreshRoute(activeFlight);
   }
   const flightVm = buildFlightDetailViewModel(activeFlight, state);
 

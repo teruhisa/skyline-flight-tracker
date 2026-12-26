@@ -1066,3 +1066,26 @@ test('Service Worker (public/sw.js): behavioral install, activate, offline API 5
   const runtimeCache = await fakeCaches.open('skyline-tiles-runtime-v3');
   assert.ok(await runtimeCache.match(new Request(freshTileUrl)));
 });
+
+test('QA-006 client wiring & version sync: Route tab refreshes temporary preview flights without preview=1 and keeps build version synced', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  const appVersionSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'data', 'appVersion.js'), 'utf8');
+  const swSrc = await fs.readFile(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
+  const indexSrc = await fs.readFile(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+
+  // Ensure main.js uses unified ensureFreshRoute (no !activeFlight.isTemporaryPreview gate)
+  assert.equal(mainSrc.includes('!activeFlight.isTemporaryPreview'), false);
+  assert.equal(mainSrc.includes('ensureFreshSavedRoute'), false);
+  assert.match(mainSrc, /if \(state\.activeTab === 'flights' && activeFlight\) \{\s*ensureFreshRoute\(activeFlight\);/);
+  assert.match(mainSrc, /lookupFlight\(flight\.flightCode, flight\.date, state\.settings, \{\}\)/);
+  assert.match(mainSrc, /state\.previewRequestSeq !== reqSeq/);
+  assert.match(mainSrc, /mergeRefreshedRouteFlight\(state\.previewFlight, res\.flight\)/);
+  assert.match(mainSrc, /routeAdsbClearedAtByFlightId/);
+
+  // Ensure appVersion.js, sw.js SHELL_CACHE, and index.html stay in sync
+  const buildMatch = appVersionSrc.match(/APP_SHELL_BUILD\s*=\s*'(v\d+)'/);
+  const verMatch = appVersionSrc.match(/APP_VERSION\s*=\s*'([^']+)'/);
+  assert.ok(buildMatch && verMatch);
+  assert.ok(swSrc.includes(`const SHELL_CACHE = 'skyline-shell-${buildMatch[1]}';`));
+  assert.ok(indexSrc.includes(`v${verMatch[1]} (${buildMatch[1]})`));
+});

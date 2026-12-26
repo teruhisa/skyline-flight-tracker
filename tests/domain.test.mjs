@@ -63,6 +63,10 @@ import {
 import {
   getAirbornePollIntervalMs,
   mergeAirportActivity,
+  mergeRefreshedRouteFlight,
+  resolveLiveAdsbPhase,
+  ROUTE_LIVE_REFRESH_MS,
+  shouldRefreshRouteTelemetry,
 } from '../public/js/domain/radarUpdatePolicy.js';
 import { BUNDLED_AIRLINE_LOGOS, renderAirlineIconSvg } from '../public/js/domain/airlineIcon.js';
 import {
@@ -2422,4 +2426,230 @@ test('QA-005 regression: handed-off SFO departures dequeue from DEP bay but stay
     baseNow + 12_000
   );
   assert.equal(resolveSelectedAirportAircraft(vmGone.enrichedActivity, 'UA2180'), null);
+});
+
+test('QA-006: preview flights on Route tab refresh live ADS-B telemetry past 5m and prefer fresher fixes over frozen Airport snapshots', () => {
+  const sfo = findAirportByCode('SFO');
+  const ewr = findAirportByCode('EWR');
+  const t0 = Date.parse('2026-12-25T20:00:00Z');
+  const isoAt = (offsetSec) => new Date(t0 + offsetSec * 1000).toISOString();
+
+  // 1. Initial tap-time preview snapshot at SFO (taxiing)
+  const tapSnapshot = {
+    hex: 'a1b2c3',
+    callsign: 'UAL1947',
+    iataCode: 'UA1947',
+    icaoCode: 'UAL1947',
+    lat: 37.618,
+    lon: -122.382,
+    altFt: 0,
+    groundSpeedKt: 12,
+    verticalRateFpm: 0,
+    headingDeg: 284,
+    onGround: true,
+    phase: 'taxiing',
+    updatedAt: isoAt(0),
+  };
+
+  const initialPreview = {
+    id: 'preview_UA1947_2026-12-25',
+    isTemporaryPreview: true,
+    source: 'airport_preview',
+    flightCode: 'UA1947',
+    icaoCode: 'UAL1947',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: '2026-12-25',
+    origin: sfo,
+    destination: null,
+    liveAdsb: tapSnapshot,
+  };
+
+  // Fresh right after tap -> skip redundant lookup
+  assert.equal(
+    shouldRefreshRouteTelemetry(initialPreview, { nowMs: t0 + 15_000 }),
+    false
+  );
+  // Skip if initial preview lookup for the same flight is still in flight
+  assert.equal(
+    shouldRefreshRouteTelemetry(initialPreview, {
+      routeLookupInFlight: true,
+      routeLookupFlightId: initialPreview.id,
+      nowMs: t0 + ROUTE_LIVE_REFRESH_MS + 1000,
+    }),
+    false
+  );
+  // Skip offline, throttled, or outside ±1 day live window
+  assert.equal(
+    shouldRefreshRouteTelemetry(initialPreview, {
+      isOnline: false,
+      nowMs: t0 + ROUTE_LIVE_REFRESH_MS + 1000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldRefreshRouteTelemetry(initialPreview, {
+      routeRefreshAtByFlightId: { [initialPreview.id]: t0 + 60_000 },
+      nowMs: t0 + ROUTE_LIVE_REFRESH_MS + 1000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldRefreshRouteTelemetry(
+      { ...initialPreview, date: '2027-01-15', liveAdsb: null },
+      { nowMs: t0 + ROUTE_LIVE_REFRESH_MS + 1000 }
+    ),
+    false
+  );
+  // At >=90s, temporary preview MUST qualify for live refresh (exact QA-006 fix!)
+  assert.equal(
+    shouldRefreshRouteTelemetry(initialPreview, {
+      nowMs: t0 + ROUTE_LIVE_REFRESH_MS,
+    }),
+    true
+  );
+
+  // 2. Frozen Airport activity stays stuck at t=0s taxiing while Route tab refreshes live ADS-B
+  const frozenAirportActivity = {
+    airport: sfo,
+    takingOff: [],
+    taxiing: [tapSnapshot],
+    approaching: [],
+    ground: [],
+    overflight: [],
+    counts: { takingOff: 0, taxiing: 1, approaching: 0, ground: 0, overflight: 0, active: 1, total: 1 },
+  };
+
+  // Refresh #1 at t=+95s: aircraft still taxiing (raw /api/flight-lookup response omits phase)
+  const freshTaxiRaw = {
+    hex: 'a1b2c3',
+    callsign: 'UAL1947',
+    lat: 37.615,
+    lon: -122.362,
+    altFt: 0,
+    groundSpeedKt: 18,
+    verticalRateFpm: 0,
+    headingDeg: 284,
+    onGround: true,
+    updatedAt: isoAt(95),
+  };
+  const refreshedAt95 = mergeRefreshedRouteFlight(initialPreview, {
+    flightCode: 'UA1947',
+    origin: null,
+    destination: ewr,
+    liveAdsb: freshTaxiRaw,
+  });
+  assert.equal(freshTaxiRaw.phase, undefined, 'mergeRefreshedRouteFlight must not mutate freshFlight.liveAdsb');
+  assert.equal(refreshedAt95.id, initialPreview.id);
+  assert.equal(refreshedAt95.isTemporaryPreview, true);
+  assert.equal(refreshedAt95.source, 'airport_preview');
+  assert.equal(refreshedAt95.origin.iata, 'SFO', 'Inferred origin SFO must be preserved when lookup returns null origin');
+  assert.equal(refreshedAt95.destination.iata, 'EWR');
+  assert.equal(refreshedAt95.liveAdsb.phase, 'taxiing');
+
+  // Refresh #2 at t=+190s: aircraft took off and is climbing past 2,400 ft out of SFO
+  const freshClimbRaw = {
+    hex: 'a1b2c3',
+    callsign: 'UAL1947',
+    lat: 37.655,
+    lon: -122.445,
+    altFt: 2400,
+    groundSpeedKt: 215,
+    verticalRateFpm: 2100,
+    headingDeg: 285,
+    onGround: false,
+    updatedAt: isoAt(190),
+  };
+  const refreshedAt190 = mergeRefreshedRouteFlight(refreshedAt95, {
+    flightCode: 'UA1947',
+    origin: sfo,
+    destination: ewr,
+    liveAdsb: freshClimbRaw,
+  });
+  assert.equal(refreshedAt190.liveAdsb.phase, 'taking_off');
+
+  // View model at t=+360s (6 min — PAST FRESH_LIVE_MS=5m from initial t=0s tap!)
+  // MUST keep plane live on map with climbing telemetry instead of dropping to Standby
+  const vmAt360 = buildFlightDetailViewModel(
+    refreshedAt190,
+    {
+      airportActivity: frozenAirportActivity,
+      airportUpdatedAt: isoAt(0),
+      localTimeZone: 'America/Los_Angeles',
+    },
+    t0 + 360_000
+  );
+  assert.equal(vmAt360.isTemporaryPreview, true);
+  assert.equal(vmAt360.position?.source, 'LIVE_ADSB');
+  assert.equal(vmAt360.position?.altFt, 2400);
+  assert.equal(vmAt360.position?.groundSpeedKt, 215);
+  assert.equal(vmAt360.displayStatus, 'Departing');
+  assert.equal(vmAt360.briefing?.airframe.clockLabel, 'DEP');
+
+  // 3. Control: when Airport polling IS newer than flight.liveAdsb, Airport snapshot still wins
+  const vmNewerAirport = buildFlightDetailViewModel(
+    initialPreview,
+    {
+      airportActivity: {
+        ...frozenAirportActivity,
+        taxiing: [],
+        takingOff: [
+          {
+            ...freshClimbRaw,
+            iataCode: 'UA1947',
+            icaoCode: 'UAL1947',
+            altFt: 3200,
+            phase: 'taking_off',
+            updatedAt: isoAt(200),
+          },
+        ],
+      },
+      airportUpdatedAt: isoAt(200),
+      localTimeZone: 'America/Los_Angeles',
+    },
+    t0 + 210_000
+  );
+  assert.equal(vmNewerAirport.position?.altFt, 3200);
+  assert.equal(vmNewerAirport.displayStatus, 'Departing');
+
+  // 4. Authoritative empty Route refresh clears stale liveAdsb and suppresses pre-refresh frozen Airport fix
+  const clearedPreview = mergeRefreshedRouteFlight(refreshedAt190, {
+    flightCode: 'UA1947',
+    origin: sfo,
+    destination: ewr,
+    liveAdsb: null,
+  });
+  assert.equal(clearedPreview.liveAdsb, null);
+  const vmCleared = buildFlightDetailViewModel(
+    clearedPreview,
+    {
+      airportActivity: frozenAirportActivity,
+      airportUpdatedAt: isoAt(0),
+      routeAdsbClearedAtByFlightId: { [clearedPreview.id]: t0 + 280_000 },
+      localTimeZone: 'America/Los_Angeles',
+    },
+    t0 + 285_000
+  );
+  assert.equal(vmCleared.position, null);
+
+  // 5. resolveLiveAdsbPhase handles cruise, approach, and no-airport surface fallbacks cleanly
+  assert.equal(
+    resolveLiveAdsbPhase(
+      { lat: 40.2, lon: -105.0, altFt: 35000, groundSpeedKt: 465, verticalRateFpm: 0, onGround: false },
+      sfo,
+      ewr
+    ),
+    'overflight'
+  );
+  assert.equal(
+    resolveLiveAdsbPhase(
+      { lat: ewr.lat - 0.08, lon: ewr.lon - 0.08, altFt: 2500, groundSpeedKt: 165, verticalRateFpm: -750, headingDeg: 45, onGround: false },
+      sfo,
+      ewr
+    ),
+    'approaching'
+  );
+  assert.equal(resolveLiveAdsbPhase({ onGround: true, groundSpeedKt: 11 }, null, null), 'taxiing');
+  assert.equal(resolveLiveAdsbPhase({ onGround: true, groundSpeedKt: 0 }, null, null), 'ground');
+  assert.equal(resolveLiveAdsbPhase({ phase: 'taking_off', onGround: false }, sfo, ewr), 'taking_off');
 });

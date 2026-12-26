@@ -479,6 +479,48 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
   };
 }
 
+/**
+ * Chooses the fresher live ADS-B snapshot between the Airport radar feed and the flight's own
+ * refreshed liveAdsb fix so a frozen Airport tab snapshot never overrides a newer Route refresh
+ * or resurrects a fix that an authoritative Route refresh cleared.
+ */
+function selectFresherLiveAdsb({
+  matchedAirportAc,
+  airportUpdatedAt,
+  flightAdsb,
+  adsbClearedAtMs = 0,
+  nowMs,
+}) {
+  const stampedAirportAc = matchedAirportAc
+    ? {
+        ...matchedAirportAc,
+        updatedAt: matchedAirportAc.updatedAt || airportUpdatedAt || new Date(nowMs).toISOString(),
+      }
+    : null;
+  const airportTs = stampedAirportAc?.updatedAt ? Date.parse(stampedAirportAc.updatedAt) : NaN;
+  const flightTs = flightAdsb?.updatedAt ? Date.parse(flightAdsb.updatedAt) : NaN;
+  const stampedFlightAdsb = flightAdsb
+    ? {
+        ...flightAdsb,
+        updatedAt: flightAdsb.updatedAt || airportUpdatedAt || null,
+      }
+    : null;
+
+  if (stampedFlightAdsb && stampedAirportAc) {
+    if (Number.isFinite(flightTs) && Number.isFinite(airportTs)) {
+      return flightTs >= airportTs ? stampedFlightAdsb : stampedAirportAc;
+    }
+    return Number.isFinite(flightTs) ? stampedFlightAdsb : stampedAirportAc;
+  }
+  if (stampedFlightAdsb) return stampedFlightAdsb;
+  if (stampedAirportAc) {
+    const clearedAfterAirport =
+      adsbClearedAtMs > 0 && Number.isFinite(airportTs) && airportTs < adsbClearedAtMs;
+    return clearedAfterAirport ? null : stampedAirportAc;
+  }
+  return null;
+}
+
 export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
   if (!flight) {
     return {
@@ -517,21 +559,21 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
       ? state.lastUnitedTelemetry
       : null;
 
-  // Prefer live airport radar match (including climbing overflights within 25 NM) ONLY when
-  // the flight date is within ±1 day of nowMs so future/past trips never bleed today's traffic.
+  // Prefer whichever live ADS-B fix is fresher between airportActivity (which pauses polling on
+  // the Route tab) and the flight's own refreshed liveAdsb, ONLY when the flight date is within
+  // ±1 day of nowMs so future/past trips never bleed today's traffic.
   const matchedAirportAc =
     isWithinLiveWindow && state.airportActivity && effectiveFlight.flightCode
       ? resolveSelectedAirportAircraft(state.airportActivity, effectiveFlight.flightCode)
       : null;
-  const rawAdsb = isWithinLiveWindow ? matchedAirportAc || effectiveFlight.liveAdsb || null : null;
-  const stampedAdsb = rawAdsb
-    ? {
-        ...rawAdsb,
-        updatedAt:
-          rawAdsb.updatedAt ||
-          state.airportUpdatedAt ||
-          (matchedAirportAc ? new Date(nowMs).toISOString() : null),
-      }
+  const stampedAdsb = isWithinLiveWindow
+    ? selectFresherLiveAdsb({
+        matchedAirportAc,
+        airportUpdatedAt: state.airportUpdatedAt,
+        flightAdsb: effectiveFlight.liveAdsb || null,
+        adsbClearedAtMs: Number(state.routeAdsbClearedAtByFlightId?.[effectiveFlight.id] || 0),
+        nowMs,
+      })
     : null;
 
   const telemetry = {
