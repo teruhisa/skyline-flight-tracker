@@ -3692,14 +3692,16 @@ test('QA-013: SFO 10L/10R takeoff rolls classify as DEP, empty-DEP/ARR fallbacks
   assert.equal(jfkDepQ.activeRunways.arrivals.includes('04R'), false);
   assertCoherentRunwayIds(jfk, jfkDepQ.activeRunways.departures, jfkDepQ.activeRunways.arrivals, 'JFK DEP 22R');
 
-  // 6. Completely empty traffic across HND, EWR, ORD, SEA never emits mutually opposing fallback pairs; CDG returns []
+  // 6. Completely empty traffic across mapped hubs never emits mutually opposing fallback pairs; unmapped airport returns []
   const emptyActivity = { takingOff: [], taxiing: [], ground: [], approaching: [], overflight: [] };
   for (const hub of [sfo, hnd, jfk, ewr, ord, sea, cdg]) {
     const emptyQ = buildRunwayQueues(emptyActivity, hub);
     assertCoherentRunwayIds(hub, emptyQ.activeRunways.departures, emptyQ.activeRunways.arrivals, `${hub.iata} empty`);
   }
   const cdgQ = buildRunwayQueues(emptyActivity, cdg);
-  assert.deepEqual(cdgQ.activeRunways, { departures: [], arrivals: [] });
+  assert.deepEqual(cdgQ.activeRunways, { departures: ['08L', '09R'], arrivals: ['08R', '09L'] });
+  const unmappedEmptyQ = buildRunwayQueues(emptyActivity, findAirportByCode('AUS'));
+  assert.deepEqual(unmappedEmptyQ.activeRunways, { departures: [], arrivals: [] });
 
   // 7. Single-axis parallel airport (SJC) still assigns taxiing departures when only 30L is active for arrivals
   const sjcArrOnly = classifyAirportAircraft(
@@ -3987,11 +3989,14 @@ test('QA-015: extended-centerline corridor filtering (5-12 NM) excludes peer met
     'Descending SFO 28R arrival passing NW of SJC must stay in SFO approaching'
   );
 
-  // 5. PEER_CORRIDOR_RUNWAYS integrity and LBG kept out of commercial AIRPORTS catalog
+  // 5. AIRPORT_RUNWAYS promotes CDG/ORY/LGA while PEER_CORRIDOR_RUNWAYS retains non-catalog LBG
   assert.equal(AIRPORTS.some((a) => a.iata === 'LBG'), false);
-  assert.equal(AIRPORT_RUNWAYS.CDG, undefined);
+  assert.equal(AIRPORT_RUNWAYS.CDG?.length, 8);
+  assert.equal(AIRPORT_RUNWAYS.ORY?.length, 6);
+  assert.equal(AIRPORT_RUNWAYS.LGA?.length, 4);
+  assert.ok(PEER_CORRIDOR_RUNWAYS.LBG?.length >= 4, 'Expected >=4 corridor runways for LBG');
   for (const code of ['LGA', 'CDG', 'ORY', 'LBG']) {
-    assert.ok(PEER_CORRIDOR_RUNWAYS[code]?.length >= 4, `Expected >=4 corridor runways for ${code}`);
+    assert.ok(getCorridorRunways(code)?.length >= 4, `Expected >=4 corridor runways for ${code}`);
   }
 });
 
@@ -4293,4 +4298,180 @@ test('QA-020: parses Eurocontrol alphanumeric ATC callsigns, preserves commercia
   }
   assert.equal(keptCodes.includes('G-EZTA'), false);
   assert.equal(keptCodes.includes('EI-EBA'), false);
+});
+
+test('QA-021: maps CDG/JFK/HND/ORY/LGA runway catalogs accurately and enforces coherent non-opposing flow on unmapped virtual runways', () => {
+  const assertCoherentIds = (headingsById, depIds, arrIds, label) => {
+    const entries = [...depIds, ...arrIds]
+      .filter((id) => headingsById.has(id))
+      .map((id) => ({ id, hdg: headingsById.get(id) }));
+    for (let i = 0; i < entries.length; i += 1) {
+      for (let j = i + 1; j < entries.length; j += 1) {
+        const diff = angularDiffDeg(entries[i].hdg, entries[j].hdg);
+        assert.ok(
+          diff < 135,
+          `${label}: opposing runways ${entries[i].id} (${Math.round(entries[i].hdg)}°) and ${entries[j].id} (${Math.round(entries[j].hdg)}°) diff=${Math.round(diff)}°`
+        );
+      }
+    }
+  };
+
+  // 1. Global hub runway catalogs present with complete runway ends
+  const expectedEnds = {
+    CDG: ['08L', '26R', '08R', '26L', '09L', '27R', '09R', '27L'],
+    JFK: ['31L', '13R', '31R', '13L', '22L', '22R', '04L', '04R'],
+    HND: ['34L', '34R', '05', '23', '16R', '16L', '22', '04'],
+    ORY: ['06', '24', '07', '25', '02', '20'],
+    LGA: ['04', '22', '13', '31'],
+  };
+  for (const [iata, ids] of Object.entries(expectedEnds)) {
+    const rwys = AIRPORT_RUNWAYS[iata];
+    assert.ok(Array.isArray(rwys), `Expected AIRPORT_RUNWAYS.${iata}`);
+    assert.deepEqual(
+      rwys.map((r) => r.id).sort(),
+      [...ids].sort(),
+      `Mismatch for ${iata} runway ends`
+    );
+  }
+
+  // 2. CDG West-flow and East-flow assign real runways (never virtual 10/28) and keep inner DEP / outer ARR
+  const cdg = findAirportByCode('CDG');
+  const cdgHeadings = new Map(
+    AIRPORT_RUNWAYS.CDG.map((r) => [r.id, initialBearingDeg(r.threshLat, r.threshLon, r.endLat, r.endLon)])
+  );
+  const cdgWest = classifyAirportAircraft(
+    [
+      { hex: 'cdg_d1', flight: 'AFR23QF ', lat: 48.9942, lon: 2.5250, alt_baro: 1800, baro_rate: 2000, gs: 185, track: 265, t: 'A320', category: 'A3' },
+      { hex: 'cdg_d2', flight: 'AFR91PA ', lat: 49.0195, lon: 2.4950, alt_baro: 1900, baro_rate: 2100, gs: 190, track: 265, t: 'BCS3', category: 'A3' },
+      { hex: 'cdg_a1', flight: 'AFR72QZ ', lat: 48.9970, lon: 2.6550, alt_baro: 1400, baro_rate: -750, gs: 145, track: 265, t: 'A320', category: 'A3' },
+      { hex: 'cdg_a2', flight: 'EJU72TJ ', lat: 49.0290, lon: 2.6200, alt_baro: 1600, baro_rate: -780, gs: 148, track: 265, t: 'A320', category: 'A3' },
+      // Opposing East-flow stray climb must be excluded from active flow
+      { hex: 'cdg_opp', flight: 'BAW100  ', lat: 49.0000, lon: 2.6300, alt_baro: 2500, baro_rate: 1700, gs: 190, track: 85, t: 'A319', category: 'A3' },
+    ],
+    cdg
+  );
+  const cdgWestQ = buildRunwayQueues(cdgWest, cdg);
+  assert.equal(cdgWestQ.runways.length, 8);
+  assert.deepEqual([...cdgWestQ.activeRunways.departures].sort(), ['26R', '27L']);
+  assert.deepEqual([...cdgWestQ.activeRunways.arrivals].sort(), ['26L', '27R']);
+  assert.equal(cdgWestQ.activeRunways.departures.includes('10'), false);
+  assert.equal(cdgWestQ.activeRunways.arrivals.includes('28'), false);
+  assertCoherentIds(cdgHeadings, cdgWestQ.activeRunways.departures, cdgWestQ.activeRunways.arrivals, 'CDG West');
+  assert.equal(cdgWestQ.departureQueue.find((a) => a.hex === 'cdg_opp')?.runwayId, null);
+
+  const cdgEast = classifyAirportAircraft(
+    [
+      { hex: 'cdg_ed', flight: 'AFR100  ', lat: 48.9998, lon: 2.6200, alt_baro: 1800, baro_rate: 2000, gs: 185, track: 85, t: 'A320', category: 'A3' },
+      { hex: 'cdg_ea', flight: 'AFR200  ', lat: 49.0220, lon: 2.4700, alt_baro: 1400, baro_rate: -750, gs: 145, track: 85, t: 'A320', category: 'A3' },
+    ],
+    cdg
+  );
+  const cdgEastQ = buildRunwayQueues(cdgEast, cdg);
+  assert.deepEqual(cdgEastQ.activeRunways.departures, ['08L']);
+  assert.deepEqual(cdgEastQ.activeRunways.arrivals, ['09L']);
+
+  // 3. JFK Southeast Plan assigns 13L arrival and 13R departure cleanly
+  const jfk = findAirportByCode('JFK');
+  const jfk13 = classifyAirportAircraft(
+    [
+      { hex: 'jfk_a13l', flight: 'DAL400  ', lat: 40.677, lon: -73.822, alt_baro: 1200, baro_rate: -720, gs: 145, track: 126, t: 'A321', category: 'A3' },
+      { hex: 'jfk_d13r', flight: 'JBU500  ', lat: 40.614, lon: -73.742, alt_baro: 1600, baro_rate: 2100, gs: 185, track: 126, t: 'A21N', category: 'A3' },
+    ],
+    jfk
+  );
+  const jfk13Q = buildRunwayQueues(jfk13, jfk);
+  assert.deepEqual(jfk13Q.activeRunways.arrivals, ['13L']);
+  assert.deepEqual(jfk13Q.activeRunways.departures, ['13R']);
+
+  // 4. HND South/West wind assigns 23 and 04 accurately
+  const hnd = findAirportByCode('HND');
+  const hnd23 = classifyAirportAircraft(
+    [
+      { hex: 'hnd_a23', flight: 'ANA300  ', lat: 35.560, lon: 139.836, alt_baro: 1200, baro_rate: -700, gs: 142, track: 228, t: 'B789', category: 'A5' },
+    ],
+    hnd
+  );
+  const hnd23Q = buildRunwayQueues(hnd23, hnd);
+  assert.deepEqual(hnd23Q.activeRunways.arrivals, ['23']);
+
+  const hnd04 = classifyAirportAircraft(
+    [
+      { hex: 'hnd_d04', flight: 'JAL400  ', lat: 35.570, lon: 139.803, alt_baro: 1500, baro_rate: 2200, gs: 180, track: 48, t: 'B763', category: 'A5' },
+    ],
+    hnd
+  );
+  const hnd04Q = buildRunwayQueues(hnd04, hnd);
+  assert.deepEqual(hnd04Q.activeRunways.departures, ['04']);
+
+  // 5. Unmapped airport virtual runway fallback enforces coherent non-opposing active flow (exact live DEP 10·09 / ARR 28 repro)
+  const unmapped = findAirportByCode('AUS');
+  assert.equal(AIRPORT_RUNWAYS.AUS, undefined);
+  const virtualHeadings = new Map(
+    Array.from({ length: 36 }, (_, i) => [String(i + 1).padStart(2, '0'), ((i + 1) % 36) * 10])
+  );
+  const opposingVirtual = classifyAirportAircraft(
+    [
+      { hex: 'v_d10', flight: 'SWA10   ', lat: unmapped.lat, lon: unmapped.lon + 0.02, alt_baro: 1800, baro_rate: 1900, gs: 185, track: 100, category: 'A3' },
+      { hex: 'v_d09', flight: 'SWA09   ', lat: unmapped.lat + 0.01, lon: unmapped.lon + 0.02, alt_baro: 1800, baro_rate: 1900, gs: 185, track: 90, category: 'A3' },
+      { hex: 'v_a28', flight: 'DAL28   ', lat: unmapped.lat, lon: unmapped.lon + 0.05, alt_baro: 1500, baro_rate: -750, gs: 145, track: 280, category: 'A3' },
+    ],
+    unmapped
+  );
+  const virtualQ = buildRunwayQueues(opposingVirtual, unmapped);
+  assert.deepEqual([...virtualQ.activeRunways.departures].sort(), ['09', '10']);
+  assert.deepEqual(virtualQ.activeRunways.arrivals, []);
+  assertCoherentIds(virtualHeadings, virtualQ.activeRunways.departures, virtualQ.activeRunways.arrivals, 'AUS opposing virtual');
+  const rejectedArr = virtualQ.arrivalQueue.find((a) => a.hex === 'v_a28');
+  assert.equal(rejectedArr?.runwayId, null);
+  assert.equal(rejectedArr?.queueLabel, 'INBOUND');
+
+  // Wrap-around 36/01 cluster defeats opposing 18; orthogonal 09/18 allowed together; 1:1 tie never emits both
+  const wrapVirtual = classifyAirportAircraft(
+    [
+      { hex: 'v_36', flight: 'SWA36   ', lat: unmapped.lat + 0.02, lon: unmapped.lon, alt_baro: 1800, baro_rate: 1900, gs: 185, track: 359, category: 'A3' },
+      { hex: 'v_01', flight: 'SWA01   ', lat: unmapped.lat + 0.02, lon: unmapped.lon + 0.01, alt_baro: 1800, baro_rate: 1900, gs: 185, track: 10, category: 'A3' },
+      { hex: 'v_18', flight: 'DAL18   ', lat: unmapped.lat + 0.05, lon: unmapped.lon, alt_baro: 1500, baro_rate: -750, gs: 145, track: 180, category: 'A3' },
+    ],
+    unmapped
+  );
+  const wrapQ = buildRunwayQueues(wrapVirtual, unmapped);
+  assert.deepEqual([...wrapQ.activeRunways.departures].sort(), ['01', '36']);
+  assert.deepEqual(wrapQ.activeRunways.arrivals, []);
+
+  const orthoQ = buildRunwayQueues(
+    {
+      takingOff: [{ hex: 'o_09', headingDeg: 90, distanceNm: 2, phase: 'taking_off' }],
+      approaching: [{ hex: 'o_18', headingDeg: 180, distanceNm: 3, phase: 'approaching' }],
+      taxiing: [],
+      ground: [],
+      overflight: [],
+    },
+    unmapped
+  );
+  assert.deepEqual(orthoQ.activeRunways, { departures: ['09'], arrivals: ['18'] });
+
+  const tieQ = buildRunwayQueues(
+    {
+      takingOff: [{ hex: 't_10', headingDeg: 100, distanceNm: 2, phase: 'taking_off' }],
+      approaching: [{ hex: 't_28', headingDeg: 280, distanceNm: 3, phase: 'approaching' }],
+      taxiing: [],
+      ground: [],
+      overflight: [],
+    },
+    unmapped
+  );
+  assert.equal(tieQ.activeRunways.departures.length + tieQ.activeRunways.arrivals.length, 1);
+  assertCoherentIds(virtualHeadings, tieQ.activeRunways.departures, tieQ.activeRunways.arrivals, 'AUS 1:1 tie');
+
+  const noHeadingQ = buildRunwayQueues(
+    {
+      takingOff: [{ hex: 'nh_1', headingDeg: null, distanceNm: 2, phase: 'taking_off' }],
+      approaching: [],
+      taxiing: [],
+      ground: [],
+      overflight: [],
+    },
+    unmapped
+  );
+  assert.deepEqual(noHeadingQ.activeRunways, { departures: ['RWY'], arrivals: [] });
 });

@@ -14,6 +14,30 @@ function headingToVirtualRunwayId(headingDeg) {
   return String(num).padStart(2, '0');
 }
 
+function virtualRunwayIdToHeadingDeg(id) {
+  const match = String(id || '').match(/^(\d{2})$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  if (num < 1 || num > 36) return null;
+  return (num % 36) * 10;
+}
+
+function selectCoherentVirtualFlow(depWeights, arrWeights) {
+  const virtualIds = new Set([...depWeights.keys(), ...arrWeights.keys()]);
+  const virtualRunways = [];
+  for (const id of virtualIds) {
+    const headingDeg = virtualRunwayIdToHeadingDeg(id);
+    if (headingDeg !== null) virtualRunways.push({ id, headingDeg });
+  }
+  if (!virtualRunways.length) {
+    return {
+      activeDepIds: depWeights.has('RWY') ? ['RWY'] : [],
+      activeArrIds: arrWeights.has('RWY') ? ['RWY'] : [],
+    };
+  }
+  return selectCoherentActiveFlow(virtualRunways, depWeights, arrWeights);
+}
+
 const OPPOSING_HEADING_DEG = 135;
 const PARALLEL_HEADING_DEG = 20;
 const MAX_AIRBORNE_ASSIGN_HDG_DIFF_DEG = 65;
@@ -245,8 +269,18 @@ export function assignRunwayForAircraft(
   if (!ac || !airport) return { runwayId: null, distToThreshNm: null };
 
   if (!runways.length) {
+    const runwayId = headingToVirtualRunwayId(ac.headingDeg);
+    if (ac.phase === 'taking_off' || ac.phase === 'approaching') {
+      const activeHeadings = [...activeDepIds, ...activeArrIds]
+        .map(virtualRunwayIdToHeadingDeg)
+        .filter((h) => h !== null);
+      const virtualHdg = virtualRunwayIdToHeadingDeg(runwayId);
+      if (virtualHdg !== null && isOpposingHeadings(virtualHdg, activeHeadings)) {
+        return { runwayId: null, distToThreshNm: ac.distanceNm ?? null };
+      }
+    }
     return {
-      runwayId: headingToVirtualRunwayId(ac.headingDeg),
+      runwayId,
       distToThreshNm: ac.distanceNm ?? null,
     };
   }
@@ -405,33 +439,30 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     return { ac, initial };
   });
 
-  let activeDepIds;
-  let activeArrIds;
-  if (runways.length) {
-    ({ activeDepIds, activeArrIds } = selectCoherentActiveFlow(runways, depWeights, arrWeights));
-  } else {
-    activeDepIds = Array.from(depWeights.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([id]) => id);
-    activeArrIds = Array.from(arrWeights.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([id]) => id);
-  }
+  const { activeDepIds, activeArrIds } = runways.length
+    ? selectCoherentActiveFlow(runways, depWeights, arrWeights)
+    : selectCoherentVirtualFlow(depWeights, arrWeights);
 
   // Re-assign airborne aircraft strictly against the elected coherent airfield flow
-  const takingOff = initialTakingOff.map(({ ac, initial }) => {
-    const { runwayId, distToThreshNm } = runways.length
-      ? assignRunwayForAircraft(ac, airport, runways, activeDepIds, activeArrIds)
-      : initial;
+  const takingOff = initialTakingOff.map(({ ac }) => {
+    const { runwayId, distToThreshNm } = assignRunwayForAircraft(
+      ac,
+      airport,
+      runways,
+      activeDepIds,
+      activeArrIds
+    );
     return { ...ac, runwayId, distToThreshNm };
   });
 
-  const approaching = initialApproaching.map(({ ac, initial }) => {
-    const { runwayId, distToThreshNm } = runways.length
-      ? assignRunwayForAircraft(ac, airport, runways, activeDepIds, activeArrIds)
-      : initial;
+  const approaching = initialApproaching.map(({ ac }) => {
+    const { runwayId, distToThreshNm } = assignRunwayForAircraft(
+      ac,
+      airport,
+      runways,
+      activeDepIds,
+      activeArrIds
+    );
     return { ...ac, runwayId, distToThreshNm };
   });
 
