@@ -10,11 +10,11 @@ import {
 } from '../domain/aircraftClusterer.js';
 import { selectDefaultActiveAircraft } from '../domain/airportActivityClassifier.js';
 import { renderAirlineIconSvg } from '../domain/airlineIcon.js';
-import { getPhaseBadgeMeta, renderPhaseIconSvg } from '../domain/phaseIcon.js';
+import { getPhaseBadgeMeta, renderPhaseIconSvg, resolveSurfaceStatus } from '../domain/phaseIcon.js';
 import { resolveDepartureRunwayHighlight } from '../domain/runwayQueueManager.js';
 import { getAirportRunways } from '../data/runways.js';
 
-export { getPhaseBadgeMeta, renderPhaseIconSvg };
+export { getPhaseBadgeMeta, renderPhaseIconSvg, resolveSurfaceStatus };
 
 export const AIRPORT_RUNWAY_ZOOM = 13;
 export const F3_FOCUS_Y_RATIO = 0.62;
@@ -64,12 +64,14 @@ export function createClusterBadgeHtml(cluster) {
 export function createAircraftPopupHtml(ac) {
   const code = ac.iataCode || ac.callsign || 'UNKNOWN';
   const iconSvg = renderAirlineIconSvg(ac.icaoCode || code, ac.airlineName, 20);
-  const badge = getPhaseBadgeMeta(ac.phase);
-  const phaseIconSvg = renderPhaseIconSvg(ac.phase, 14);
+  const surface = resolveSurfaceStatus(ac);
+  const badge = getPhaseBadgeMeta(ac.phase, ac);
+  const phaseIconSvg = renderPhaseIconSvg(ac.phase, 14, ac);
 
-  const primaryStat =
-    ac.phase === 'taxiing'
-      ? ac.queueLabel || 'Taxi'
+  const primaryStat = surface.isArrivingTaxi
+    ? 'Taxiing In'
+    : ac.phase === 'taxiing'
+      ? ac.queueLabel || (surface.isHoldingShort ? 'Hold Short' : 'Taxi')
       : ac.onGround
         ? 'Parked'
         : ac.altFt !== null && ac.altFt !== undefined
@@ -647,10 +649,11 @@ export class MapController {
         const isSelected = Boolean(reopenHex && key === reopenHex);
         const isWatched = Boolean(watchedHex && ac.hex === watchedHex);
         const zOffset = isSelected ? 600 : isWatched ? 500 : 0;
+        const surface = resolveSurfaceStatus(ac);
         const color =
           ac.phase === 'taking_off'
             ? '#D9531E'
-            : ac.phase === 'taxiing'
+            : surface.isMovingGround
               ? '#B57614'
               : ac.phase === 'ground'
                 ? '#69665F'
@@ -721,13 +724,14 @@ export class MapController {
         const previewRows = cluster.items
           .slice(0, 6)
           .map((a) => {
-            const badge = getPhaseBadgeMeta(a.phase);
+            const aSurface = resolveSurfaceStatus(a);
+            const badge = getPhaseBadgeMeta(a.phase, a);
             const miniIcon = renderAirlineIconSvg(a.icaoCode || a.callsign, a.airlineName, 16);
             return `<div class="cluster-popup-row">
               ${miniIcon}
               <strong>${escapeHtml(a.iataCode || a.callsign)}</strong>
               <span class="popup-phase-badge mini" style="background:${badge.bg};color:${badge.color};">${escapeHtml(badge.short)}</span>
-              <span class="muted">${a.phase === 'taxiing' ? `${escapeHtml(a.groundSpeedKt ?? '?')} kt` : a.onGround ? 'PRK' : `${escapeHtml(a.altFt ?? '?')} ft`}</span>
+              <span class="muted">${aSurface.isMovingGround ? `${escapeHtml(a.groundSpeedKt ?? '?')} kt` : a.onGround ? 'PRK' : `${escapeHtml(a.altFt ?? '?')} ft`}</span>
             </div>`;
           })
           .join('');

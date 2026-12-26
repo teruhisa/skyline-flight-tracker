@@ -42,7 +42,7 @@ import {
   lookupFlight,
 } from './client/apiClient.js';
 import { extractFlightsFromIcs, extractFlightsFromPastedText } from './domain/icsCalendarParser.js';
-import { getPhaseBadgeMeta, MapController } from './client/mapController.js';
+import { getPhaseBadgeMeta, MapController, resolveSurfaceStatus } from './client/mapController.js';
 import {
   cacheFlightMapPack,
   clearAllFlightCaches,
@@ -68,7 +68,6 @@ const state = {
   ...persisted,
   settings: {
     ...persisted.settings,
-    commercialOnly: true,
   },
   activeTab: 'airport',
   activityFilter: 'queue_dep',
@@ -443,12 +442,14 @@ function renderWatchedFlightBanner(watchedAc) {
   const iconSvg = renderAirlineIconSvg(parsed?.icaoCode || displayCode, parsed?.airlineName, 22);
 
   if (watchedAc) {
-    const badge = getPhaseBadgeMeta(watchedAc.phase);
+    const surface = resolveSurfaceStatus(watchedAc);
+    const badge = getPhaseBadgeMeta(watchedAc.phase, watchedAc);
     const rwyMeta = watchedAc.runwayId
       ? `RWY ${watchedAc.runwayId}${watchedAc.queueLabel ? ` · ${watchedAc.queueLabel}` : ''}${watchedAc.estWaitMin > 0 ? ` (~${watchedAc.estWaitMin}m)` : ''} · `
       : '';
-    const detail =
-      watchedAc.phase === 'taxiing'
+    const detail = surface.isArrivingTaxi
+      ? `${rwyMeta}Taxiing In · ${watchedAc.groundSpeedKt ?? 0} kt`
+      : watchedAc.phase === 'taxiing'
         ? `${rwyMeta}${watchedAc.groundSpeedKt ?? 0} kt`
         : watchedAc.onGround
           ? 'At Gate · Waiting for pushback/taxi'

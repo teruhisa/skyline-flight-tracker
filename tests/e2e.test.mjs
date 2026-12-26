@@ -56,6 +56,18 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
       { label: 'turning commercial-only OFF reveals N172SP' }
     );
 
+    // QA-010: Commercial-only OFF must persist across page reload instead of resetting to ON
+    await browser.navigate(baseUrl);
+    await browser.waitFor(
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'N172SP')`,
+      { label: 'reloading with commercial-only OFF preserves N172SP visibility' }
+    );
+    assert.equal(
+      await browser.evalJs(`document.querySelector('#toggle-commercial-only').checked`),
+      false,
+      'Commercial-only toggle must stay OFF after page reload'
+    );
+
     await browser.click('#toggle-commercial-only');
     await browser.waitFor(
       `!Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'N172SP')`,

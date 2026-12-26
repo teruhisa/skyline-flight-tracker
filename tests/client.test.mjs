@@ -1248,3 +1248,30 @@ test('QA-008 client wiring & renderer: Parked tab clears/ignores runway filter p
   assert.equal(appendedBays[0].children.length, 1);
   assert.ok(appendedBays[0].children[0].innerHTML.includes('UA2818'));
 });
+
+test('QA-010 client wiring: commercialOnly persists across reload and Quick Watch/map popup agree on taxi-in and hold short', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  const mapSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'client', 'mapController.js'), 'utf8');
+
+  // 1. main.js must not overwrite persisted.settings.commercialOnly with hardcoded true
+  const stateBlockMatch = mainSrc.match(/const state = \{[\s\S]*?activeTab:/);
+  assert.ok(stateBlockMatch, 'Expected state initialization block in main.js');
+  assert.equal(
+    /commercialOnly\s*:\s*true/.test(stateBlockMatch[0]),
+    false,
+    'main.js must not hardcode commercialOnly: true over persisted.settings'
+  );
+  assert.match(stateBlockMatch[0], /settings:\s*\{\s*\.\.\.persisted\.settings,?\s*\}/);
+
+  // 2. Quick Watch banner uses resolveSurfaceStatus & context-aware getPhaseBadgeMeta
+  assert.match(mainSrc, /const surface = resolveSurfaceStatus\(watchedAc\);/);
+  assert.match(mainSrc, /const badge = getPhaseBadgeMeta\(watchedAc\.phase, watchedAc\);/);
+  assert.match(mainSrc, /surface\.isArrivingTaxi\s*\?\s*`\$\{rwyMeta\}Taxiing In · \$\{watchedAc\.groundSpeedKt \?\? 0\} kt`/);
+
+  // 3. mapController keeps solo popup, marker color, and cluster popup aligned via resolveSurfaceStatus
+  assert.match(mapSrc, /getPhaseBadgeMeta\(ac\.phase, ac\)/);
+  assert.match(mapSrc, /renderPhaseIconSvg\(ac\.phase, 14, ac\)/);
+  assert.match(mapSrc, /surface\.isMovingGround\s*\?\s*'#B57614'/);
+  assert.match(mapSrc, /getPhaseBadgeMeta\(a\.phase, a\)/);
+  assert.match(mapSrc, /aSurface\.isMovingGround\s*\?\s*`\$\{escapeHtml\(a\.groundSpeedKt \?\? '\?'\)\} kt`/);
+});

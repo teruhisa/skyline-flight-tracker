@@ -48,7 +48,7 @@ import {
   extractFlightsFromPastedText,
   parseIcsToCalendarEvents,
 } from '../public/js/domain/icsCalendarParser.js';
-import { getPhaseBadgeMeta, renderPhaseIconSvg } from '../public/js/domain/phaseIcon.js';
+import { getPhaseBadgeMeta, renderPhaseIconSvg, resolveSurfaceStatus } from '../public/js/domain/phaseIcon.js';
 import {
   AIRPORT_RUNWAY_ZOOM,
   computeFocusOffsetPx,
@@ -3098,4 +3098,148 @@ test('QA-009: calendar paste imports all legs with individual dates/routes, mult
   // Unknown TZID degrades gracefully to floating timestamp without throwing
   assert.equal(rawEvents[3].start.dateTime, '2026-12-30T11:00:00');
   assert.equal(rawEvents[3].end.dateTime, '2026-12-31T15:00:00+09:00');
+});
+
+test('QA-010: arriving taxi-in, holding-short, parked, and ground-vehicle states stay consistent across badge, popup, and ATC strip', () => {
+  const sfo = findAirportByCode('SFO');
+
+  // 1. Safe null default
+  assert.deepEqual(resolveSurfaceStatus(null), {
+    isMovingGround: false,
+    isArrivingTaxi: false,
+    isHoldingShort: false,
+    badgePhase: 'ground',
+  });
+
+  // 2. AA1430 arriving taxi-in at 11 kt on RWY 01R (both explicit isArrivingTaxi and inferred speed >= 3 kt)
+  const aa1430TaxiIn = {
+    hex: 'a0aa14',
+    callsign: 'AAL1430',
+    iataCode: 'AA1430',
+    icaoCode: 'AAL1430',
+    airlineName: 'American Airlines',
+    aircraftType: 'A321',
+    isCommercial: true,
+    phase: 'ground',
+    onGround: true,
+    isArrivingTaxi: true,
+    runwayId: '01R',
+    groundSpeedKt: 11,
+    altFt: 0,
+    distanceNm: 0.4,
+    lat: 37.619,
+    lon: -122.378,
+  };
+  const aa1430SpeedOnly = { ...aa1430TaxiIn, isArrivingTaxi: false };
+  for (const ac of [aa1430TaxiIn, aa1430SpeedOnly]) {
+    assert.deepEqual(resolveSurfaceStatus(ac), {
+      isMovingGround: true,
+      isArrivingTaxi: true,
+      isHoldingShort: false,
+      badgePhase: 'taxiing',
+    });
+    const meta = getPhaseBadgeMeta(ac.phase, ac);
+    assert.equal(meta.label, 'TAXI IN');
+    assert.equal(meta.short, 'TAXI');
+    assert.equal(meta.iconKey, 'taxi');
+    assert.equal(meta.bg, '#B57614');
+    assert.ok(renderPhaseIconSvg(ac.phase, 14, ac).includes('data-phase-icon="taxi"'));
+
+    const popup = createAircraftPopupHtml(ac);
+    assert.ok(popup.includes('aria-label="TAXI IN"'));
+    assert.ok(popup.includes('RWY 01R'));
+    assert.ok(popup.includes('Taxiing In'));
+    assert.ok(popup.includes('11 kt'));
+    assert.equal(popup.includes('Parked'), false);
+
+    const groundVm = buildAirportViewModel({
+      primaryAirport: sfo,
+      airportActivity: {
+        airport: sfo,
+        takingOff: [],
+        taxiing: [],
+        approaching: [],
+        overflight: [],
+        ground: [ac],
+        counts: { takingOff: 0, taxiing: 0, approaching: 0, ground: 1, overflight: 0, active: 0, total: 1 },
+      },
+      activityFilter: 'ground',
+      settings: { commercialOnly: true },
+    });
+    assert.equal(groundVm.rows.length, 1);
+    assert.equal(groundVm.rows[0].phaseLabel, 'TAXI IN');
+    assert.equal(groundVm.rows[0].altText, '11 kt');
+    assert.equal(groundVm.rows[0].vrateText, 'Taxiing In');
+  }
+
+  // 3. AA1430 holding short on RWY 01L (#2 QUEUE, ~4m wait, 7 kt)
+  const aa1430HoldShort = {
+    hex: 'a0aa14',
+    callsign: 'AAL1430',
+    iataCode: 'AA1430',
+    icaoCode: 'AAL1430',
+    airlineName: 'American Airlines',
+    aircraftType: 'A321',
+    isCommercial: true,
+    phase: 'taxiing',
+    onGround: true,
+    holdingShort: true,
+    runwayId: '01L',
+    queuePosition: 2,
+    queueLabel: '#2 QUEUE',
+    estWaitMin: 4,
+    groundSpeedKt: 7,
+    altFt: 0,
+    distanceNm: 0.3,
+    lat: 37.614,
+    lon: -122.369,
+  };
+  assert.deepEqual(resolveSurfaceStatus(aa1430HoldShort), {
+    isMovingGround: true,
+    isArrivingTaxi: false,
+    isHoldingShort: true,
+    badgePhase: 'taxiing',
+  });
+  const holdMeta = getPhaseBadgeMeta(aa1430HoldShort.phase, aa1430HoldShort);
+  assert.equal(holdMeta.label, 'HOLD SHORT');
+  assert.equal(holdMeta.short, 'HOLD');
+  assert.equal(holdMeta.iconKey, 'taxi');
+  const holdPopup = createAircraftPopupHtml(aa1430HoldShort);
+  assert.ok(holdPopup.includes('aria-label="HOLD SHORT"'));
+  assert.ok(holdPopup.includes('RWY 01L'));
+  assert.ok(holdPopup.includes('#2 QUEUE'));
+  assert.ok(holdPopup.includes('7 kt'));
+  const holdNoQueuePopup = createAircraftPopupHtml({ ...aa1430HoldShort, queueLabel: null });
+  assert.ok(holdNoQueuePopup.includes('Hold Short'));
+
+  // Holding short without holdingShort flag stays TAXIING
+  const regularTaxiMeta = getPhaseBadgeMeta('taxiing', { ...aa1430HoldShort, holdingShort: false });
+  assert.equal(regularTaxiMeta.label, 'TAXIING');
+  assert.equal(regularTaxiMeta.short, 'TAXI');
+
+  // 4. Parked aircraft (0 kt) and ground vehicle (15 kt) remain PARKED
+  const parkedAc = {
+    ...aa1430TaxiIn,
+    isArrivingTaxi: false,
+    groundSpeedKt: 0,
+    runwayId: null,
+  };
+  const groundVehicle = {
+    ...aa1430TaxiIn,
+    isArrivingTaxi: false,
+    isGroundVehicle: true,
+    groundSpeedKt: 15,
+    runwayId: null,
+  };
+  for (const ac of [parkedAc, groundVehicle]) {
+    assert.equal(resolveSurfaceStatus(ac).isMovingGround, false);
+    assert.equal(getPhaseBadgeMeta(ac.phase, ac).label, 'PARKED');
+    assert.ok(createAircraftPopupHtml(ac).includes('Parked'));
+    assert.ok(renderPhaseIconSvg(ac.phase, 14, ac).includes('data-phase-icon="parked"'));
+  }
+
+  // 5. Airborne aircraft with stale isArrivingTaxi flag is never treated as taxiing in
+  const airborneStale = { ...aa1430TaxiIn, phase: 'taking_off', onGround: false, altFt: 1200, groundSpeedKt: 170 };
+  assert.equal(resolveSurfaceStatus(airborneStale).isArrivingTaxi, false);
+  assert.equal(getPhaseBadgeMeta('taking_off', airborneStale).label, 'TAKING OFF');
 });

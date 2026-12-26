@@ -3,6 +3,7 @@ import { planFlightTileCache } from './tileCachePlanner.js';
 import { resolveFlightPosition } from './flightProgressEstimator.js';
 import { filterAirportActivity } from './airportActivityClassifier.js';
 import { buildRunwayQueues, rankDepartureTaxiing } from './runwayQueueManager.js';
+import { resolveSurfaceStatus } from './phaseIcon.js';
 import {
   filterTowerAirborneAircraft,
   isKnownArrivalAircraft,
@@ -246,18 +247,19 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
           ac.icaoCode === selectedNormalized ||
           ac.callsign === selectedNormalized)
     );
+    const surface = resolveSurfaceStatus(ac);
     const phaseLabel =
       ac.phase === 'taking_off'
         ? 'T/O'
         : ac.phase === 'taxiing'
-          ? ac.holdingShort
+          ? surface.isHoldingShort
             ? 'HOLD SHORT'
             : 'TAXIING'
           : ac.phase === 'approaching'
             ? ac.queuePosition === 1
               ? 'FINAL'
               : 'APPROACH'
-            : ac.isArrivingTaxi
+            : surface.isArrivingTaxi
               ? 'TAXI IN'
               : 'PARKED';
 
@@ -283,7 +285,7 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
             ? `~${ac.estEtaMin}m ETA`
             : null,
       altText:
-        ac.phase === 'taxiing'
+        ac.phase === 'taxiing' || surface.isArrivingTaxi
           ? `${ac.groundSpeedKt ?? 0} kt`
           : ac.onGround
             ? 'PARKED'
@@ -291,17 +293,19 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
               ? `${ac.altFt.toLocaleString()} ft`
               : '—',
       vrateText:
-        ac.phase === 'taxiing'
-          ? ac.estWaitMin > 0
-            ? `~${ac.estWaitMin}m wait`
-            : 'Moving'
-          : ac.phase === 'approaching' && ac.estEtaMin > 0
-            ? `~${ac.estEtaMin}m · ${ac.distanceNm} nm`
-            : ac.verticalRateFpm > 100
-              ? `+${ac.verticalRateFpm} fpm`
-              : ac.verticalRateFpm < -100
-                ? `${ac.verticalRateFpm} fpm`
-                : `${ac.groundSpeedKt ?? '—'} kt`,
+        surface.isArrivingTaxi
+          ? 'Taxiing In'
+          : ac.phase === 'taxiing'
+            ? ac.estWaitMin > 0
+              ? `~${ac.estWaitMin}m wait`
+              : 'Moving'
+            : ac.phase === 'approaching' && ac.estEtaMin > 0
+              ? `~${ac.estEtaMin}m · ${ac.distanceNm} nm`
+              : ac.verticalRateFpm > 100
+                ? `+${ac.verticalRateFpm} fpm`
+                : ac.verticalRateFpm < -100
+                  ? `${ac.verticalRateFpm} fpm`
+                  : `${ac.groundSpeedKt ?? '—'} kt`,
       speedText: ac.groundSpeedKt !== null ? `${ac.groundSpeedKt} kt` : '—',
       distanceText: `${ac.distanceNm} nm`,
       phase: ac.phase,
