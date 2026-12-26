@@ -1216,6 +1216,122 @@ test('runwayQueueManager: assigns SFO runways and synthesizes virtual runways fo
   );
 });
 
+test('runwayQueueManager (QA-001): enforces coherent SFO West Plan flow, excludes departure-only arrivals, and ranks short final ahead of high-altitude downwind', () => {
+  const sfo = findAirportByCode('SFO');
+  const sfoWestPlanWithNoise = classifyAirportAircraft(
+    [
+      // Real West Plan departure climbing straight out on 01R
+      { hex: 'd01r', flight: 'UAL1947 ', lat: 37.638, lon: -122.361, alt_baro: 1200, baro_rate: 2200, gs: 175, track: 20, t: 'B739', category: 'A3' },
+      // Climbing departure turned east at 6,500 ft onto 104° (must NOT vote for opposing RWY 10L!)
+      { hex: 'dturn', flight: 'DAL400  ', lat: 37.628, lon: -122.340, alt_baro: 6500, baro_rate: 2100, gs: 280, track: 104, t: 'A321', category: 'A3' },
+      // Real West Plan arrivals on 28R/28L final
+      { hex: 'a28r', flight: 'UAL837  ', lat: 37.595, lon: -122.305, alt_baro: 1100, baro_rate: -700, gs: 145, track: 295, t: 'B77W', category: 'A5' },
+      { hex: 'a28l', flight: 'JAL1    ', lat: 37.565, lon: -122.230, alt_baro: 2600, baro_rate: -800, gs: 170, track: 298, t: 'B77W', category: 'A5' },
+      // High-altitude downwind DL2919 overhead SFO (10,150 ft, ~1.7 nm, hdg 140°) — must NOT get 19L/10L or FINAL #1!
+      { hex: 'dl2919', flight: 'DAL2919 ', lat: 37.639, lon: -122.392, alt_baro: 10150, baro_rate: -900, gs: 280, track: 140, t: 'A21N', category: 'A3' },
+      // High-altitude transition AS924 (7,375 ft, ~15.5 nm, hdg 51°) — must NOT get departure-only 01L or #1 ARR!
+      { hex: 'as924', flight: 'ASA924  ', lat: 37.460, lon: -122.620, alt_baro: 7375, baro_rate: -600, gs: 250, track: 51, t: 'A21N', category: 'A3' },
+      // Mid-altitude transition UA1112 (4,300 ft, ~14.1 nm, hdg 18°) — must NOT get departure-only 01R or #1 ARR!
+      { hex: 'ua1112', flight: 'UAL1112 ', lat: 37.390, lon: -122.440, alt_baro: 4300, baro_rate: -500, gs: 220, track: 18, t: 'B38M', category: 'A3' },
+      // Six taxiing departures around SFO terminals/runways (must NEVER be forced onto opposing 19R/19L/10L/10R!)
+      { hex: 'tx1', flight: 'UAL101  ', lat: 37.6102, lon: -122.3768, alt_baro: 'ground', gs: 8, true_heading: 24, t: 'B739', category: 'A3' },
+      { hex: 'tx2', flight: 'UAL102  ', lat: 37.6125, lon: -122.3792, alt_baro: 'ground', gs: 10, true_heading: 24, t: 'B38M', category: 'A3' },
+      { hex: 'tx3', flight: 'DAL103  ', lat: 37.6143, lon: -122.3590, alt_baro: 'ground', gs: 9, true_heading: 294, t: 'A321', category: 'A3' },
+      { hex: 'tx4', flight: 'ASA104  ', lat: 37.6115, lon: -122.3627, alt_baro: 'ground', gs: 14, true_heading: 118, t: 'B39M', category: 'A3' },
+      { hex: 'tx5', flight: 'SWA105  ', lat: 37.6165, lon: -122.3835, alt_baro: 'ground', gs: 12, true_heading: 150, t: 'B738', category: 'A3' },
+      { hex: 'tx6', flight: 'AAL106  ', lat: 37.6185, lon: -122.3810, alt_baro: 'ground', gs: 11, true_heading: 145, t: 'A21N', category: 'A3' },
+    ],
+    sfo
+  );
+
+  const q = buildRunwayQueues(sfoWestPlanWithNoise, sfo);
+  const allActive = [...q.activeRunways.departures, ...q.activeRunways.arrivals];
+
+  // Active runway bar contains only coherent West Plan runways (never opposing 10L/10R/19L/19R)
+  for (const forbidden of ['10L', '10R', '19L', '19R']) {
+    assert.equal(allActive.includes(forbidden), false, `Opposing RWY ${forbidden} leaked into active bar: ${allActive.join(',')}`);
+  }
+  // Departure-only 01L/01R never appear in arrivals
+  assert.equal(q.activeRunways.arrivals.includes('01L'), false);
+  assert.equal(q.activeRunways.arrivals.includes('01R'), false);
+  assert.ok(q.activeRunways.arrivals.every((id) => ['28L', '28R'].includes(id)));
+  assert.ok(q.activeRunways.departures.includes('01R'));
+
+  // Turning departure at 6,500 ft must not be assigned opposing 10L/10R
+  const turnedDep = q.departureQueue.find((a) => a.hex === 'dturn');
+  assert.equal(turnedDep?.runwayId, null);
+
+  // Every taxiing aircraft stays on West Plan runways (01L/01R/28L/28R) — never forced onto 19R
+  const taxiDeps = q.departureQueue.filter((a) => a.phase === 'taxiing');
+  assert.equal(taxiDeps.length, 6);
+  for (const ac of taxiDeps) {
+    assert.ok(
+      ['01L', '01R', '28L', '28R'].includes(ac.runwayId),
+      `Taxiing ${ac.iataCode} wrongly assigned RWY ${ac.runwayId}`
+    );
+  }
+
+  // Arrivals: short final UA837 is ranked FINAL #1 ahead of downwind DL2919 & transitions AS924/UA1112
+  assert.equal(q.arrivalQueue[0].hex, 'a28r');
+  assert.equal(q.arrivalQueue[0].queueLabel, 'FINAL #1');
+  assert.equal(q.arrivalQueue[0].runwayId, '28R');
+  assert.equal(q.arrivalQueue[1].hex, 'a28l');
+  assert.ok(['28L', '28R'].includes(q.arrivalQueue[1].runwayId));
+
+  for (const hex of ['dl2919', 'as924', 'ua1112']) {
+    const ac = q.arrivalQueue.find((item) => item.hex === hex);
+    assert.equal(ac?.runwayId, null, `${hex} must not be assigned an opposing or departure-only runway (got ${ac?.runwayId})`);
+    assert.equal(ac?.queuePosition, null, `${hex} must not claim FINAL #1 or #1 ARR`);
+    assert.equal(ac?.queueLabel, 'INBOUND');
+  }
+
+  // Even with NO departures airborne and DL2919 overhead, active bar stays coherent on 28L/28R & taxi flights avoid 19R
+  const noDepActivity = classifyAirportAircraft(
+    [
+      { hex: 'a28r', flight: 'UAL837  ', lat: 37.595, lon: -122.305, alt_baro: 1100, baro_rate: -700, gs: 145, track: 295, t: 'B77W', category: 'A5' },
+      { hex: 'dl2919', flight: 'DAL2919 ', lat: 37.639, lon: -122.392, alt_baro: 10150, baro_rate: -900, gs: 280, track: 140, t: 'A21N', category: 'A3' },
+      { hex: 'tx1', flight: 'UAL101  ', lat: 37.6102, lon: -122.3768, alt_baro: 'ground', gs: 8, true_heading: 24, t: 'B739', category: 'A3' },
+    ],
+    sfo
+  );
+  const noDepQ = buildRunwayQueues(noDepActivity, sfo);
+  assert.deepEqual(noDepQ.activeRunways.arrivals, ['28R']);
+  assert.equal(noDepQ.departureQueue[0].runwayId, '01R');
+  assert.equal(noDepQ.arrivalQueue[0].hex, 'a28r');
+  assert.equal(noDepQ.arrivalQueue[0].queueLabel, 'FINAL #1');
+  assert.equal(noDepQ.arrivalQueue[1].hex, 'dl2919');
+  assert.equal(noDepQ.arrivalQueue[1].runwayId, null);
+
+  // Coherent flow rejects a weaker stray opposing runway vote in favor of the dominant cluster
+  const strayVoteActivity = classifyAirportAircraft(
+    [
+      { hex: 'a1', flight: 'UAL10   ', lat: 37.595, lon: -122.305, alt_baro: 1100, baro_rate: -700, gs: 145, track: 295, t: 'B77W', category: 'A5' },
+      { hex: 'a2', flight: 'UAL11   ', lat: 37.589, lon: -122.292, alt_baro: 1500, baro_rate: -700, gs: 150, track: 298, t: 'B739', category: 'A3' },
+      // Single noisy low-altitude descent aligned with opposing 10L
+      { hex: 'stray10', flight: 'N123AB  ', lat: 37.648, lon: -122.445, alt_baro: 2800, baro_rate: -500, gs: 160, track: 118, t: 'B738', category: 'A3' },
+    ],
+    sfo
+  );
+  const strayQ = buildRunwayQueues(strayVoteActivity, sfo);
+  assert.equal(strayQ.activeRunways.arrivals.includes('10L'), false);
+  assert.equal(strayQ.activeRunways.arrivals.includes('10R'), false);
+  assert.equal(strayQ.arrivalQueue.find((a) => a.hex === 'stray10')?.runwayId, null);
+
+  // Genuine SFO Southeast Plan (arrivals on 19L, departures on 10L) still works cleanly!
+  const sePlan = classifyAirportAircraft(
+    [
+      { hex: 'seArr', flight: 'UAL500  ', lat: 37.675, lon: -122.340, alt_baro: 1200, baro_rate: -700, gs: 145, track: 204, t: 'B739', category: 'A3' },
+      { hex: 'seDep', flight: 'DAL501  ', lat: 37.610, lon: -122.345, alt_baro: 1100, baro_rate: 2100, gs: 175, track: 118, t: 'A321', category: 'A3' },
+    ],
+    sfo
+  );
+  const seQ = buildRunwayQueues(sePlan, sfo);
+  assert.ok(seQ.activeRunways.arrivals.some((id) => ['19L', '19R'].includes(id)));
+  assert.ok(seQ.activeRunways.departures.some((id) => ['10L', '10R'].includes(id)));
+  assert.equal(seQ.activeRunways.arrivals.includes('28R'), false);
+  assert.equal(seQ.activeRunways.departures.includes('01R'), false);
+});
+
 test('stripMotion & towerHandoffTracker: detects diffs and prevents altitude jitter re-insertion', () => {
   const entry = computeStripDiff(null, { index: 2, phase: 'taxiing', queueLabel: '#3 QUEUE', altText: '11 kt', vrateText: '~6m wait' });
   assert.equal(entry.isNew, true);
