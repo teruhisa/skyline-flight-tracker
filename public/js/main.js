@@ -14,7 +14,9 @@ import {
   buildAirportViewModel,
   buildFlightDetailViewModel,
   isRouteTabEnabled,
+  resolveRouteTabViewMode,
   resolveSelectedAirportAircraft,
+  resolveUnitedTelemetryTarget,
 } from './domain/presenter.js';
 import {
   hydrateKnownArrivalMap,
@@ -325,11 +327,7 @@ function switchTab(tabName) {
   }
   state.activeTab = tabName;
   if (tabName === 'flights') {
-    if (state.selectedStripCallsign && state.previewFlight) {
-      state.routeViewMode = 'preview';
-    } else if (state.trips.length) {
-      state.routeViewMode = 'saved';
-    }
+    state.routeViewMode = resolveRouteTabViewMode(state);
   }
   document.querySelectorAll('.tab-panel').forEach((p) => {
     p.classList.toggle('active', p.dataset.panel === tabName);
@@ -1367,36 +1365,34 @@ function applyUnitedTelemetry(telemetry) {
     return;
   }
 
+  const target = resolveUnitedTelemetryTarget(state, telemetry, {
+    today: normalizeFlightDate(),
+  });
+  if (!target) {
+    showFeedback(
+      'Select a United (UA) flight or include a UA flight number in the telemetry JSON.',
+      true
+    );
+    return;
+  }
+
+  const trip = target.trip;
+  if (!trip.origin && telemetry.originIata) trip.origin = findAirportByCode(telemetry.originIata);
+  if (!trip.destination && telemetry.destIata) {
+    trip.destination = findAirportByCode(telemetry.destIata);
+  }
+
+  if (target.created) {
+    upsertTrip(trip);
+  } else {
+    state.activeFlightId = trip.id;
+  }
+
   state.lastUnitedTelemetry = telemetry;
-  let active = getActiveFlight();
-
-  if (!active && telemetry.flightCode) {
-    const today = normalizeFlightDate();
-    const origin = telemetry.originIata ? findAirportByCode(telemetry.originIata) : null;
-    const destination = telemetry.destIata ? findAirportByCode(telemetry.destIata) : null;
-    active = {
-      id: `flt_${telemetry.flightCode}_${today}`,
-      source: 'united_wifi',
-      flightCode: telemetry.flightCode,
-      airlineName: 'United Airlines',
-      isUnited: true,
-      date: today,
-      origin,
-      destination,
-    };
-    upsertTrip(active);
-  }
-
-  if (active) {
-    state.unitedTelemetryByFlight[active.id] = telemetry;
-    if (!active.origin && telemetry.originIata) active.origin = findAirportByCode(telemetry.originIata);
-    if (!active.destination && telemetry.destIata) {
-      active.destination = findAirportByCode(telemetry.destIata);
-    }
-    persist();
-  }
-
+  state.unitedTelemetryByFlight[trip.id] = telemetry;
   state.routeViewMode = 'saved';
+  persist();
+  showFeedback(`Applied United Free Wi-Fi fix to ${trip.flightCode}.`);
   switchTab('flights');
 }
 
@@ -1574,13 +1570,21 @@ function bindEvents() {
 
   document.getElementById('btn-demo-united').addEventListener('click', () => {
     const active = getActiveFlight();
-    const origin = active?.origin || findAirportByCode('SFO');
-    const dest = active?.destination || findAirportByCode('EWR');
+    const activeUnited = active?.isUnited ? active : null;
+    const demoCode = activeUnited?.flightCode || 'UA1947';
+    const target = resolveUnitedTelemetryTarget(
+      state,
+      { flightCode: demoCode },
+      { today: normalizeFlightDate() }
+    );
+    const targetTrip = target?.trip || null;
+    const origin = targetTrip?.origin || activeUnited?.origin || findAirportByCode('SFO');
+    const dest = targetTrip?.destination || activeUnited?.destination || findAirportByCode('EWR');
     const midLat = (origin.lat + dest.lat) / 2;
     const midLon = (origin.lon + dest.lon) / 2;
     const sample = parseUnitedInflightPayload({
       flifo: {
-        flightNumber: active?.flightCode || 'UA1947',
+        flightNumber: demoCode,
         originAirportCode: origin.iata,
         destinationAirportCode: dest.iata,
         timeRemainingToDestination: 142,

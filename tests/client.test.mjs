@@ -23,7 +23,12 @@ import { getCurrentLocationOnce, GpsWatcher } from '../public/js/client/gpsTrack
 import { syncFlightsFromGoogleCalendar } from '../public/js/client/googleCalendarClient.js';
 import { renderAirportView, renderFlightDetailCard } from '../public/js/client/sduiRenderer.js';
 import { SheetCurtainController } from '../public/js/client/sheetCurtain.js';
-import { buildAirportViewModel, buildFlightDetailViewModel } from '../public/js/domain/presenter.js';
+import {
+  buildAirportViewModel,
+  buildFlightDetailViewModel,
+  resolveRouteTabViewMode,
+  resolveUnitedTelemetryTarget,
+} from '../public/js/domain/presenter.js';
 import { findAirportByCode } from '../public/js/domain/airportLocator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1331,4 +1336,200 @@ test('QA-014 client wiring: lookupFlight sends holdingShort=1 and main.js guards
   assert.match(mainSrc, /isDepartureLineupOrRoll\(stampedLiveAircraft, primaryIata\)/);
   assert.match(mainSrc, /\.\.\.\(isHoldingShortLineup \? \{ holdingShort: true \} : \{\}\)/);
   assert.match(mainSrc, /shouldRecordArrivingFromLookup\(res\.flight, primaryIata, \{ isDepartureLineup \}\)/);
+});
+
+test('QA-017 regression: switchTab("flights") preserves saved routeViewMode and United demo/telemetry never hijacks non-United trips to stale Airport previews', async () => {
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const atl = findAirportByCode('ATL');
+  const ewr = findAirportByCode('EWR');
+  const nowMs = Date.parse('2026-12-26T19:50:00Z');
+  const today = '2026-12-26';
+
+  const jl1 = {
+    id: 'flt_JL1_2026-12-26',
+    flightCode: 'JL1',
+    airlineName: 'Japan Airlines',
+    isUnited: false,
+    date: today,
+    origin: sfo,
+    destination: hnd,
+  };
+  const dl400 = {
+    id: 'flt_DL400_2026-12-26',
+    flightCode: 'DL400',
+    airlineName: 'Delta Air Lines',
+    isUnited: false,
+    date: today,
+    origin: sfo,
+    destination: atl,
+  };
+  const f91447Preview = {
+    id: 'preview_F91447_2026-12-26',
+    isTemporaryPreview: true,
+    flightCode: 'F91447',
+    airlineName: 'Frontier Airlines',
+    isUnited: false,
+    date: today,
+    origin: atl,
+    destination: sfo,
+  };
+
+  // 1. Explicit saved mode stays 'saved' even when a stale SFO Airport preview (F91447) exists
+  assert.equal(
+    resolveRouteTabViewMode({
+      trips: [jl1, dl400],
+      activeFlightId: jl1.id,
+      routeViewMode: 'saved',
+      selectedStripCallsign: 'F91447',
+      previewFlight: f91447Preview,
+    }),
+    'saved'
+  );
+  // Explicit preview mode still opens the selected Airport preview
+  assert.equal(
+    resolveRouteTabViewMode({
+      trips: [jl1, dl400],
+      activeFlightId: jl1.id,
+      routeViewMode: 'preview',
+      selectedStripCallsign: 'F91447',
+      previewFlight: f91447Preview,
+    }),
+    'preview'
+  );
+  // Preview still wins when there are no saved trips, and saved wins when preview is cleared
+  assert.equal(
+    resolveRouteTabViewMode({
+      trips: [],
+      routeViewMode: 'saved',
+      selectedStripCallsign: 'F91447',
+      previewFlight: f91447Preview,
+    }),
+    'preview'
+  );
+  assert.equal(
+    resolveRouteTabViewMode({
+      trips: [jl1],
+      routeViewMode: 'preview',
+      selectedStripCallsign: '',
+      previewFlight: null,
+    }),
+    'saved'
+  );
+
+  // 2. United demo fix while viewing saved non-United JL1 (with stale F91447 preview) creates UA1947
+  const createdTarget = resolveUnitedTelemetryTarget(
+    {
+      trips: [jl1, dl400],
+      activeFlightId: jl1.id,
+      routeViewMode: 'saved',
+      selectedStripCallsign: 'F91447',
+      previewFlight: f91447Preview,
+    },
+    { flightCode: 'UA1947', originIata: 'SFO', destIata: 'EWR' },
+    { today, nowMs }
+  );
+  assert.equal(createdTarget.created, true);
+  assert.equal(createdTarget.trip.id, 'flt_UA1947_2026-12-26');
+  assert.equal(createdTarget.trip.flightCode, 'UA1947');
+  assert.equal(createdTarget.trip.isUnited, true);
+
+  // 3. Reuses an existing live-window saved UA1947 trip rather than duplicating it
+  const ua1947Today = {
+    id: 'flt_UA1947_2026-12-26',
+    flightCode: 'UA1947',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: today,
+    origin: sfo,
+    destination: ewr,
+  };
+  const reusedTarget = resolveUnitedTelemetryTarget(
+    {
+      trips: [jl1, ua1947Today],
+      activeFlightId: jl1.id,
+      routeViewMode: 'saved',
+      selectedStripCallsign: 'F91447',
+      previewFlight: f91447Preview,
+    },
+    { flightCode: 'UA1947' },
+    { today, nowMs }
+  );
+  assert.equal(reusedTarget.created, false);
+  assert.equal(reusedTarget.trip, ua1947Today);
+
+  // 4. Does not mutate a far-future saved UA1947 trip with today's demo fix
+  const ua1947Future = {
+    id: 'flt_UA1947_2027-02-01',
+    flightCode: 'UA1947',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: '2027-02-01',
+    origin: sfo,
+    destination: ewr,
+  };
+  const futureSafeTarget = resolveUnitedTelemetryTarget(
+    {
+      trips: [jl1, ua1947Future],
+      activeFlightId: jl1.id,
+      routeViewMode: 'saved',
+    },
+    { flightCode: 'UA1947' },
+    { today, nowMs }
+  );
+  assert.equal(futureSafeTarget.created, true);
+  assert.equal(futureSafeTarget.trip.id, 'flt_UA1947_2026-12-26');
+
+  // 5. Saved United trip selected accepts anonymous Panasonic telemetry; non-United JL1 rejects it
+  const ua837 = {
+    id: 'flt_UA837_2026-12-26',
+    flightCode: 'UA837',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: today,
+    origin: sfo,
+    destination: hnd,
+  };
+  const anonOnUnited = resolveUnitedTelemetryTarget(
+    { trips: [ua837], activeFlightId: ua837.id, routeViewMode: 'saved' },
+    { flightCode: null, lat: 39.5, lon: -140.0 },
+    { today, nowMs }
+  );
+  assert.equal(anonOnUnited.created, false);
+  assert.equal(anonOnUnited.trip, ua837);
+
+  const anonOnNonUnited = resolveUnitedTelemetryTarget(
+    { trips: [jl1], activeFlightId: jl1.id, routeViewMode: 'saved' },
+    { flightCode: null, lat: 39.5, lon: -140.0 },
+    { today, nowMs }
+  );
+  assert.equal(anonOnNonUnited, null);
+
+  // 6. United preview active promotes to a saved United trip instead of leaving routeViewMode stale
+  const ua500Preview = {
+    id: 'preview_UA500_2026-12-26',
+    isTemporaryPreview: true,
+    flightCode: 'UA500',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: today,
+    origin: sfo,
+    destination: ewr,
+  };
+  const previewPromo = resolveUnitedTelemetryTarget(
+    { trips: [jl1], activeFlightId: jl1.id, routeViewMode: 'preview', previewFlight: ua500Preview },
+    { flightCode: 'UA500', originIata: 'SFO', destIata: 'EWR' },
+    { today, nowMs }
+  );
+  assert.equal(previewPromo.created, true);
+  assert.equal(previewPromo.trip.id, 'flt_UA500_2026-12-26');
+  assert.equal(previewPromo.trip.flightCode, 'UA500');
+
+  // 7. Verify main.js wiring uses both helpers and scopes #btn-demo-united to United flights
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  assert.match(mainSrc, /if \(tabName === 'flights'\) \{\s*state\.routeViewMode = resolveRouteTabViewMode\(state\);\s*\}/);
+  assert.match(mainSrc, /const target = resolveUnitedTelemetryTarget\(state, telemetry,/);
+  assert.match(mainSrc, /const activeUnited = active\?\.isUnited \? active : null;/);
+  assert.match(mainSrc, /const demoCode = activeUnited\?\.flightCode \|\| 'UA1947';/);
+  assert.equal(mainSrc.includes("flightNumber: active?.flightCode || 'UA1947'"), false);
 });

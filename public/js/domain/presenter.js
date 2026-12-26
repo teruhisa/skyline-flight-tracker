@@ -1,4 +1,4 @@
-import { isFlightDateWithinLiveWindow } from './flightCodeParser.js';
+import { isFlightDateWithinLiveWindow, normalizeFlightDate } from './flightCodeParser.js';
 import { planFlightTileCache } from './tileCachePlanner.js';
 import { resolveFlightPosition } from './flightProgressEstimator.js';
 import { clampAltitudeFt, filterAirportActivity } from './airportActivityClassifier.js';
@@ -29,6 +29,85 @@ export function isRouteTabEnabled(state) {
     return true;
   }
   return false;
+}
+
+/**
+ * Resolves which Route view mode ('saved' vs 'preview') switchTab('flights') should display.
+ * Respects an explicit 'saved' selection whenever saved trips exist so a stale Airport preview
+ * cannot hijack the Route tab.
+ */
+export function resolveRouteTabViewMode(state) {
+  if (!state) return 'saved';
+  const hasSaved = Array.isArray(state.trips) && state.trips.length > 0;
+  const hasPreview = Boolean(state.selectedStripCallsign && state.previewFlight);
+  if (state.routeViewMode === 'saved' && hasSaved) {
+    return 'saved';
+  }
+  if (hasPreview) {
+    return 'preview';
+  }
+  if (hasSaved) {
+    return 'saved';
+  }
+  return state.routeViewMode || 'saved';
+}
+
+/**
+ * Resolves the saved United trip that should receive United inflight telemetry,
+ * preventing United demo/portal fixes from mutating non-United trips or stale previews.
+ */
+export function resolveUnitedTelemetryTarget(
+  state,
+  telemetry,
+  { today, nowMs = Date.now() } = {}
+) {
+  if (!telemetry) return null;
+  const trips = Array.isArray(state?.trips) ? state.trips : [];
+  const activeSaved =
+    state?.routeViewMode !== 'preview'
+      ? trips.find((t) => t.id === state?.activeFlightId) || trips[0] || null
+      : null;
+  const telemetryCode = telemetry.flightCode
+    ? String(telemetry.flightCode).trim().toUpperCase()
+    : null;
+
+  if (
+    activeSaved?.isUnited &&
+    (!telemetryCode || String(activeSaved.flightCode || '').trim().toUpperCase() === telemetryCode)
+  ) {
+    return { trip: activeSaved, created: false };
+  }
+
+  if (!telemetryCode) return null;
+
+  const resolvedToday = today || normalizeFlightDate(undefined, new Date(nowMs));
+  const matchingUnited = trips.filter(
+    (t) =>
+      t.isUnited &&
+      String(t.flightCode || '').trim().toUpperCase() === telemetryCode
+  );
+  const existingMatch =
+    matchingUnited.find((t) => t.date === resolvedToday) ||
+    matchingUnited.find((t) => isFlightDateWithinLiveWindow(t.date, nowMs)) ||
+    null;
+
+  if (existingMatch) {
+    return { trip: existingMatch, created: false };
+  }
+
+  return {
+    trip: {
+      id: `flt_${telemetryCode}_${resolvedToday}`,
+      source: 'united_wifi',
+      flightCode: telemetryCode,
+      airlineName: 'United Airlines',
+      isUnited: true,
+      date: resolvedToday,
+      origin: null,
+      destination: null,
+    },
+    created: true,
+  };
 }
 
 /**
