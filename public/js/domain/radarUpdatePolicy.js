@@ -126,6 +126,7 @@ export function shouldRefreshRouteTelemetry(
   } = {}
 ) {
   if (!flight || !flight.flightCode || !isOnline) return false;
+  if (flight.source === 'united_wifi' && flight.isDemoSample === true) return false;
   if (routeLookupInFlight && routeLookupFlightId === flight.id) return false;
 
   const lastAttempt = routeRefreshAtByFlightId?.[flight.id] || 0;
@@ -213,6 +214,31 @@ export function mergeRefreshedRouteFlight(prevFlight, freshFlight) {
   if (!freshFlight) return prevFlight;
 
   const isStaleRejected = freshFlight.routeStatus === 'stale_rejected';
+  const prevOriginIata = prevFlight.origin?.iata ? String(prevFlight.origin.iata).toUpperCase() : null;
+  const prevDestIata = prevFlight.destination?.iata
+    ? String(prevFlight.destination.iata).toUpperCase()
+    : null;
+  const freshOriginIata = freshFlight.origin?.iata
+    ? String(freshFlight.origin.iata).toUpperCase()
+    : null;
+  const freshDestIata = freshFlight.destination?.iata
+    ? String(freshFlight.destination.iata).toUpperCase()
+    : null;
+  const hasConflictingUnitedRoute = Boolean(
+    !isStaleRejected &&
+      prevFlight.source === 'united_wifi' &&
+      hasAirportCoords(prevFlight.origin) &&
+      hasAirportCoords(prevFlight.destination) &&
+      prevOriginIata &&
+      prevDestIata &&
+      freshOriginIata &&
+      freshDestIata &&
+      (freshOriginIata !== prevOriginIata || freshDestIata !== prevDestIata)
+  );
+  if (hasConflictingUnitedRoute) {
+    return prevFlight;
+  }
+
   const origin = isStaleRejected
     ? freshFlight.origin ?? null
     : freshFlight.origin || prevFlight.origin || null;

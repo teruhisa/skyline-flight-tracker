@@ -30,6 +30,13 @@ import {
   resolveUnitedTelemetryTarget,
 } from '../public/js/domain/presenter.js';
 import { findAirportByCode } from '../public/js/domain/airportLocator.js';
+import { buildUnitedSampleTelemetry } from '../public/js/domain/unitedInflightParser.js';
+import { resolveFlightPosition } from '../public/js/domain/flightProgressEstimator.js';
+import { greatCirclePath, haversineKm, initialBearingDeg } from '../public/js/domain/geoMath.js';
+import {
+  mergeRefreshedRouteFlight,
+  shouldRefreshRouteTelemetry,
+} from '../public/js/domain/radarUpdatePolicy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -1625,4 +1632,167 @@ test('QA-024 client wiring & renderer: previewFlight stores/forwards previewCont
   assert.equal(container.innerHTML.includes('CDG → JFK ·'), false);
   assert.equal(container.innerHTML.includes('CDG → JFK</span>'), false);
   assert.equal(container.innerHTML.includes('ARRIVAL TIMETABLE'), false);
+});
+
+test('QA-027: United Test Sample Fix stays strictly on great-circle route, blocks adsbdb overwrite, rejects mismatched telemetry, and explains non-United switch', async () => {
+  const sfo = findAirportByCode('SFO');
+  const ewr = findAirportByCode('EWR');
+  const lga = findAirportByCode('LGA');
+  const iah = findAirportByCode('IAH');
+  const hnd = findAirportByCode('HND');
+  const nowMs = Date.parse('2026-12-26T21:00:00Z');
+  const today = '2026-12-26';
+
+  // 1. Fresh demo UA1947 (no saved UA1947 while viewing JL1) falls back atomically to SFO -> EWR GC midpoint
+  const sfoEwrSample = buildUnitedSampleTelemetry({
+    flightCode: 'UA1947',
+    origin: null,
+    destination: null,
+    defaultOrigin: sfo,
+    defaultDest: ewr,
+    nowMs,
+  });
+  const sfoEwrExpectedMid = greatCirclePath(sfo, ewr, 100)[50];
+  assert.equal(sfoEwrSample.flightCode, 'UA1947');
+  assert.equal(sfoEwrSample.originIata, 'SFO');
+  assert.equal(sfoEwrSample.destIata, 'EWR');
+  assert.ok(haversineKm(sfoEwrSample.lat, sfoEwrSample.lon, sfoEwrExpectedMid.lat, sfoEwrExpectedMid.lon) < 1);
+  assert.equal(
+    sfoEwrSample.headingDeg,
+    Math.round(initialBearingDeg(sfoEwrExpectedMid.lat, sfoEwrExpectedMid.lon, ewr.lat, ewr.lon))
+  );
+
+  // 2. Existing saved UA1947 (LGA -> IAH) plots strictly on LGA -> IAH GC midpoint with southwest heading (~238 deg)
+  const lgaIahSample = buildUnitedSampleTelemetry({
+    flightCode: 'UA1947',
+    origin: lga,
+    destination: iah,
+    defaultOrigin: sfo,
+    defaultDest: ewr,
+    nowMs,
+  });
+  const lgaIahExpectedMid = greatCirclePath(lga, iah, 100)[50];
+  assert.equal(lgaIahSample.originIata, 'LGA');
+  assert.equal(lgaIahSample.destIata, 'IAH');
+  assert.ok(haversineKm(lgaIahSample.lat, lgaIahSample.lon, lgaIahExpectedMid.lat, lgaIahExpectedMid.lon) < 1);
+  assert.ok(
+    haversineKm(lgaIahSample.lat, lgaIahSample.lon, sfoEwrExpectedMid.lat, sfoEwrExpectedMid.lon) > 1000,
+    'LGA -> IAH sample must never sit near SFO -> EWR midpoint'
+  );
+  assert.equal(
+    lgaIahSample.headingDeg,
+    Math.round(initialBearingDeg(lgaIahExpectedMid.lat, lgaIahExpectedMid.lon, iah.lat, iah.lon))
+  );
+
+  // 3. Partial endpoint pair (origin only) falls back atomically to (SFO, EWR) instead of mixing LGA -> EWR
+  const partialFallback = buildUnitedSampleTelemetry({
+    flightCode: 'UA1947',
+    origin: lga,
+    destination: null,
+    defaultOrigin: sfo,
+    defaultDest: ewr,
+    nowMs,
+  });
+  assert.equal(partialFallback.originIata, 'SFO');
+  assert.equal(partialFallback.destIata, 'EWR');
+
+  // 4. Trans-Pacific route (SFO -> HND) stays on the Pacific great-circle midpoint (never arithmetic lon ~ +8)
+  const sfoHndSample = buildUnitedSampleTelemetry({
+    flightCode: 'UA837',
+    origin: sfo,
+    destination: hnd,
+    defaultOrigin: sfo,
+    defaultDest: ewr,
+    nowMs,
+  });
+  assert.ok(Math.abs(sfoHndSample.lon) > 150, `Expected anti-meridian Pacific midpoint, got lon=${sfoHndSample.lon}`);
+
+  // 5. Defense-in-depth: resolveFlightPosition ignores mismatched SFO -> EWR telemetry on a LGA -> IAH trip
+  const uaLgaIahTrip = {
+    id: `flt_UA1947_${today}`,
+    flightCode: 'UA1947',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: today,
+    origin: lga,
+    destination: iah,
+  };
+  assert.equal(
+    resolveFlightPosition(uaLgaIahTrip, { united: sfoEwrSample }, nowMs),
+    null,
+    'Mismatched SFO -> EWR United fix must never plot on LGA -> IAH'
+  );
+  const anonFix = {
+    source: 'UNITED_WIFI',
+    capturedAt: new Date(nowMs).toISOString(),
+    flightCode: null,
+    originIata: null,
+    destIata: null,
+    lat: lgaIahExpectedMid.lat,
+    lon: lgaIahExpectedMid.lon,
+    altFt: 37000,
+    groundSpeedKt: 490,
+  };
+  assert.equal(
+    resolveFlightPosition(uaLgaIahTrip, { united: anonFix }, nowMs)?.source,
+    'UNITED_WIFI',
+    'Anonymous Panasonic fix without route codes must still be accepted'
+  );
+  assert.equal(
+    resolveFlightPosition(uaLgaIahTrip, { united: lgaIahSample }, nowMs)?.source,
+    'UNITED_WIFI'
+  );
+
+  // 6. Demo sample trip skips live /api/flight-lookup refresh so adsbdb cannot replace SFO -> EWR with LGA -> IAH
+  const demoTrip = {
+    id: `flt_UA1947_${today}`,
+    source: 'united_wifi',
+    isDemoSample: true,
+    flightCode: 'UA1947',
+    airlineName: 'United Airlines',
+    isUnited: true,
+    date: today,
+    origin: sfo,
+    destination: ewr,
+  };
+  assert.equal(
+    shouldRefreshRouteTelemetry(demoTrip, { isOnline: true, nowMs }),
+    false
+  );
+
+  // 7. mergeRefreshedRouteFlight protects united_wifi routes from conflicting static adsbdb legs
+  const protectedMerge = mergeRefreshedRouteFlight(
+    { ...demoTrip, isDemoSample: false },
+    {
+      flightCode: 'UA1947',
+      origin: lga,
+      destination: iah,
+      routeStatus: 'verified_static',
+      liveAdsb: { hex: 'a12345', lat: 35.8, lon: -85.3, altFt: 35000, groundSpeedKt: 480 },
+    }
+  );
+  assert.equal(protectedMerge.origin.iata, 'SFO');
+  assert.equal(protectedMerge.destination.iata, 'EWR');
+  assert.equal(protectedMerge.liveAdsb, undefined);
+
+  // Same-route refresh still merges liveAdsb normally
+  const sameRouteMerge = mergeRefreshedRouteFlight(
+    { ...demoTrip, isDemoSample: false },
+    {
+      flightCode: 'UA1947',
+      origin: sfo,
+      destination: ewr,
+      liveAdsb: { hex: 'a12345', lat: 41.7, lon: -98.8, altFt: 37000, groundSpeedKt: 492 },
+    }
+  );
+  assert.equal(sameRouteMerge.origin.iata, 'SFO');
+  assert.equal(sameRouteMerge.destination.iata, 'EWR');
+  assert.equal(sameRouteMerge.liveAdsb?.hex, 'a12345');
+
+  // 8. main.js wiring: atomic endpoint fill, isDemoSample flag, buildUnitedSampleTelemetry, and non-United switch message
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  assert.match(mainSrc, /const sample = buildUnitedSampleTelemetry\(\{/);
+  assert.match(mainSrc, /if \(isDemo && target\.created\) \{\s*trip\.isDemoSample = true;\s*\}/);
+  assert.match(mainSrc, /Switched to sample \$\{trip\.flightCode\}\$\{routeSuffix\} because \$\{previousFlightCode\} is not a United flight\./);
+  assert.match(mainSrc, /if \(telOrigin && telDest\) \{\s*trip\.origin = telOrigin;\s*trip\.destination = telDest;/);
 });

@@ -7,6 +7,7 @@ import {
 } from './domain/flightCodeParser.js';
 import {
   buildUnitedBookmarklet,
+  buildUnitedSampleTelemetry,
   decodeInflightHashPayload,
   parseUnitedInflightPayload,
 } from './domain/unitedInflightParser.js';
@@ -1392,7 +1393,7 @@ async function handleGoogleCalendarSync() {
   openCalendarModal();
 }
 
-function applyUnitedTelemetry(telemetry) {
+function applyUnitedTelemetry(telemetry, { isDemo = false, previousFlightCode = null } = {}) {
   if (!telemetry) {
     showFeedback('Could not recognize United/Panasonic flight telemetry JSON.', true);
     return;
@@ -1410,9 +1411,25 @@ function applyUnitedTelemetry(telemetry) {
   }
 
   const trip = target.trip;
-  if (!trip.origin && telemetry.originIata) trip.origin = findAirportByCode(telemetry.originIata);
-  if (!trip.destination && telemetry.destIata) {
-    trip.destination = findAirportByCode(telemetry.destIata);
+  const hasTripOriginCoords = Boolean(
+    trip.origin && Number.isFinite(trip.origin.lat) && Number.isFinite(trip.origin.lon)
+  );
+  const hasTripDestCoords = Boolean(
+    trip.destination && Number.isFinite(trip.destination.lat) && Number.isFinite(trip.destination.lon)
+  );
+  if (!hasTripOriginCoords || !hasTripDestCoords) {
+    const telOrigin = telemetry.originIata ? findAirportByCode(telemetry.originIata) : null;
+    const telDest = telemetry.destIata ? findAirportByCode(telemetry.destIata) : null;
+    if (telOrigin && telDest) {
+      trip.origin = telOrigin;
+      trip.destination = telDest;
+    } else {
+      if (!trip.origin && telOrigin) trip.origin = telOrigin;
+      if (!trip.destination && telDest) trip.destination = telDest;
+    }
+  }
+  if (isDemo && target.created) {
+    trip.isDemoSample = true;
   }
 
   if (target.created) {
@@ -1425,7 +1442,17 @@ function applyUnitedTelemetry(telemetry) {
   state.unitedTelemetryByFlight[trip.id] = telemetry;
   state.routeViewMode = 'saved';
   persist();
-  showFeedback(`Applied United Free Wi-Fi fix to ${trip.flightCode}.`);
+  const routeSuffix =
+    trip.origin?.iata && trip.destination?.iata
+      ? ` (${trip.origin.iata} → ${trip.destination.iata})`
+      : '';
+  if (isDemo && previousFlightCode && previousFlightCode !== trip.flightCode) {
+    showFeedback(
+      `Switched to sample ${trip.flightCode}${routeSuffix} because ${previousFlightCode} is not a United flight.`
+    );
+  } else {
+    showFeedback(`Applied United Free Wi-Fi fix to ${trip.flightCode}${routeSuffix}.`);
+  }
   switchTab('flights');
 }
 
@@ -1611,26 +1638,16 @@ function bindEvents() {
       { today: normalizeFlightDate() }
     );
     const targetTrip = target?.trip || null;
-    const origin = targetTrip?.origin || activeUnited?.origin || findAirportByCode('SFO');
-    const dest = targetTrip?.destination || activeUnited?.destination || findAirportByCode('EWR');
-    const midLat = (origin.lat + dest.lat) / 2;
-    const midLon = (origin.lon + dest.lon) / 2;
-    const sample = parseUnitedInflightPayload({
-      flifo: {
-        flightNumber: demoCode,
-        originAirportCode: origin.iata,
-        destinationAirportCode: dest.iata,
-        timeRemainingToDestination: 142,
-      },
-      panasonic: {
-        td_id_fltdata_present_position_latitude: midLat,
-        td_id_fltdata_present_position_longitude: midLon,
-        td_id_fltdata_altitude: 37000,
-        td_id_fltdata_ground_speed: 492,
-        td_id_fltdata_true_heading: 84,
-      },
+    const sample = buildUnitedSampleTelemetry({
+      flightCode: demoCode,
+      origin: targetTrip?.origin || activeUnited?.origin || null,
+      destination: targetTrip?.destination || activeUnited?.destination || null,
+      defaultOrigin: findAirportByCode('SFO'),
+      defaultDest: findAirportByCode('EWR'),
     });
-    applyUnitedTelemetry(sample);
+    const previousFlightCode =
+      active && !active.isUnited && active.flightCode ? active.flightCode : null;
+    applyUnitedTelemetry(sample, { isDemo: true, previousFlightCode });
   });
 
   document.getElementById('btn-settings').addEventListener('click', () => openSettingsModal());

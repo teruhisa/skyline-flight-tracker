@@ -26,9 +26,18 @@ export function resolveFlightPosition(flight, telemetry = {}, nowMs = Date.now()
   const dest = hasCoords(flight?.destination) ? flight.destination : null;
   const totalKm = origin && dest ? haversineKm(origin.lat, origin.lon, dest.lat, dest.lon) : 0;
 
-  // 1. United Inflight Telemetry
+  // 1. United Inflight Telemetry (reject fixes whose declared route conflicts with this flight's route)
   const united = telemetry.united;
-  if (united && isFresh(united.capturedAt, nowMs, FRESH_UNITED_MS)) {
+  const hasUnitedRouteMismatch = Boolean(
+    united &&
+      origin?.iata &&
+      dest?.iata &&
+      united.originIata &&
+      united.destIata &&
+      (String(united.originIata).toUpperCase() !== String(origin.iata).toUpperCase() ||
+        String(united.destIata).toUpperCase() !== String(dest.iata).toUpperCase())
+  );
+  if (united && !hasUnitedRouteMismatch && isFresh(united.capturedAt, nowMs, FRESH_UNITED_MS)) {
     let lat = Number.isFinite(united.lat) ? united.lat : null;
     let lon = Number.isFinite(united.lon) ? united.lon : null;
     let progress = null;

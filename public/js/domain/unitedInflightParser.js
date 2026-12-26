@@ -1,3 +1,5 @@
+import { greatCirclePath, initialBearingDeg } from './geoMath.js';
+
 /**
  * Single-responsibility parser & Safari Bookmarklet generator for United Airlines
  * free inflight Wi-Fi portals (unitedwifi.com + Panasonic avionics telemetry).
@@ -150,6 +152,57 @@ export function parseUnitedInflightPayload(input, nowMs = Date.now()) {
     gate: flifo.arrivalGate || flifo.gate || null,
     aircraftType: flifo.aircraftType || flifo.equipment || null,
   };
+}
+
+function hasValidAirportCoords(airport) {
+  return Boolean(airport && Number.isFinite(airport.lat) && Number.isFinite(airport.lon));
+}
+
+/**
+ * Builds a coherent demo United inflight fix strictly on the great-circle midpoint
+ * of the target flight's own (origin, destination) pair, falling back atomically
+ * to (defaultOrigin, defaultDest) so coordinates and endpoints never mismatch.
+ */
+export function buildUnitedSampleTelemetry({
+  flightCode = 'UA1947',
+  origin = null,
+  destination = null,
+  defaultOrigin = null,
+  defaultDest = null,
+  altFt = 37000,
+  groundSpeedKt = 492,
+  timeRemainingMin = 142,
+  nowMs = Date.now(),
+} = {}) {
+  const useTargetRoute = hasValidAirportCoords(origin) && hasValidAirportCoords(destination);
+  const routeOrigin = useTargetRoute ? origin : defaultOrigin;
+  const routeDest = useTargetRoute ? destination : defaultDest;
+  if (!hasValidAirportCoords(routeOrigin) || !hasValidAirportCoords(routeDest)) return null;
+
+  const gcPath = greatCirclePath(routeOrigin, routeDest, 100);
+  const midpoint = gcPath[Math.floor((gcPath.length - 1) / 2)] || routeOrigin;
+  const headingDeg = Math.round(
+    initialBearingDeg(midpoint.lat, midpoint.lon, routeDest.lat, routeDest.lon)
+  );
+
+  return parseUnitedInflightPayload(
+    {
+      flifo: {
+        flightNumber: flightCode,
+        originAirportCode: routeOrigin.iata,
+        destinationAirportCode: routeDest.iata,
+        timeRemainingToDestination: timeRemainingMin,
+      },
+      panasonic: {
+        td_id_fltdata_present_position_latitude: midpoint.lat,
+        td_id_fltdata_present_position_longitude: midpoint.lon,
+        td_id_fltdata_altitude: altFt,
+        td_id_fltdata_ground_speed: groundSpeedKt,
+        td_id_fltdata_true_heading: headingDeg,
+      },
+    },
+    nowMs
+  );
 }
 
 export function encodeInflightHashPayload(telemetry) {
