@@ -46,6 +46,7 @@ import {
 import {
   extractFlightsFromIcs,
   extractFlightsFromPastedText,
+  parseIcsToCalendarEvents,
 } from '../public/js/domain/icsCalendarParser.js';
 import { getPhaseBadgeMeta, renderPhaseIconSvg } from '../public/js/domain/phaseIcon.js';
 import {
@@ -2923,4 +2924,178 @@ test('QA-008: Parked (ground) tab ignores active runway filter pills and never s
   assert.equal(depFilteredVm.runwaySummary.selectedRunway, '28L');
   assert.equal(depFilteredVm.emptyState.kind, 'runway_empty');
   assert.match(depFilteredVm.emptyMessage, /No flights on RWY 28L right now · 1 active on other runways\./);
+});
+
+test('QA-009: calendar paste imports all legs with individual dates/routes, multi-flight events extract all codes, and .ics TZID offsets are preserved', () => {
+  // 1. Exact SFO repro (step_30): UA1947 + JL01 on separate lines
+  const pasteUaJl = extractFlightsFromPastedText(
+    'UA1947 SFO -> EWR 2026-12-28\nJL01 SFO -> HND 2026-12-30'
+  );
+  assert.equal(pasteUaJl.length, 2);
+  assert.deepEqual(
+    pasteUaJl.map((f) => ({
+      code: f.flightCode,
+      origin: f.originIata,
+      dest: f.destIata,
+      date: f.date,
+      source: f.source,
+    })),
+    [
+      { code: 'UA1947', origin: 'SFO', dest: 'EWR', date: '2026-12-28', source: 'calendar_paste' },
+      { code: 'JL1', origin: 'SFO', dest: 'HND', date: '2026-12-30', source: 'calendar_paste' },
+    ]
+  );
+
+  // 2. Exact SFO repro (step_32): DL400 + NH7 on separate lines
+  const pasteDlNh = extractFlightsFromPastedText(
+    'DL400 SFO -> JFK 2026-12-28\nNH7 SFO -> NRT 2026-12-30'
+  );
+  assert.deepEqual(
+    pasteDlNh.map((f) => ({ code: f.flightCode, origin: f.originIata, dest: f.destIata, date: f.date })),
+    [
+      { code: 'DL400', origin: 'SFO', dest: 'JFK', date: '2026-12-28' },
+      { code: 'NH7', origin: 'SFO', dest: 'NRT', date: '2026-12-30' },
+    ]
+  );
+
+  // 3. Single-line multi-leg paste + multi-line confirmation with shared preamble PNR
+  const pasteSingleLine = extractFlightsFromPastedText(
+    'UA1947 SFO -> EWR 2026-12-28; JL01 SFO -> HND 2026-12-30'
+  );
+  assert.deepEqual(
+    pasteSingleLine.map((f) => [f.flightCode, f.originIata, f.destIata, f.date]),
+    [
+      ['UA1947', 'SFO', 'EWR', '2026-12-28'],
+      ['JL1', 'SFO', 'HND', '2026-12-30'],
+    ]
+  );
+
+  const pasteSharedPnr = extractFlightsFromPastedText(
+    [
+      'Confirmation: ABC123',
+      'Flight UA1947',
+      'SFO -> EWR',
+      '2026-12-28',
+      'Flight JL01',
+      'SFO -> HND',
+      '2026-12-30',
+    ].join('\n')
+  );
+  assert.deepEqual(
+    pasteSharedPnr.map((f) => [f.flightCode, f.originIata, f.destIata, f.date, f.confirmationCode]),
+    [
+      ['UA1947', 'SFO', 'EWR', '2026-12-28', 'ABC123'],
+      ['JL1', 'SFO', 'HND', '2026-12-30', 'ABC123'],
+    ]
+  );
+
+  // Same flight code on two different dates in a single line stays distinct
+  const pasteRoundTripSameCode = extractFlightsFromPastedText(
+    'UA1947 SFO -> EWR 2026-12-28, UA1947 EWR -> SFO 2027-01-03'
+  );
+  assert.deepEqual(
+    pasteRoundTripSameCode.map((f) => [f.flightCode, f.originIata, f.destIata, f.date]),
+    [
+      ['UA1947', 'SFO', 'EWR', '2026-12-28'],
+      ['UA1947', 'EWR', 'SFO', '2027-01-03'],
+    ]
+  );
+
+  // Repeated mention of the same flight code on one line still yields 1 leg
+  const pasteRepeatedCode = extractFlightsFromPastedText(
+    'UA1947 (UA 1947) SFO -> EWR 2026-12-28'
+  );
+  assert.equal(pasteRepeatedCode.length, 1);
+  assert.equal(pasteRepeatedCode[0].flightCode, 'UA1947');
+  assert.equal(pasteRepeatedCode[0].originIata, 'SFO');
+  assert.equal(pasteRepeatedCode[0].destIata, 'EWR');
+
+  // 4. Multi-flight single calendar event extracts all legs with per-leg routes (no cross-contamination)
+  const multiEvent = extractFlightsFromCalendarEvents([
+    {
+      id: 'ev_multi_1',
+      summary: 'UA1947 & JL01',
+      description: 'UA1947 SFO -> EWR\nJL01 SFO -> HND\nConfirmation: ZZZ999',
+      start: { dateTime: '2026-12-28T13:00:00-08:00' },
+      end: { dateTime: '2026-12-29T17:00:00+09:00' },
+    },
+  ]);
+  assert.deepEqual(
+    multiEvent.map((f) => [f.flightCode, f.originIata, f.destIata, f.confirmationCode]),
+    [
+      ['UA1947', 'SFO', 'EWR', 'ZZZ999'],
+      ['JL1', 'SFO', 'HND', 'ZZZ999'],
+    ]
+  );
+
+  // 5. Exact SFO↔HND .ics TZID regression (eliminates 17h floating timestamp shift)
+  const tzidIcs = [
+    'BEGIN:VCALENDAR',
+    'BEGIN:VEVENT',
+    'UID:sfo-hnd-tzid',
+    'SUMMARY:Flight JL01 SFO -> HND',
+    'DTSTART;TZID=America/Los_Angeles:20261228T130000',
+    'DTEND;TZID=Asia/Tokyo:20261229T170000',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:summer-dst-quoted',
+    'SUMMARY:Flight UA1947 SFO -> EWR',
+    'DTSTART;VALUE=DATE-TIME;TZID="America/Los_Angeles":20260715T080000',
+    'DTEND;TZID="America/New_York":20260715T163000',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:dst-fallback-boundary',
+    'SUMMARY:Flight DL400 LAX -> JFK',
+    'DTSTART;TZID=America/Los_Angeles:20261101T023000',
+    'DTEND;TZID=America/New_York:20261101T110000',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:unknown-tzid',
+    'SUMMARY:Flight NH7 SFO -> NRT',
+    'DTSTART;TZID=Invalid/Zone:20261230T110000',
+    'DTEND;TZID=Asia/Tokyo:20261231T150000',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const rawEvents = parseIcsToCalendarEvents(tzidIcs);
+  assert.equal(rawEvents[0].start.dateTime, '2026-12-28T13:00:00-08:00');
+  assert.equal(rawEvents[0].start.timeZone, 'America/Los_Angeles');
+  assert.equal(rawEvents[0].end.dateTime, '2026-12-29T17:00:00+09:00');
+  assert.equal(rawEvents[0].end.timeZone, 'Asia/Tokyo');
+
+  // Duration must be exactly 11 hours (not 28 hours from floating timestamps!)
+  const durationHours =
+    (Date.parse(rawEvents[0].end.dateTime) - Date.parse(rawEvents[0].start.dateTime)) / 3600000;
+  assert.equal(durationHours, 11);
+
+  // Dead-reckoning midpoint at 2026-12-29T02:30:00Z (5.5h after 21:00Z dep) must be exactly 50%
+  const [jlIcs] = extractFlightsFromIcs(tzidIcs, {
+    includePast: true,
+  }).filter((f) => f.flightCode === 'JL1');
+  assert.equal(jlIcs.departureIso, '2026-12-28T13:00:00-08:00');
+  assert.equal(jlIcs.arrivalIso, '2026-12-29T17:00:00+09:00');
+  assert.equal(jlIcs.date, '2026-12-28');
+  const midPos = resolveFlightPosition(
+    {
+      ...jlIcs,
+      origin: findAirportByCode('SFO'),
+      destination: findAirportByCode('HND'),
+    },
+    {},
+    Date.parse('2026-12-29T02:30:00Z')
+  );
+  assert.equal(midPos.progressPct, 50);
+
+  // Quoted + VALUE=DATE-TIME + Summer DST (-07:00 / -04:00)
+  assert.equal(rawEvents[1].start.dateTime, '2026-07-15T08:00:00-07:00');
+  assert.equal(rawEvents[1].end.dateTime, '2026-07-15T16:30:00-04:00');
+
+  // DST fall-back boundary (2026-11-01 02:30 LA is PST -08:00, not PDT -07:00)
+  assert.equal(rawEvents[2].start.dateTime, '2026-11-01T02:30:00-08:00');
+  assert.equal(rawEvents[2].end.dateTime, '2026-11-01T11:00:00-05:00');
+
+  // Unknown TZID degrades gracefully to floating timestamp without throwing
+  assert.equal(rawEvents[3].start.dateTime, '2026-12-30T11:00:00');
+  assert.equal(rawEvents[3].end.dateTime, '2026-12-31T15:00:00+09:00');
 });
