@@ -5,7 +5,96 @@ import {
   extractRoutePair,
 } from './calendarFlightExtractor.js';
 
-const ISO_DATE_REGEX = /\b(20\d{2}-\d{2}-\d{2})\b/;
+const ISO_DATE_REGEX = /\b(20\d{2})-(\d{2})-(\d{2})\b/g;
+const US_SLASH_DATE_REGEX = /(?<![\d/])(\d{1,2})\/(\d{1,2})\/(20\d{2})(?![\d/])/g;
+const MONTH_FIRST_DATE_REGEX =
+  /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/gi;
+const DAY_FIRST_DATE_REGEX =
+  /\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?[\s-]+(20\d{2})\b/gi;
+
+const MONTH_BY_NAME = Object.freeze({
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+});
+
+function formatValidIsoDate(year, month, day) {
+  if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+const PASTED_DATE_PATTERNS = [
+  {
+    regex: ISO_DATE_REGEX,
+    toIso: (m) => formatValidIsoDate(Number(m[1]), Number(m[2]), Number(m[3])),
+  },
+  {
+    regex: US_SLASH_DATE_REGEX,
+    toIso: (m) => formatValidIsoDate(Number(m[3]), Number(m[1]), Number(m[2])),
+  },
+  {
+    regex: MONTH_FIRST_DATE_REGEX,
+    toIso: (m) =>
+      formatValidIsoDate(Number(m[3]), MONTH_BY_NAME[m[1].toLowerCase()] || 0, Number(m[2])),
+  },
+  {
+    regex: DAY_FIRST_DATE_REGEX,
+    toIso: (m) =>
+      formatValidIsoDate(Number(m[3]), MONTH_BY_NAME[m[2].toLowerCase()] || 0, Number(m[1])),
+  },
+];
+
+function extractFirstDateIso(text) {
+  const input = String(text || '');
+  if (!input) return null;
+  let earliestIndex = Infinity;
+  let earliestIso = null;
+
+  for (const { regex, toIso } of PASTED_DATE_PATTERNS) {
+    regex.lastIndex = 0;
+    let match;
+    while ((match = regex.exec(input)) !== null) {
+      if (match.index >= earliestIndex) break;
+      const iso = toIso(match);
+      if (iso) {
+        earliestIndex = match.index;
+        earliestIso = iso;
+        break;
+      }
+    }
+  }
+
+  return earliestIso;
+}
 
 /**
  * Pure RFC 5545 iCalendar (.ics) VEVENT parser -> Google Calendar-compatible event objects
@@ -223,7 +312,7 @@ function splitLineByFlightCandidates(line) {
     const between = line.slice(prev.endIndex, curr.index);
     const shouldSplit =
       curr.parsed.iataCode !== prev.parsed.iataCode ||
-      ISO_DATE_REGEX.test(between) ||
+      Boolean(extractFirstDateIso(between)) ||
       Boolean(extractRoutePair(between).originIata);
     if (shouldSplit) {
       const piece = line.slice(segStart, curr.index).trim();
@@ -261,15 +350,15 @@ function buildPastedFlightEvents(text, fallbackDateIso) {
   if (!chunks.length) return [];
 
   const preambleText = preamble.join('\n');
-  const preambleDate = preambleText.match(ISO_DATE_REGEX)?.[1] || null;
+  const preambleDate = extractFirstDateIso(preambleText);
   const preamblePnr = extractConfirmationCode(preambleText);
-  const firstDate = text.match(ISO_DATE_REGEX)?.[1] || null;
+  const firstDate = extractFirstDateIso(text);
   const defaultDate = fallbackDateIso || new Date().toISOString().slice(0, 10);
   const stamp = Date.now();
 
   return chunks.map((chunk, idx) => {
     const chunkText = chunk.join('\n');
-    const chunkDate = chunkText.match(ISO_DATE_REGEX)?.[1] || preambleDate || firstDate || defaultDate;
+    const chunkDate = extractFirstDateIso(chunkText) || preambleDate || firstDate || defaultDate;
     const description =
       !extractConfirmationCode(chunkText) && preamblePnr
         ? `${chunkText}\nConfirmation: ${preamblePnr}`

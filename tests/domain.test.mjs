@@ -3106,6 +3106,108 @@ test('QA-009: calendar paste imports all legs with individual dates/routes, mult
   assert.equal(rawEvents[3].end.dateTime, '2026-12-31T15:00:00+09:00');
 });
 
+test('QA-016: calendar paste parses US slash and month-name confirmation dates instead of manual fallback', () => {
+  // 1. Exact SFO browser repro: Dec 28, 2026 + 12/30/2026 with stale manual fallback 2027-01-15
+  const sfoBrowserRepro = extractFlightsFromPastedText(
+    'Dec 28, 2026: UA1947 SFO -> EWR\n12/30/2026 JL01 SFO -> HND',
+    '2027-01-15'
+  );
+  assert.deepEqual(
+    sfoBrowserRepro.map((f) => [f.flightCode, f.originIata, f.destIata, f.date]),
+    [
+      ['UA1947', 'SFO', 'EWR', '2026-12-28'],
+      ['JL1', 'SFO', 'HND', '2026-12-30'],
+    ]
+  );
+
+  // 2. Exact Node R2 Check 5 cases (slash + month-name across year boundary)
+  const slashPair = extractFlightsFromPastedText(
+    'UA1947 SFO -> EWR 12/28/2026\nJL01 SFO -> HND 12/30/2026',
+    '2026-12-25'
+  );
+  assert.deepEqual(
+    slashPair.map((f) => [f.flightCode, f.date]),
+    [
+      ['UA1947', '2026-12-28'],
+      ['JL1', '2026-12-30'],
+    ]
+  );
+
+  const monthNamePair = extractFlightsFromPastedText(
+    'UA1947 SFO -> EWR Dec 28, 2026\nJL01 SFO -> HND Jan 4, 2027',
+    '2026-12-25'
+  );
+  assert.deepEqual(
+    monthNamePair.map((f) => [f.flightCode, f.date]),
+    [
+      ['UA1947', '2026-12-28'],
+      ['JL1', '2027-01-04'],
+    ]
+  );
+
+  // 3. Day-first, full month name, dotted/hyphenated/ordinal, single-digit M/D, and ISO together
+  const variantFormats = extractFlightsFromPastedText(
+    [
+      '28 Dec 2026: UA1947 SFO -> EWR',
+      'December 29, 2026: DL400 SFO -> JFK',
+      '30-Dec-2026 NH7 SFO -> NRT',
+      'Sept. 5th, 2027 AA100 SFO -> LAX',
+      '1/4/2027 AS12 SFO -> SEA',
+      '2027-02-14 B6615 SFO -> JFK',
+    ].join('\n'),
+    '2027-01-15'
+  );
+  assert.deepEqual(
+    variantFormats.map((f) => [f.flightCode, f.date]),
+    [
+      ['UA1947', '2026-12-28'],
+      ['DL400', '2026-12-29'],
+      ['NH7', '2026-12-30'],
+      ['AS12', '2027-01-04'],
+      ['B6615', '2027-02-14'],
+      ['AA100', '2027-09-05'],
+    ]
+  );
+
+  // 4. Same flight code on single line split by non-ISO dates + reading-order precedence
+  const singleLineRoundTrip = extractFlightsFromPastedText(
+    'UA1947 SFO -> EWR Dec 28, 2026, UA1947 EWR -> SFO 1/4/2027',
+    '2027-01-15'
+  );
+  assert.deepEqual(
+    singleLineRoundTrip.map((f) => [f.flightCode, f.originIata, f.destIata, f.date]),
+    [
+      ['UA1947', 'SFO', 'EWR', '2026-12-28'],
+      ['UA1947', 'EWR', 'SFO', '2027-01-04'],
+    ]
+  );
+
+  const preambleReadingOrder = extractFlightsFromPastedText(
+    'Trip Dec 28, 2026 (booked 2026-12-20)\nUA1947 SFO -> EWR',
+    '2027-01-15'
+  );
+  assert.equal(preambleReadingOrder[0].date, '2026-12-28');
+
+  // 5. Invalid calendar dates fall back cleanly (never produce impossible ISO dates); leap day accepted
+  const invalidThenValid = extractFlightsFromPastedText(
+    '2026-02-30 Feb 30, 2026 13/30/2026 28/12/2026 2026/12/30/2026 Dec 28, 2026: UA1947 SFO -> EWR',
+    '2027-01-15'
+  );
+  assert.equal(invalidThenValid[0].date, '2026-12-28');
+
+  const onlyInvalid = extractFlightsFromPastedText(
+    'Feb 29, 2026: UA1947 SFO -> EWR',
+    '2027-01-15'
+  );
+  assert.equal(onlyInvalid[0].date, '2027-01-15');
+
+  const leapDay = extractFlightsFromPastedText(
+    '02/29/2028 UA1947 SFO -> EWR',
+    '2027-01-15'
+  );
+  assert.equal(leapDay[0].date, '2028-02-29');
+});
+
 test('QA-010: arriving taxi-in, holding-short, parked, and ground-vehicle states stay consistent across badge, popup, and ATC strip', () => {
   const sfo = findAirportByCode('SFO');
 
