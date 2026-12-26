@@ -192,10 +192,19 @@ export const AIRPORTS = Object.freeze([
   { iata: 'RSW', icao: 'KRSW', name: 'Southwest Florida International', city: 'Fort Myers', country: 'US', lat: 26.5362, lon: -81.7552 },
   { iata: 'PBI', icao: 'KPBI', name: 'Palm Beach International', city: 'West Palm Beach', country: 'US', lat: 26.6832, lon: -80.0956 },
 
-  // Additional Canada & Caribbean / Central America
+  // Additional Canada & Caribbean / Central America / SFO International Spokes
   { iata: 'YEG', icao: 'CYEG', name: 'Edmonton International', city: 'Edmonton', country: 'CA', lat: 53.3097, lon: -113.5797 },
   { iata: 'YOW', icao: 'CYOW', name: 'Ottawa Macdonald-Cartier International', city: 'Ottawa', country: 'CA', lat: 45.3225, lon: -75.6692 },
   { iata: 'YYJ', icao: 'CYYJ', name: 'Victoria International', city: 'Victoria', country: 'CA', lat: 48.6469, lon: -123.4258 },
+  { iata: 'SAL', icao: 'MSLP', name: 'El Salvador International', city: 'San Salvador', country: 'SV', lat: 13.4408, lon: -89.0556 },
+  { iata: 'GUA', icao: 'MGGT', name: 'La Aurora International', city: 'Guatemala City', country: 'GT', lat: 14.5817, lon: -90.5267 },
+  { iata: 'BZE', icao: 'MZBZ', name: 'Philip S. W. Goldson International', city: 'Belize City', country: 'BZ', lat: 17.5392, lon: -88.3083 },
+  { iata: 'MGA', icao: 'MNMG', name: 'Augusto C. Sandino International', city: 'Managua', country: 'NI', lat: 12.1414, lon: -86.1681 },
+  { iata: 'SAP', icao: 'MHLM', name: 'Ramon Villeda Morales International', city: 'San Pedro Sula', country: 'HN', lat: 15.4528, lon: -87.9236 },
+  { iata: 'MTY', icao: 'MMMY', name: 'Monterrey International', city: 'Monterrey', country: 'MX', lat: 25.7785, lon: -100.1070 },
+  { iata: 'NAN', icao: 'NFFN', name: 'Nadi International', city: 'Nadi', country: 'FJ', lat: -17.7553, lon: 177.4433 },
+  { iata: 'TLV', icao: 'LLBG', name: 'Ben Gurion International', city: 'Tel Aviv', country: 'IL', lat: 32.0094, lon: 34.8828 },
+  { iata: 'CHC', icao: 'NZCH', name: 'Christchurch International', city: 'Christchurch', country: 'NZ', lat: -43.4894, lon: 172.5322 },
   { iata: 'SJO', icao: 'MROC', name: 'Juan Santamaria International', city: 'San Jose', country: 'CR', lat: 9.9939, lon: -84.2088 },
   { iata: 'LIR', icao: 'MRLB', name: 'Guanacaste Airport', city: 'Liberia', country: 'CR', lat: 10.5933, lon: -85.5444 },
   { iata: 'MBJ', icao: 'MKJS', name: 'Sangster International', city: 'Montego Bay', country: 'JM', lat: 18.5037, lon: -77.9134 },

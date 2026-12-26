@@ -1533,3 +1533,32 @@ test('QA-017 regression: switchTab("flights") preserves saved routeViewMode and 
   assert.match(mainSrc, /const demoCode = activeUnited\?\.flightCode \|\| 'UA1947';/);
   assert.equal(mainSrc.includes("flightNumber: active?.flightCode || 'UA1947'"), false);
 });
+
+test('QA-018: fetchDestinationWeather forwards validated fallback lat/lon and main.js supplies dest coords for unmapped spokes', async () => {
+  const prevFetch = globalThis.fetch;
+  const captured = [];
+  globalThis.fetch = async (url) => {
+    captured.push(url);
+    return new Response(
+      JSON.stringify({ ok: true, weather: { iata: 'RTB', current: { tempC: 27 } } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+  try {
+    await fetchDestinationWeather('rtb', { lat: 16.3168, lon: -86.523 });
+    assert.equal(captured[0], '/api/destination-weather?iata=RTB&lat=16.3168&lon=-86.5230');
+
+    // Null or out-of-range fallback coords are omitted (never coerced to 0,0)
+    await fetchDestinationWeather('rtb', { lat: null, lon: null });
+    assert.equal(captured[1], '/api/destination-weather?iata=RTB');
+    await fetchDestinationWeather('rtb', { lat: 120, lon: -86 });
+    assert.equal(captured[2], '/api/destination-weather?iata=RTB');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  assert.match(mainSrc, /async function ensureDestinationWeather\(destIata, destAirport = null\)/);
+  assert.match(mainSrc, /ensureDestinationWeather\(activeDestIata, activeFlight\?\.destination\)/);
+  assert.match(mainSrc, /fetchDestinationWeather\(code, fallbackCoords\)/);
+});

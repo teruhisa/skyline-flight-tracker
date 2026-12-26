@@ -81,10 +81,21 @@ export async function fetchFlightsFromIcsUrl(icsUrl, includePast = false) {
   return Array.isArray(data.flights) ? data.flights : [];
 }
 
-export async function fetchDestinationWeather(iata) {
+export async function fetchDestinationWeather(iata, coords = null) {
   const clean = String(iata || '').trim().toUpperCase();
   if (!clean) return null;
-  const res = await fetch(`/api/destination-weather?iata=${encodeURIComponent(clean)}`);
+  const params = new URLSearchParams({ iata: clean });
+  const hasLat = coords?.lat !== null && coords?.lat !== undefined && coords?.lat !== '';
+  const hasLon = coords?.lon !== null && coords?.lon !== undefined && coords?.lon !== '';
+  if (hasLat && hasLon) {
+    const lat = Number(coords.lat);
+    const lon = Number(coords.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      params.set('lat', lat.toFixed(4));
+      params.set('lon', lon.toFixed(4));
+    }
+  }
+  const res = await fetch(`/api/destination-weather?${params.toString()}`);
   const data = await parseJsonResponse(res, 'Destination weather lookup failed');
   return data.weather || null;
 }

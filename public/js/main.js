@@ -665,34 +665,47 @@ async function ensureFreshRoute(flight) {
   }
 }
 
-async function ensureDestinationWeather(destIata) {
+async function ensureDestinationWeather(destIata, destAirport = null) {
   const code = String(destIata || '').trim().toUpperCase();
   if (!code || code === 'TBD' || !navigator.onLine) return;
+  const fallbackCoords =
+    !findAirportByCode(code) &&
+    destAirport &&
+    Number.isFinite(destAirport.lat) &&
+    Number.isFinite(destAirport.lon)
+      ? { lat: destAirport.lat, lon: destAirport.lon }
+      : null;
   const existing = state.destinationWeatherByIata[code];
   const now = Date.now();
   if (existing?.loading) return;
-  if (existing?.fetchedAtMs && now - existing.fetchedAtMs < WEATHER_TTL_MS) return;
+  const canRetryWithCoords = Boolean(fallbackCoords && !existing?.data && !existing?.withCoords);
+  if (existing?.fetchedAtMs && now - existing.fetchedAtMs < WEATHER_TTL_MS && !canRetryWithCoords) {
+    return;
+  }
 
   state.destinationWeatherByIata[code] = {
     data: existing?.data || null,
     loading: true,
     fetchedAtMs: existing?.fetchedAtMs || 0,
+    withCoords: Boolean(fallbackCoords),
   };
   if (state.activeTab === 'flights') {
     renderAll();
   }
   try {
-    const weather = await fetchDestinationWeather(code);
+    const weather = await fetchDestinationWeather(code, fallbackCoords);
     state.destinationWeatherByIata[code] = {
       data: weather || existing?.data || null,
       loading: false,
       fetchedAtMs: Date.now(),
+      withCoords: Boolean(fallbackCoords),
     };
   } catch {
     state.destinationWeatherByIata[code] = {
       data: existing?.data || null,
       loading: false,
       fetchedAtMs: Date.now() - WEATHER_TTL_MS + 60 * 1000,
+      withCoords: Boolean(fallbackCoords),
     };
   }
   if (state.activeTab === 'flights') {
@@ -855,7 +868,7 @@ function renderAll() {
     Boolean(activeDestIata) &&
     (isFlightDateWithinLiveWindow(activeFlight?.date) || Boolean(activeFlight?.arrivalIso));
   if (state.activeTab === 'flights' && shouldFetchWeather) {
-    ensureDestinationWeather(activeDestIata);
+    ensureDestinationWeather(activeDestIata, activeFlight?.destination);
   }
   if (state.activeTab === 'flights' && activeFlight) {
     ensureFreshRoute(activeFlight);

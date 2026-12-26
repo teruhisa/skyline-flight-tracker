@@ -1444,3 +1444,46 @@ test('API contract (QA-014): /api/flight-lookup with holdingShort=1 rejects stal
     }
   );
 });
+
+test('QA-018: /api/destination-weather serves SAL/GUA spokes and accepts validated lat/lon fallback for unmapped IATA', async () => {
+  await withServer(async ({ baseUrl, calls }) => {
+    // 1. Newly cataloged Central America spokes SAL and GUA return HTTP 200 without lat/lon params
+    const salRes = await fetch(`${baseUrl}/api/destination-weather?iata=SAL`);
+    assert.equal(salRes.status, 200);
+    const salJson = await salRes.json();
+    assert.equal(salJson.ok, true);
+    assert.equal(salJson.weather.iata, 'SAL');
+
+    const guaRes = await fetch(`${baseUrl}/api/destination-weather?iata=GUA`);
+    assert.equal(guaRes.status, 200);
+    const guaJson = await guaRes.json();
+    assert.equal(guaJson.ok, true);
+    assert.equal(guaJson.weather.iata, 'GUA');
+
+    // 2. Unmapped IATA without coords still returns 404
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ`)).status, 404);
+
+    // 3. Invalid fallback coords return 400
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ&lat=91&lon=0`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ&lat=13.44`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ&lat=abc&lon=-89.0`)).status, 400);
+
+    // 4. Valid fallback coords for unmapped IATA return 200 and pass coords to Open-Meteo
+    const beforeCalls = calls.length;
+    const zzzRes1 = await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ&lat=16.3168&lon=-86.5230`);
+    assert.equal(zzzRes1.status, 200);
+    const zzzJson1 = await zzzRes1.json();
+    assert.equal(zzzJson1.ok, true);
+    assert.equal(zzzJson1.weather.iata, 'ZZZ');
+    const firstWxUrl = calls.slice(beforeCalls).find((c) => c.url.includes('open-meteo.com'))?.url || '';
+    assert.ok(firstWxUrl.includes('latitude=16.3168'), `Expected lat in ${firstWxUrl}`);
+    assert.ok(firstWxUrl.includes('longitude=-86.5230'), `Expected lon in ${firstWxUrl}`);
+
+    // 5. Distinct coords for the same unmapped code never collide in cache key
+    const beforeSecond = calls.length;
+    const zzzRes2 = await fetch(`${baseUrl}/api/destination-weather?iata=ZZZ&lat=35.5494&lon=139.7798`);
+    assert.equal(zzzRes2.status, 200);
+    const secondWxUrl = calls.slice(beforeSecond).find((c) => c.url.includes('open-meteo.com'))?.url || '';
+    assert.ok(secondWxUrl.includes('latitude=35.5494'), `Expected second lat in ${secondWxUrl}`);
+  });
+});

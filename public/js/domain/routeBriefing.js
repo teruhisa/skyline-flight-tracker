@@ -171,11 +171,28 @@ export function lookupAircraftSpecs(icaoType, fallbackModel = null) {
   };
 }
 
-export function lookupAirportArrivalGuide(iata) {
+function formatRunwayLabel(runwayIds) {
+  const unique = Array.from(
+    new Set(
+      runwayIds
+        .map((id) => String(id || '').trim().toUpperCase().replace(/^RWY\s+/, ''))
+        .filter(Boolean)
+    )
+  );
+  if (!unique.length) return null;
+  return `RWY ${unique.slice(0, 2).join('/')}`;
+}
+
+export function lookupAirportArrivalGuide(iata, options = {}) {
   const code = String(iata || '').trim().toUpperCase();
   const guide = code ? AIRPORT_ARRIVAL_GUIDES[code] || null : null;
-  const runways = code ? AIRPORT_RUNWAYS[code] || [] : [];
-  const defaultRunway = runways.length ? `RWY ${runways[0].id}` : null;
+  let defaultRunway = null;
+  if (Array.isArray(options?.activeArrivalRunways)) {
+    defaultRunway = formatRunwayLabel(options.activeArrivalRunways);
+  } else {
+    const runways = code ? AIRPORT_RUNWAYS[code] || [] : [];
+    defaultRunway = runways.length ? `RWY ${runways[0].id}` : null;
+  }
   return {
     taxiEstMin: guide?.taxiEstMin ?? 10,
     transitShort: guide?.transitShort ?? 'Ground transit & rideshare at arrivals',
@@ -351,6 +368,7 @@ export function buildRouteBriefingViewModel({
   weatherLoading = false,
   destTimeZone = null,
   tempUnit = 'F',
+  activeArrivalRunways = null,
   nowMs = Date.now(),
 }) {
   if (!flight) return null;
@@ -388,7 +406,7 @@ export function buildRouteBriefingViewModel({
   ].filter(Boolean);
 
   const arrivalIso = flight.arrivalIso || flight.schedule?.arrivalTime || null;
-  const guide = lookupAirportArrivalGuide(destIata);
+  const guide = lookupAirportArrivalGuide(destIata, { activeArrivalRunways });
   const touchdownClock = formatClockInTimeZone(arrivalIso, destTimeZone);
   const gateClock = addMinutesToClock(arrivalIso, guide.taxiEstMin, destTimeZone);
   const curbClock = addMinutesToClock(

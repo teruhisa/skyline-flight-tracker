@@ -606,6 +606,45 @@ function selectFresherLiveAdsb({
   return null;
 }
 
+function resolvePrimaryArrivalRunways(
+  effectiveFlight,
+  stampedAdsb,
+  state,
+  { destIataKey, isWithinLiveWindow }
+) {
+  const primaryIataKey = String(state.primaryAirport?.iata || '').trim().toUpperCase();
+  if (!destIataKey || !primaryIataKey || destIataKey !== primaryIataKey) {
+    return null;
+  }
+  if (!isWithinLiveWindow || !state.airportActivity) {
+    return [];
+  }
+  const primaryQueues = buildRunwayQueues(
+    filterAirportActivity(state.airportActivity, {
+      commercialOnly: Boolean(state.settings?.commercialOnly),
+    }),
+    state.primaryAirport
+  );
+  const activeArrIds = primaryQueues.activeRunways?.arrivals || [];
+  const flightCodeUpper = String(effectiveFlight.flightCode || '').trim().toUpperCase();
+  const icaoCodeUpper = String(effectiveFlight.icaoCode || '').trim().toUpperCase();
+  const hexLower = String(stampedAdsb?.hex || '').trim().toLowerCase();
+  const matchedArrAc = (primaryQueues.arrivalQueue || []).find((ac) => {
+    const acIata = String(ac.iataCode || '').trim().toUpperCase();
+    const acIcao = String(ac.icaoCode || '').trim().toUpperCase();
+    const acCs = String(ac.callsign || '').trim().toUpperCase();
+    const acHex = String(ac.hex || '').trim().toLowerCase();
+    return Boolean(
+      (flightCodeUpper && (acIata === flightCodeUpper || acCs === flightCodeUpper)) ||
+        (icaoCodeUpper && (acIcao === icaoCodeUpper || acCs === icaoCodeUpper)) ||
+        (hexLower && acHex === hexLower)
+    );
+  });
+  return matchedArrAc?.runwayId && activeArrIds.includes(matchedArrAc.runwayId)
+    ? [matchedArrAc.runwayId]
+    : activeArrIds;
+}
+
 export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
   if (!flight) {
     return {
@@ -697,6 +736,10 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
   const destIataKey = (effectiveFlight.destination?.iata || effectiveFlight.destIata || '').toUpperCase();
   const destWeatherEntry = destIataKey ? state.destinationWeatherByIata?.[destIataKey] || null : null;
   const allowWeather = isWithinLiveWindow || Boolean(effectiveFlight.arrivalIso);
+  const activeArrivalRunways = resolvePrimaryArrivalRunways(effectiveFlight, stampedAdsb, state, {
+    destIataKey,
+    isWithinLiveWindow,
+  });
   const briefing = buildRouteBriefingViewModel({
     flight: stampedAdsb ? { ...effectiveFlight, liveAdsb: stampedAdsb } : effectiveFlight,
     position,
@@ -704,6 +747,7 @@ export function buildFlightDetailViewModel(flight, state, nowMs = Date.now()) {
     weatherLoading: allowWeather ? Boolean(destWeatherEntry?.loading) : false,
     destTimeZone,
     tempUnit: state.settings?.tempUnit === 'C' ? 'C' : 'F',
+    activeArrivalRunways,
     nowMs,
   });
 

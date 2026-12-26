@@ -3993,3 +3993,213 @@ test('QA-015: extended-centerline corridor filtering (5-12 NM) excludes peer met
     assert.ok(PEER_CORRIDOR_RUNWAYS[code]?.length >= 4, `Expected >=4 corridor runways for ${code}`);
   }
 });
+
+test('QA-018: ARRIVAL TIMETABLE reflects live active arrival runways for primaryAirport and AIRPORTS includes Central America/global SFO spokes', () => {
+  const sfo = findAirportByCode('SFO');
+  const lax = findAirportByCode('LAX');
+  const sal = findAirportByCode('SAL');
+  const gua = findAirportByCode('GUA');
+  const nowMs = Date.parse('2026-12-26T19:00:00Z');
+
+  // 1. Central America & global SFO nonstop spokes resolve cleanly with IANA timezones
+  const expectedSpokes = [
+    ['SAL', 'MSLP', 'America/El_Salvador'],
+    ['GUA', 'MGGT', 'America/Guatemala'],
+    ['BZE', 'MZBZ', 'America/Belize'],
+    ['MGA', 'MNMG', 'America/Managua'],
+    ['SAP', 'MHLM', 'America/Tegucigalpa'],
+    ['MTY', 'MMMY', 'America/Monterrey'],
+    ['NAN', 'NFFN', 'Pacific/Fiji'],
+    ['TLV', 'LLBG', 'Asia/Jerusalem'],
+    ['CHC', 'NZCH', 'Pacific/Auckland'],
+  ];
+  for (const [iata, icao, tz] of expectedSpokes) {
+    const byIata = findAirportByCode(iata);
+    assert.equal(byIata?.icao, icao, `Expected ${iata} -> ${icao}`);
+    assert.equal(resolveAirportTimeZone(byIata), tz, `Expected timezone ${tz} for ${iata}`);
+  }
+
+  // 2. lookupAirportArrivalGuide honors live activeArrivalRunways and omits static guesswork when []
+  assert.equal(lookupAirportArrivalGuide('SFO', { activeArrivalRunways: ['19L'] }).defaultRunway, 'RWY 19L');
+  assert.equal(
+    lookupAirportArrivalGuide('SFO', { activeArrivalRunways: ['19L', '19R', '19L'] }).defaultRunway,
+    'RWY 19L/19R'
+  );
+  assert.equal(lookupAirportArrivalGuide('SFO', { activeArrivalRunways: [] }).defaultRunway, null);
+
+  // 3. SFO Southeast Plan (ARR 19L): AA1430 arriving SFO displays RWY 19L instead of hardcoded RWY 28R
+  const aa1430 = {
+    hex: 'a0b1c2',
+    iataCode: 'AA1430',
+    icaoCode: 'AAL1430',
+    callsign: 'AAL1430',
+    airlineName: 'American Airlines',
+    isCommercial: true,
+    onGround: false,
+    phase: 'approaching',
+    lat: 37.685,
+    lon: -122.336,
+    altFt: 1600,
+    groundSpeedKt: 145,
+    verticalRateFpm: -720,
+    headingDeg: 204,
+    distanceNm: 3.4,
+    updatedAt: '2026-12-26T18:59:55Z',
+  };
+  const f91447 = {
+    hex: 'd3e4f5',
+    iataCode: 'F91447',
+    icaoCode: 'FFT1447',
+    callsign: 'FFT1447',
+    airlineName: 'Frontier Airlines',
+    isCommercial: true,
+    onGround: false,
+    phase: 'approaching',
+    lat: 37.698,
+    lon: -122.329,
+    altFt: 1950,
+    groundSpeedKt: 150,
+    verticalRateFpm: -750,
+    headingDeg: 204,
+    distanceNm: 4.1,
+    updatedAt: '2026-12-26T18:59:55Z',
+  };
+  const sePlanState = {
+    primaryAirport: sfo,
+    airportUpdatedAt: '2026-12-26T18:59:55Z',
+    settings: { commercialOnly: true },
+    airportActivity: {
+      takingOff: [],
+      taxiing: [],
+      approaching: [aa1430, f91447],
+      ground: [],
+      overflight: [],
+    },
+  };
+  const seVm = buildFlightDetailViewModel(
+    {
+      id: 'preview_AA1430_2026-12-26',
+      flightCode: 'AA1430',
+      icaoCode: 'AAL1430',
+      date: '2026-12-26',
+      origin: lax,
+      destination: sfo,
+      liveAdsb: aa1430,
+    },
+    sePlanState,
+    nowMs
+  );
+  assert.equal(seVm.briefing.headerMeta, 'RWY 19L · NORMAL OPS');
+
+  // Dual SE Plan approaches (19L & 19R): non-matched saved SFO arrival shows RWY 19L/19R (never 28R),
+  // and F91447 specifically assigned to 19R shows RWY 19R
+  const f91447On19R = {
+    ...f91447,
+    lat: 37.685,
+    lon: -122.341,
+  };
+  const dualState = {
+    ...sePlanState,
+    airportActivity: {
+      takingOff: [],
+      taxiing: [],
+      approaching: [aa1430, f91447On19R],
+      ground: [],
+      overflight: [],
+    },
+  };
+  const dualSeVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_UA200_2026-12-26',
+      flightCode: 'UA200',
+      icaoCode: 'UAL200',
+      date: '2026-12-26',
+      origin: lax,
+      destination: sfo,
+    },
+    dualState,
+    nowMs
+  );
+  assert.equal(dualSeVm.briefing.headerMeta.includes('28R'), false);
+  assert.equal(dualSeVm.briefing.headerMeta, 'RWY 19L/19R · NORMAL OPS');
+
+  const f91447Vm = buildFlightDetailViewModel(
+    {
+      id: 'preview_F91447_2026-12-26',
+      flightCode: 'F91447',
+      icaoCode: 'FFT1447',
+      date: '2026-12-26',
+      origin: lax,
+      destination: sfo,
+      liveAdsb: f91447On19R,
+    },
+    dualState,
+    nowMs
+  );
+  assert.equal(f91447Vm.briefing.headerMeta, 'RWY 19R · NORMAL OPS');
+
+  // When primaryAirport matches SFO but no live radar arrivals are present, omit static RWY 28R guesswork
+  const noRadarVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_AA1430_2026-12-26',
+      flightCode: 'AA1430',
+      date: '2026-12-26',
+      origin: lax,
+      destination: sfo,
+    },
+    { primaryAirport: sfo, airportActivity: null, settings: {} },
+    nowMs
+  );
+  assert.equal(noRadarVm.briefing.headerMeta, 'NORMAL OPS');
+
+  // Empty live radar arrivals also omits static RWY 28R guesswork
+  const emptyRadarVm = buildFlightDetailViewModel(
+    {
+      id: 'flt_AA1430_2026-12-26',
+      flightCode: 'AA1430',
+      date: '2026-12-26',
+      origin: lax,
+      destination: sfo,
+    },
+    {
+      primaryAirport: sfo,
+      airportActivity: { takingOff: [], taxiing: [], approaching: [], ground: [], overflight: [] },
+      settings: {},
+    },
+    nowMs
+  );
+  assert.equal(emptyRadarVm.briefing.headerMeta, 'NORMAL OPS');
+
+  // International departure TA561 (SFO -> SAL) resolves SAL timezone and does not display SFO runway
+  const ta561Vm = buildFlightDetailViewModel(
+    {
+      id: 'preview_TA561_2026-12-26',
+      flightCode: 'TA561',
+      icaoCode: 'TAI561',
+      date: '2026-12-26',
+      origin: sfo,
+      destination: sal,
+    },
+    sePlanState,
+    nowMs
+  );
+  assert.equal(ta561Vm.route.destIata, 'SAL');
+  assert.equal(ta561Vm.route.destTimeZone, 'America/El_Salvador');
+  assert.equal(ta561Vm.briefing.headerMeta, 'NORMAL OPS');
+
+  // GUA airport record resolves cleanly for TA504 (SFO -> GUA)
+  const ta504Vm = buildFlightDetailViewModel(
+    {
+      id: 'preview_TA504_2026-12-26',
+      flightCode: 'TA504',
+      icaoCode: 'TAI504',
+      date: '2026-12-26',
+      origin: sfo,
+      destination: gua,
+    },
+    sePlanState,
+    nowMs
+  );
+  assert.equal(ta504Vm.route.destIata, 'GUA');
+  assert.equal(ta504Vm.route.destTimeZone, 'America/Guatemala');
+});

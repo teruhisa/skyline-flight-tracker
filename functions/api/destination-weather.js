@@ -95,6 +95,32 @@ export function normalizeOpenMeteoPayload(raw, airport) {
   };
 }
 
+function parseFallbackCoords(searchParams) {
+  const rawLat = searchParams.get('lat');
+  const rawLon = searchParams.get('lon');
+  if (rawLat === null && rawLon === null) {
+    return { supplied: false, valid: false };
+  }
+  const latStr = String(rawLat ?? '').trim();
+  const lonStr = String(rawLon ?? '').trim();
+  if (!latStr || !lonStr) {
+    return { supplied: true, valid: false };
+  }
+  const lat = Number(latStr);
+  const lon = Number(lonStr);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
+    return { supplied: true, valid: false };
+  }
+  return { supplied: true, valid: true, lat, lon };
+}
+
 export async function onRequestGet(context) {
   const { cors, rejected } = rejectIfDisallowedOrigin(context.request, context.env, {
     methods: 'GET, OPTIONS',
@@ -107,14 +133,26 @@ export async function onRequestGet(context) {
     return jsonResponse({ error: 'Valid airport IATA/ICAO code is required.' }, 400, {}, cors);
   }
 
-  const airport = findAirportByCode(iataParam);
+  const staticAirport = findAirportByCode(iataParam);
+  let airport = staticAirport;
   if (!airport) {
-    return jsonResponse({ error: `Unknown airport code: ${iataParam}` }, 404, {}, cors);
+    const coords = parseFallbackCoords(url.searchParams);
+    if (coords.supplied && !coords.valid) {
+      return jsonResponse({ error: 'Valid lat/lon coordinates are required.' }, 400, {}, cors);
+    }
+    if (coords.valid) {
+      airport = { iata: iataParam, lat: coords.lat, lon: coords.lon };
+    } else {
+      return jsonResponse({ error: `Unknown airport code: ${iataParam}` }, 404, {}, cors);
+    }
   }
 
   const edgeCache = getEdgeCache(context.env);
+  const cacheQuery = staticAirport
+    ? `iata=${encodeURIComponent(airport.iata)}`
+    : `iata=${encodeURIComponent(airport.iata)}&lat=${airport.lat.toFixed(2)}&lon=${airport.lon.toFixed(2)}`;
   const canonicalCacheReq = new Request(
-    `${url.origin}/__cache/v1/destination-weather?iata=${encodeURIComponent(airport.iata)}`
+    `${url.origin}/__cache/v1/destination-weather?${cacheQuery}`
   );
   const cachedRes = await matchEdgeCache(edgeCache, canonicalCacheReq);
   if (cachedRes) {

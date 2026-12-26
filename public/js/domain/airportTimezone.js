@@ -44,6 +44,8 @@ const IATA_TIMEZONE = Object.freeze({
   YVR: 'America/Vancouver', YYZ: 'America/Toronto', YUL: 'America/Toronto',
   YYC: 'America/Edmonton', YEG: 'America/Edmonton', YOW: 'America/Toronto',
   SJO: 'America/Costa_Rica', LIR: 'America/Costa_Rica', MBJ: 'America/Jamaica',
+  SAL: 'America/El_Salvador', GUA: 'America/Guatemala', BZE: 'America/Belize',
+  MGA: 'America/Managua', SAP: 'America/Tegucigalpa', MTY: 'America/Monterrey',
   NAS: 'America/Nassau', PUJ: 'America/Santo_Domingo',
   MEX: 'America/Mexico_City', CUN: 'America/Cancun',
   SJD: 'America/Mazatlan', PVR: 'America/Mexico_City', GDL: 'America/Mexico_City',
@@ -59,7 +61,7 @@ const IATA_TIMEZONE = Object.freeze({
   PEK: 'Asia/Shanghai', PVG: 'Asia/Shanghai', CAN: 'Asia/Shanghai',
   DEL: 'Asia/Kolkata', BOM: 'Asia/Kolkata', BLR: 'Asia/Kolkata',
   SYD: 'Australia/Sydney', MEL: 'Australia/Melbourne', BNE: 'Australia/Brisbane',
-  AKL: 'Pacific/Auckland', PPT: 'Pacific/Tahiti',
+  AKL: 'Pacific/Auckland', CHC: 'Pacific/Auckland', NAN: 'Pacific/Fiji', PPT: 'Pacific/Tahiti',
   // Europe & Middle East
   LHR: 'Europe/London', LGW: 'Europe/London', MAN: 'Europe/London', EDI: 'Europe/London',
   DUB: 'Europe/Dublin', CDG: 'Europe/Paris', ORY: 'Europe/Paris', AMS: 'Europe/Amsterdam',
@@ -69,7 +71,7 @@ const IATA_TIMEZONE = Object.freeze({
   FCO: 'Europe/Rome', MXP: 'Europe/Rome', CPH: 'Europe/Copenhagen',
   ARN: 'Europe/Stockholm', OSL: 'Europe/Oslo', HEL: 'Europe/Helsinki',
   KEF: 'Atlantic/Reykjavik', ATH: 'Europe/Athens', IST: 'Europe/Istanbul',
-  DXB: 'Asia/Dubai', DOH: 'Asia/Qatar', AUH: 'Asia/Dubai',
+  DXB: 'Asia/Dubai', DOH: 'Asia/Qatar', AUH: 'Asia/Dubai', TLV: 'Asia/Jerusalem',
 });
 
 export function resolveAirportTimeZone(airport) {
