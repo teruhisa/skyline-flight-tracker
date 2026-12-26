@@ -5,6 +5,7 @@ import { AIRPORTS } from '../public/js/data/airports.js';
 import { AIRLINES } from '../public/js/data/airlines.js';
 import { AIRPORT_RUNWAYS } from '../public/js/data/runways.js';
 import {
+  angularDiffDeg,
   greatCirclePath,
   haversineKm,
   initialBearingDeg,
@@ -3444,4 +3445,172 @@ test('QA-012: resolve ICAO BCS3/BCS1 A220 specs (AC761), normalize Avianca El Sa
   const taiIcon = renderAirlineIconSvg('TAI560');
   assert.ok(taiIcon.includes('>TA<'));
   assert.ok(taiIcon.includes('Avianca El Salvador'));
+});
+
+test('QA-013: SFO 10L/10R takeoff rolls classify as DEP, empty-DEP/ARR fallbacks exclude opposing headings across hubs, and taxiing avoids active arrival-only runways', () => {
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const jfk = findAirportByCode('JFK');
+  const ewr = findAirportByCode('EWR');
+  const ord = findAirportByCode('ORD');
+  const sea = findAirportByCode('SEA');
+  const sjc = findAirportByCode('SJC');
+  const cdg = findAirportByCode('CDG');
+
+  const assertCoherentRunwayIds = (airport, depIds, arrIds, label) => {
+    const rwys = AIRPORT_RUNWAYS[airport.iata] || [];
+    const byId = new Map(rwys.map((r) => [r.id, r]));
+    const allIds = [...depIds, ...arrIds];
+    const headings = allIds
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .map((r) => ({ id: r.id, hdg: initialBearingDeg(r.threshLat, r.threshLon, r.endLat, r.endLon) }));
+    for (let i = 0; i < headings.length; i += 1) {
+      for (let j = i + 1; j < headings.length; j += 1) {
+        const diff = angularDiffDeg(headings[i].hdg, headings[j].hdg);
+        assert.ok(
+          diff < 135,
+          `${label}: opposing runways ${headings[i].id} (${Math.round(headings[i].hdg)}°) and ${headings[j].id} (${Math.round(headings[j].hdg)}°) diff=${Math.round(diff)}°`
+        );
+      }
+    }
+  };
+
+  // 1. Live SFO Southeast Plan repro: DL335 accelerating past 75 kt on RWY 10L (0 ft, 0.1 nm, heading toward SFO center)
+  //    plus a second departure rolling on RWY 10R (120 ft, 130 kt, 0 fpm), and AS634 on genuine 19L short final.
+  const seRollClassified = classifyAirportAircraft(
+    [
+      { hex: 'dl335', flight: 'DAL335  ', lat: 37.6213, lon: -122.3755, alt_baro: 0, baro_rate: 0, gs: 95, track: 118, t: 'B739', category: 'A3' },
+      { hex: 'ua10r', flight: 'UAL1010 ', lat: 37.6210, lon: -122.3806, alt_baro: 120, baro_rate: 0, gs: 130, track: 118, t: 'B738', category: 'A3' },
+      { hex: 'as634', flight: 'ASA634  ', lat: 37.665, lon: -122.345, alt_baro: 375, baro_rate: -700, gs: 138, track: 204, t: 'B39M', category: 'A3' },
+      // Taxiing UA999 near 19L/19R threshold must NOT be assigned arrival-only 19L or 19R
+      { hex: 'ua999', flight: 'UAL999  ', lat: 37.6305, lon: -122.3680, alt_baro: 'ground', baro_rate: 0, gs: 9, true_heading: 204, t: 'B739', category: 'A3' },
+    ],
+    sfo
+  );
+  assert.deepEqual(
+    seRollClassified.takingOff.map((a) => a.hex).sort(),
+    ['dl335', 'ua10r']
+  );
+  assert.deepEqual(
+    seRollClassified.approaching.map((a) => a.hex),
+    ['as634']
+  );
+
+  const seRollQ = buildRunwayQueues(seRollClassified, sfo);
+  assert.deepEqual(seRollQ.activeRunways.arrivals, ['19L']);
+  assert.ok(seRollQ.activeRunways.departures.includes('10L'));
+  assert.ok(seRollQ.activeRunways.departures.includes('10R'));
+  assert.equal(seRollQ.activeRunways.departures.includes('01R'), false);
+  assert.equal(seRollQ.activeRunways.departures.includes('01L'), false);
+  assert.equal(seRollQ.arrivalQueue.length, 1);
+  assert.equal(seRollQ.arrivalQueue[0].hex, 'as634');
+  assert.equal(seRollQ.arrivalQueue[0].queueLabel, 'FINAL #1');
+  assert.equal(seRollQ.arrivalQueue[0].runwayId, '19L');
+
+  const ua999 = seRollQ.departureQueue.find((a) => a.hex === 'ua999');
+  assert.ok(
+    ['10L', '10R'].includes(ua999?.runwayId),
+    `Expected taxiing UA999 on 10L/10R under SE Plan, got ${ua999?.runwayId}`
+  );
+  assertCoherentRunwayIds(sfo, seRollQ.activeRunways.departures, seRollQ.activeRunways.arrivals, 'SFO SE Plan');
+
+  // 2. Boundary checks for high-speed surface roll (<=150 ft, >=75 kt):
+  //    - Known arrival rollout (0 fpm) -> ground (isArrivingTaxi: true), never takingOff/approaching
+  //    - Short final arrival (-700 fpm) -> approaching
+  //    - Climbing turnaround with stale arrIata (+300 fpm) -> takingOff
+  //    - Ground vehicle / TIS-B synthetic track -> never takingOff
+  //    - Takeoff roll at exact 75 kt boundary, 150 ft, 0 fpm -> takingOff
+  const boundaryClassified = classifyAirportAircraft(
+    [
+      { hex: 'arrRoll', flight: 'UAL200  ', lat: 37.6213, lon: -122.3755, alt_baro: 0, baro_rate: 0, gs: 105, track: 118, arrIata: 'SFO', depIata: 'LAX', category: 'A3' },
+      { hex: 'shortFin', flight: 'SWA2936 ', lat: 37.611, lon: -122.349, alt_baro: -150, baro_rate: -700, gs: 138, track: 284, category: 'A3' },
+      { hex: 'climbTurn', flight: 'DAL400  ', lat: 37.6213, lon: -122.3755, alt_baro: 100, baro_rate: 300, gs: 140, track: 118, arrIata: 'SFO', category: 'A3' },
+      { hex: 'vehFast', flight: 'R92     ', lat: 37.6213, lon: -122.3755, alt_baro: 0, baro_rate: 0, gs: 90, track: 118, category: 'C1' },
+      { hex: 'roll75', flight: 'ASA335  ', lat: 37.6245, lon: -122.3830, alt_baro: 150, baro_rate: 0, gs: 75, track: 118, category: 'A3' },
+    ],
+    sfo
+  );
+  assert.deepEqual(boundaryClassified.takingOff.map((a) => a.hex).sort(), ['climbturn', 'roll75']);
+  assert.deepEqual(boundaryClassified.approaching.map((a) => a.hex), ['shortfin']);
+  const arrRoll = boundaryClassified.ground.find((a) => a.hex === 'arrroll');
+  assert.equal(arrRoll?.isArrivingTaxi, true);
+  assert.equal(boundaryClassified.takingOff.some((a) => a.hex === 'vehfast'), false);
+
+  // 3. Empty activeDepIds on SFO SE Plan (ARR 19L only): NEVER falls back to opposing 01R/01L,
+  //    and taxiing UA999 near 19L threshold still avoids arrival-only 19L/19R and opposing 01L/01R.
+  const sfoSeEmptyDep = classifyAirportAircraft(
+    [
+      { hex: 'as634', flight: 'ASA634  ', lat: 37.665, lon: -122.345, alt_baro: 375, baro_rate: -700, gs: 138, track: 204, t: 'B39M', category: 'A3' },
+      { hex: 'ua999', flight: 'UAL999  ', lat: 37.6305, lon: -122.3680, alt_baro: 'ground', baro_rate: 0, gs: 9, true_heading: 204, t: 'B739', category: 'A3' },
+    ],
+    sfo
+  );
+  const sfoSeEmptyDepQ = buildRunwayQueues(sfoSeEmptyDep, sfo);
+  assert.deepEqual(sfoSeEmptyDepQ.activeRunways.arrivals, ['19L']);
+  assert.deepEqual(sfoSeEmptyDepQ.activeRunways.departures, []);
+  const emptyDepUa999Rwy = sfoSeEmptyDepQ.departureQueue[0]?.runwayId;
+  assert.ok(emptyDepUa999Rwy);
+  assert.equal(['19L', '19R', '01L', '01R'].includes(emptyDepUa999Rwy), false);
+
+  // 4. Reviewer note: HND empty activeDepIds while ARR 34R active must NOT fall back to opposing 16R
+  const hndNorthArrOnly = classifyAirportAircraft(
+    [
+      { hex: 'nh34r', flight: 'ANA200  ', lat: 35.515, lon: 139.810, alt_baro: 900, baro_rate: -700, gs: 145, track: 341, t: 'B789', category: 'A5' },
+    ],
+    hnd
+  );
+  const hndNorthQ = buildRunwayQueues(hndNorthArrOnly, hnd);
+  assert.deepEqual(hndNorthQ.activeRunways.arrivals, ['34R']);
+  assert.deepEqual(hndNorthQ.activeRunways.departures, ['05']);
+  assert.equal(hndNorthQ.activeRunways.departures.includes('16R'), false);
+  assertCoherentRunwayIds(hnd, hndNorthQ.activeRunways.departures, hndNorthQ.activeRunways.arrivals, 'HND North ArrOnly');
+
+  // 5. JFK opposing fallback checks (empty DEP with ARR 04R excludes 22R; empty ARR with DEP 22R excludes 04R)
+  const jfkArr04R = classifyAirportAircraft(
+    [{ hex: 'jfka', flight: 'JBU100  ', lat: 40.600, lon: -73.799, alt_baro: 1000, baro_rate: -700, gs: 145, track: 32, t: 'A321', category: 'A3' }],
+    jfk
+  );
+  const jfkArrQ = buildRunwayQueues(jfkArr04R, jfk);
+  assert.deepEqual(jfkArrQ.activeRunways.arrivals, ['04R']);
+  assert.equal(jfkArrQ.activeRunways.departures.includes('22R'), false);
+  assertCoherentRunwayIds(jfk, jfkArrQ.activeRunways.departures, jfkArrQ.activeRunways.arrivals, 'JFK ARR 04R');
+
+  const jfkDep22R = classifyAirportAircraft(
+    [{ hex: 'jfkd', flight: 'DAL200  ', lat: 40.618, lon: -73.808, alt_baro: 1200, baro_rate: 2200, gs: 180, track: 212, t: 'B763', category: 'A5' }],
+    jfk
+  );
+  const jfkDepQ = buildRunwayQueues(jfkDep22R, jfk);
+  assert.deepEqual(jfkDepQ.activeRunways.departures, ['22R']);
+  assert.equal(jfkDepQ.activeRunways.arrivals.includes('04R'), false);
+  assertCoherentRunwayIds(jfk, jfkDepQ.activeRunways.departures, jfkDepQ.activeRunways.arrivals, 'JFK DEP 22R');
+
+  // 6. Completely empty traffic across HND, EWR, ORD, SEA never emits mutually opposing fallback pairs; CDG returns []
+  const emptyActivity = { takingOff: [], taxiing: [], ground: [], approaching: [], overflight: [] };
+  for (const hub of [sfo, hnd, jfk, ewr, ord, sea, cdg]) {
+    const emptyQ = buildRunwayQueues(emptyActivity, hub);
+    assertCoherentRunwayIds(hub, emptyQ.activeRunways.departures, emptyQ.activeRunways.arrivals, `${hub.iata} empty`);
+  }
+  const cdgQ = buildRunwayQueues(emptyActivity, cdg);
+  assert.deepEqual(cdgQ.activeRunways, { departures: [], arrivals: [] });
+
+  // 7. Single-axis parallel airport (SJC) still assigns taxiing departures when only 30L is active for arrivals
+  const sjcArrOnly = classifyAirportAircraft(
+    [
+      { hex: 'sjca', flight: 'SWA10   ', lat: 37.330, lon: -121.890, alt_baro: 900, baro_rate: -700, gs: 140, track: 316, t: 'B738', category: 'A3' },
+      { hex: 'sjct', flight: 'SWA20   ', lat: 37.352, lon: -121.916, alt_baro: 'ground', baro_rate: 0, gs: 10, true_heading: 316, t: 'B738', category: 'A3' },
+    ],
+    sjc
+  );
+  const sjcQ = buildRunwayQueues(sjcArrOnly, sjc);
+  assert.ok(['30L', '30R'].includes(sjcQ.departureQueue[0]?.runwayId));
+
+  // 8. SFO 19L/19R have role 'arrival' so taxiing departures never get routed onto them while 28R/28L remain 'both'
+  const sfoById = new Map(AIRPORT_RUNWAYS.SFO.map((r) => [r.id, r]));
+  assert.equal(sfoById.get('19L')?.role, 'arrival');
+  assert.equal(sfoById.get('19R')?.role, 'arrival');
+  assert.equal(sfoById.get('28R')?.role, 'both');
+  assert.equal(sfoById.get('28L')?.role, 'both');
+  assert.equal(sfoById.get('10L')?.role, 'both');
+  assert.equal(sfoById.get('10R')?.role, 'both');
 });

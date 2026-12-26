@@ -11,9 +11,9 @@ export const AIRPORT_RUNWAYS = Object.freeze({
     { id: '28L', headingDeg: 284, threshLat: 37.6116, threshLon: -122.3583, endLat: 37.6266, endLon: -122.3938, role: 'both' },
     { id: '10R', headingDeg: 104, threshLat: 37.6266, threshLon: -122.3938, endLat: 37.6116, endLon: -122.3583, role: 'both' },
     { id: '01R', headingDeg: 14, threshLat: 37.6097, threshLon: -122.3765, endLat: 37.6311, endLon: -122.3646, role: 'departure' },
-    { id: '19L', headingDeg: 194, threshLat: 37.6311, threshLon: -122.3646, endLat: 37.6097, endLon: -122.3765, role: 'both' },
+    { id: '19L', headingDeg: 194, threshLat: 37.6311, threshLon: -122.3646, endLat: 37.6097, endLon: -122.3765, role: 'arrival' },
     { id: '01L', headingDeg: 14, threshLat: 37.6122, threshLon: -122.3788, endLat: 37.6312, endLon: -122.3682, role: 'departure' },
-    { id: '19R', headingDeg: 194, threshLat: 37.6312, threshLon: -122.3682, endLat: 37.6122, endLon: -122.3788, role: 'both' },
+    { id: '19R', headingDeg: 194, threshLat: 37.6312, threshLon: -122.3682, endLat: 37.6122, endLon: -122.3788, role: 'arrival' },
   ],
   SJC: [
     { id: '30L', headingDeg: 306, threshLat: 37.3515, threshLon: -121.9154, endLat: 37.3729, endLon: -121.9410, role: 'both' },

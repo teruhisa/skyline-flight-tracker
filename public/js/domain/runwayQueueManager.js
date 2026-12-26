@@ -87,10 +87,32 @@ function isOpposingHeadings(headingDeg, flowHeadings) {
   );
 }
 
+function getRunwayHeadings(runways, ids = []) {
+  if (!ids.length) return [];
+  const idSet = new Set(ids);
+  return runways.filter((r) => idSet.has(r.id)).map((r) => getRunwayTrueHeading(r));
+}
+
 function getFlowHeadings(runways, activeDepIds = [], activeArrIds = []) {
-  if (!activeDepIds.length && !activeArrIds.length) return [];
-  const activeSet = new Set([...activeDepIds, ...activeArrIds]);
-  return runways.filter((r) => activeSet.has(r.id)).map((r) => getRunwayTrueHeading(r));
+  return getRunwayHeadings(runways, [...activeDepIds, ...activeArrIds]);
+}
+
+/**
+ * Selects up to two fallback runways for a given role while rejecting any runway
+ * that opposes active or already-selected fallback headings.
+ */
+function selectFallbackRunways(runways, role, anchorHeadings = []) {
+  const acceptedIds = [];
+  const acceptedHeadings = [...anchorHeadings];
+  for (const rwy of runways) {
+    if (rwy.role !== role) continue;
+    const hdg = getRunwayTrueHeading(rwy);
+    if (isOpposingHeadings(hdg, acceptedHeadings)) continue;
+    acceptedIds.push(rwy.id);
+    acceptedHeadings.push(hdg);
+    if (acceptedIds.length >= 2) break;
+  }
+  return acceptedIds;
 }
 
 function scoreRunwayForAirborne(ac, runway, isApproach) {
@@ -260,7 +282,7 @@ export function assignRunwayForAircraft(
 
   // For taxiing aircraft: consider all departure/both runways NOT opposing the active airfield flow
   // (e.g., at SFO under West Plan with 01R/01L & 28R/28L active, allow 28R/28L departures alongside 01R/01L
-  // while excluding opposing 10L/10R/19L/19R).
+  // while excluding opposing 10L/10R/19L/19R and arrival-only runways such as SFO 19L/19R).
   const depCapable = runways.filter((r) => r.role === 'departure' || r.role === 'both');
   const flowFiltered = depCapable.filter((r) => !isOpposingHeadings(getRunwayTrueHeading(r), activeFlowHeadings));
   const pool = flowFiltered.length ? flowFiltered : depCapable.length ? depCapable : runways;
@@ -415,9 +437,8 @@ export function buildRunwayQueues(classifiedActivity, airport) {
 
   const activeDepSet = new Set(activeDepIds);
   const activeArrSet = new Set(activeArrIds);
-  const activeArrHeadings = runways
-    .filter((r) => activeArrSet.has(r.id))
-    .map((r) => getRunwayTrueHeading(r));
+  const activeArrHeadings = getRunwayHeadings(runways, activeArrIds);
+  const activeDepHeadings = getRunwayHeadings(runways, activeDepIds);
   const isArrivalCorridorRunway = (r) =>
     activeArrSet.has(r.id) ||
     r.role === 'arrival' ||
@@ -537,10 +558,20 @@ export function buildRunwayQueues(classifiedActivity, airport) {
   for (const ac of departureQueue) ensureRwy(ac.runwayId).departures.push(ac);
   for (const ac of arrivalQueue) ensureRwy(ac.runwayId).arrivals.push(ac);
 
+  const fallbackDepIds = activeDepIds.length
+    ? activeDepIds
+    : selectFallbackRunways(runways, 'departure', activeArrHeadings);
+  const fallbackArrAnchorHeadings = activeDepHeadings.length
+    ? activeDepHeadings
+    : getRunwayHeadings(runways, fallbackDepIds);
+  const fallbackArrIds = activeArrIds.length
+    ? activeArrIds
+    : selectFallbackRunways(runways, 'arrival', fallbackArrAnchorHeadings);
+
   return {
     activeRunways: {
-      departures: activeDepIds.length ? activeDepIds : runways.filter((r) => r.role === 'departure').map((r) => r.id).slice(0, 2),
-      arrivals: activeArrIds.length ? activeArrIds : runways.filter((r) => r.role === 'arrival').map((r) => r.id).slice(0, 2),
+      departures: fallbackDepIds,
+      arrivals: fallbackArrIds,
     },
     departureQueue,
     arrivalQueue,

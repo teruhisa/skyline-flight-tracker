@@ -236,6 +236,15 @@ export function classifyAirportAircraft(aircraftList, airport) {
 
     const isSurfaceAltitude =
       ac.onGround || (ac.altFt !== null && ac.altFt <= 150 && (ac.groundSpeedKt ?? 0) < 75);
+    const isHighSpeedSurfaceRoll =
+      !ac.onGround &&
+      ac.altFt !== null &&
+      ac.altFt <= 150 &&
+      (ac.groundSpeedKt ?? 0) >= 75 &&
+      distanceNm <= MAX_AIRFIELD_SURFACE_NM &&
+      !ac.isNonAircraftTrack &&
+      !ac.isGroundVehicle &&
+      !belongsToPeerAirport(ac, distanceNm, 'surface');
 
     if (isSurfaceAltitude) {
       // Ignore ground/taxiing traffic at neighboring metro airports (e.g. OAK/SJC when viewing SFO)
@@ -257,12 +266,22 @@ export function classifyAirportAircraft(aircraftList, airport) {
         phase = 'ground';
       }
     } else if (
+      isHighSpeedSurfaceRoll &&
+      isKnownArrivalByRoute &&
+      ac.verticalRateFpm >= 0 &&
+      ac.verticalRateFpm < 250
+    ) {
+      // Known arrival rolling out past 75 kt with barometric alt still <= 150 ft stays in ground/TAXI IN
+      phase = 'ground';
+      isArrivingTaxi = true;
+    } else if (
       distanceNm <= 22 &&
       ac.altFt !== null &&
       ac.altFt <= 16000 &&
       !isOtherAirportDeparture &&
       !belongsToPeerAirport(ac, distanceNm, 'taking_off') &&
       (ac.verticalRateFpm >= 250 ||
+        (isHighSpeedSurfaceRoll && !isKnownArrivalByRoute && ac.verticalRateFpm >= 0) ||
         (ac.altFt <= 3500 && (ac.groundSpeedKt ?? 0) >= 95 && headingAway && ac.verticalRateFpm >= 0))
     ) {
       phase = 'taking_off';
