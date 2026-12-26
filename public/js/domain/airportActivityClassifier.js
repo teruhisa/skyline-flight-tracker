@@ -145,8 +145,9 @@ function matchRunwayCorridor(ac, runways, mode, maxAlongNm = PEER_CORRIDOR_MAX_N
 function isDistantPeerTraffic(ac, distanceNm, mode, peerAirports, primaryProtected, airport) {
   const maxAltFt =
     mode === 'taking_off' ? PEER_DISTANT_TAKEOFF_MAX_ALT_FT : PEER_DISTANT_APPROACH_MAX_ALT_FT;
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
   if (
-    (ac.altFt ?? 99999) > maxAltFt ||
+    (altAglFt ?? 99999) > maxAltFt ||
     distanceNm < PEER_DISTANT_PRIMARY_MIN_NM ||
     primaryProtected ||
     ac.headingDeg === null ||
@@ -161,7 +162,8 @@ function isDistantPeerTraffic(ac, distanceNm, mode, peerAirports, primaryProtect
   return peerAirports.some((peer) => {
     const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
     // Reject physically impossible peer climbs (e.g. an 8,200 ft LGA departure passing 2.8 nm above TEB)
-    if (mode === 'taking_off' && peerDistNm < (ac.altFt ?? 0) / PEER_MAX_CLIMB_FT_PER_NM) {
+    const peerAltAglFt = getAltitudeAglFt(ac.altFt, peer) ?? 0;
+    if (mode === 'taking_off' && peerDistNm < peerAltAglFt / PEER_MAX_CLIMB_FT_PER_NM) {
       return false;
     }
     if (matchRunwayCorridor(ac, peer.runways, mode)) return true;
@@ -194,7 +196,8 @@ function isPeerAirportTraffic(ac, distanceNm, mode, peerAirports, primaryRunways
 
   const primaryMatch = matchRunwayCorridor(ac, primaryRunways, mode);
   const maxAltFt = mode === 'taking_off' ? PEER_TAKEOFF_MAX_ALT_FT : PEER_APPROACH_MAX_ALT_FT;
-  if ((ac.altFt ?? 99999) <= maxAltFt) {
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+  if ((altAglFt ?? 99999) <= maxAltFt) {
     for (const peer of peerAirports) {
       const peerDistNm = haversineNm(peer.lat, peer.lon, ac.lat, ac.lon);
       const peerMatch = matchRunwayCorridor(ac, peer.runways, mode);
@@ -280,6 +283,18 @@ function toFiniteNum(val) {
 export function clampAltitudeFt(altFt) {
   const n = toFiniteNum(altFt);
   return n !== null ? Math.max(0, Math.round(n)) : null;
+}
+
+/**
+ * Converts a barometric/geometric MSL altitude (ft) to height above airport elevation (AGL).
+ * Accepts either an airport object (`{ elevationFt }`) or a numeric elevation in feet.
+ */
+export function getAltitudeAglFt(altFt, airport = null) {
+  const n = toFiniteNum(altFt);
+  if (n === null) return null;
+  const rawElev = typeof airport === 'number' ? airport : airport?.elevationFt;
+  const elev = toFiniteNum(rawElev);
+  return Math.max(0, n - (elev !== null ? elev : 0));
 }
 
 /**
@@ -416,12 +431,13 @@ export function classifyAirportAircraft(aircraftList, airport) {
     );
     let isArrivingTaxi = false;
 
+    const altAglFt = getAltitudeAglFt(ac.altFt, airport);
     const isSurfaceAltitude =
-      ac.onGround || (ac.altFt !== null && ac.altFt <= 150 && (ac.groundSpeedKt ?? 0) < 75);
+      ac.onGround || (altAglFt !== null && altAglFt <= 150 && (ac.groundSpeedKt ?? 0) < 75);
     const isHighSpeedSurfaceRoll =
       !ac.onGround &&
-      ac.altFt !== null &&
-      ac.altFt <= 150 &&
+      altAglFt !== null &&
+      altAglFt <= 150 &&
       (ac.groundSpeedKt ?? 0) >= 75 &&
       distanceNm <= MAX_AIRFIELD_SURFACE_NM &&
       !ac.isNonAircraftTrack &&
@@ -453,27 +469,27 @@ export function classifyAirportAircraft(aircraftList, airport) {
       ac.verticalRateFpm >= 0 &&
       ac.verticalRateFpm < 250
     ) {
-      // Known arrival rolling out past 75 kt with barometric alt still <= 150 ft stays in ground/TAXI IN
+      // Known arrival rolling out past 75 kt with altitude still <= 150 ft AGL stays in ground/TAXI IN
       phase = 'ground';
       isArrivingTaxi = true;
     } else if (
       distanceNm <= 22 &&
-      ac.altFt !== null &&
-      ac.altFt <= 16000 &&
+      altAglFt !== null &&
+      altAglFt <= 16000 &&
       !isOtherAirportDeparture &&
       (ac.verticalRateFpm >= 250 ||
         (isHighSpeedSurfaceRoll && !isKnownArrivalByRoute && ac.verticalRateFpm >= 0) ||
-        (ac.altFt <= 3500 && (ac.groundSpeedKt ?? 0) >= 95 && headingAway && ac.verticalRateFpm >= 0))
+        (altAglFt <= 3500 && (ac.groundSpeedKt ?? 0) >= 95 && headingAway && ac.verticalRateFpm >= 0))
     ) {
       // Prevent peer-airport climbs aimed toward the primary hub (e.g. SJC 30L -> SFO) from falling through into approaching.
       phase = belongsToPeerAirport(ac, distanceNm, 'taking_off') ? 'overflight' : 'taking_off';
     } else if (
       distanceNm <= 24 &&
-      ac.altFt !== null &&
-      ac.altFt <= 13000 &&
+      altAglFt !== null &&
+      altAglFt <= 13000 &&
       !isOtherAirportArrival &&
       !belongsToPeerAirport(ac, distanceNm, 'approaching') &&
-      (ac.verticalRateFpm <= -250 || (ac.altFt <= 4000 && headingToward))
+      (ac.verticalRateFpm <= -250 || (altAglFt <= 4000 && headingToward))
     ) {
       phase = 'approaching';
     }

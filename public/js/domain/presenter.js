@@ -180,7 +180,13 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
   // Handed-off departures remain in enrichedActivity.overflight so Quick Watch, map pinning,
   // and active strip selection stay intact while the aircraft is still inside the 25 NM feed.
   const towerWindow = state.airborneSeenMap
-    ? filterTowerAirborneAircraft(rawBuiltQueues.enrichedTakingOff || [], state.airborneSeenMap, nowMs)
+    ? filterTowerAirborneAircraft(
+        rawBuiltQueues.enrichedTakingOff || [],
+        state.airborneSeenMap,
+        nowMs,
+        undefined,
+        airport
+      )
     : { kept: rawBuiltQueues.enrichedTakingOff || [], handedOff: [], nextExpiryMs: null };
 
   const dismissedSet =
@@ -417,7 +423,13 @@ export function buildAirportViewModel(state, nowMs = Date.now()) {
       airport
     );
     const rawTowerKept = state.airborneSeenMap
-      ? filterTowerAirborneAircraft(rawQueues.enrichedTakingOff || [], new Map(state.airborneSeenMap), nowMs).kept
+      ? filterTowerAirborneAircraft(
+          rawQueues.enrichedTakingOff || [],
+          new Map(state.airborneSeenMap),
+          nowMs,
+          undefined,
+          airport
+        ).kept
       : rawQueues.enrichedTakingOff || [];
     const rawAllForTab =
       activeFilter === 'queue_dep'

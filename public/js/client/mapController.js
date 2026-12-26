@@ -459,7 +459,8 @@ export class MapController {
     const depHighlight = resolveDepartureRunwayHighlight(
       selectedAc,
       runways,
-      options.selectedRunway || 'ALL'
+      options.selectedRunway || 'ALL',
+      airport
     );
     const activeSet = new Set([
       ...(options.activeRunways?.departures || []),

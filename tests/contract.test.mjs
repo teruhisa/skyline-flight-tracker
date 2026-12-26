@@ -1564,3 +1564,67 @@ test('API contract (QA-020): /api/flight-lookup resolves Eurocontrol alphanumeri
     }
   );
 });
+
+test('API contract (QA-030): /api/airport-activity and /api/destination-weather support African hubs and high-elevation AGL', async () => {
+  await withServer(
+    async ({ baseUrl }) => {
+      const actRes = await fetch(`${baseUrl}/api/airport-activity?iata=JNB`);
+      assert.equal(actRes.status, 200, 'Expected 200 for /api/airport-activity?iata=JNB');
+      const actJson = await actRes.json();
+      assert.equal(actJson.ok, true);
+      assert.equal(actJson.airport.iata, 'JNB');
+      assert.equal(actJson.airport.elevationFt, 5558);
+      assert.equal(actJson.takingOff.length, 1, 'JNB liftoff at 6,650 ft MSL (1,092 ft AGL) must classify as takingOff');
+      assert.equal(actJson.approaching.length, 1, 'JNB approach at 6,400 ft MSL (842 ft AGL) must classify as approaching');
+
+      const wxRes = await fetch(`${baseUrl}/api/destination-weather?iata=JNB`);
+      assert.equal(wxRes.status, 200, 'Expected 200 for /api/destination-weather?iata=JNB');
+      const wxJson = await wxRes.json();
+      assert.equal(wxJson.ok, true);
+      assert.equal(wxJson.weather.iata, 'JNB');
+
+      for (const code of ['CPT', 'CAI', 'ADD', 'NBO', 'HLA']) {
+        const res = await fetch(`${baseUrl}/api/destination-weather?iata=${code}`);
+        assert.equal(res.status, 200, `Expected 200 for /api/destination-weather?iata=${code}`);
+      }
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://api.adsb.lol') {
+            return new Response(
+              JSON.stringify({
+                ac: [
+                  {
+                    hex: '00a001',
+                    flight: 'SAA204  ',
+                    lat: -26.105,
+                    lon: 28.255,
+                    alt_baro: 6650,
+                    baro_rate: 1700,
+                    gs: 185,
+                    track: 20,
+                    category: 'A3',
+                  },
+                  {
+                    hex: '00a002',
+                    flight: 'ETH809  ',
+                    lat: -26.185,
+                    lon: 28.235,
+                    alt_baro: 6400,
+                    baro_rate: -700,
+                    gs: 145,
+                    track: 15,
+                    category: 'A3',
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});

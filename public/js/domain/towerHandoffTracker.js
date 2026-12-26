@@ -1,3 +1,5 @@
+import { getAltitudeAglFt } from './airportActivityClassifier.js';
+
 /**
  * Single-responsibility Airport Tower ATC handoff & 10-second post-liftoff strip retention tracker.
  *
@@ -153,9 +155,10 @@ export function mergeKnownArrivalObject(
   return changed;
 }
 
-export function isHandedOffFromTower(ac) {
+export function isHandedOffFromTower(ac, airport = null) {
   if (!ac) return true;
-  if (ac.altFt !== null && ac.altFt !== undefined && Number(ac.altFt) >= TOWER_HANDOFF_POLICY.handoffAltitudeFt) {
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+  if (altAglFt !== null && altAglFt >= TOWER_HANDOFF_POLICY.handoffAltitudeFt) {
     return true;
   }
   if (
@@ -171,7 +174,7 @@ export function isHandedOffFromTower(ac) {
 /**
  * Updates `airborneSeenMap` (key -> firstAirborneAtMs) and partitions taking-off aircraft into:
  * - `kept`: still within Airport Tower ATC control AND within the 10-second post-liftoff bay window
- * - `handedOff`: already past Airport Tower limits (2,500 ft / 4 NM) or expired past 10s, so callers
+ * - `handedOff`: already past Airport Tower limits (2,500 ft AGL / 4 NM) or expired past 10s, so callers
  *   can preserve them in `overflight` for Quick Watch, map tracking, and active selection
  * plus `nextExpiryMs` so the UI can trigger exact P2-B dequeue right at the 10s mark.
  */
@@ -179,7 +182,8 @@ export function filterTowerAirborneAircraft(
   takingOffList = [],
   airborneSeenMap = new Map(),
   nowMs = Date.now(),
-  policy = TOWER_HANDOFF_POLICY
+  policy = TOWER_HANDOFF_POLICY,
+  airport = null
 ) {
   const kept = [];
   const handedOff = [];
@@ -190,7 +194,7 @@ export function filterTowerAirborneAircraft(
     if (!key) continue;
 
     // Immediately hand off if aircraft has already climbed past Airport Tower airspace
-    if (isHandedOffFromTower(ac)) {
+    if (isHandedOffFromTower(ac, airport)) {
       // Always mark as expired so brief barometric altitude jitter doesn't re-introduce it
       airborneSeenMap.set(key, nowMs - policy.maxAirborneInBayMs - 1);
       handedOff.push(ac);

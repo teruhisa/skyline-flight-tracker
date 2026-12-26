@@ -152,6 +152,21 @@ export const AIRPORT_ARRIVAL_GUIDES = Object.freeze({
   DXB: { taxiEstMin: 11, transitShort: 'Red Line Metro · 20m Downtown', cityMin: 20 },
   SYD: { taxiEstMin: 9, transitShort: 'T8 Airport Train · 13m Central', cityMin: 13 },
   MEL: { taxiEstMin: 8, transitShort: 'SkyBus · 25m Southern Cross', cityMin: 25 },
+  JNB: { taxiEstMin: 11, transitShort: 'Gautrain · 15m Sandton', cityMin: 15 },
+  HLA: { taxiEstMin: 7, transitShort: 'Rideshare / Shuttle · 35m Sandton', cityMin: 35 },
+  CPT: { taxiEstMin: 8, transitShort: 'MyCiTi A01 / Rideshare · 22m CBD', cityMin: 22 },
+  DUR: { taxiEstMin: 8, transitShort: 'Rideshare / Shuttle · 30m Durban', cityMin: 30 },
+  CAI: { taxiEstMin: 12, transitShort: 'Rideshare / Bus · 35m Downtown', cityMin: 35 },
+  ADD: { taxiEstMin: 10, transitShort: 'Hotel Shuttle / Taxi · 20m Bole', cityMin: 20 },
+  NBO: { taxiEstMin: 10, transitShort: 'Expressway Taxi · 25m CBD', cityMin: 25 },
+  CMN: { taxiEstMin: 10, transitShort: 'ONCF Airport Train · 45m Casa', cityMin: 45 },
+  LOS: { taxiEstMin: 12, transitShort: 'Authorized Taxi · 35m Victoria Isl', cityMin: 35 },
+  ALG: { taxiEstMin: 9, transitShort: 'SNTF Train / Taxi · 25m Algiers', cityMin: 25 },
+  TUN: { taxiEstMin: 8, transitShort: 'Taxi / Bus · 20m Tunis center', cityMin: 20 },
+  ACC: { taxiEstMin: 9, transitShort: 'Rideshare / Taxi · 20m Airport City', cityMin: 20 },
+  DSS: { taxiEstMin: 9, transitShort: 'TER Train / Taxi · 45m Dakar', cityMin: 45 },
+  DAR: { taxiEstMin: 9, transitShort: 'Authorized Taxi · 30m CBD', cityMin: 30 },
+  MRU: { taxiEstMin: 8, transitShort: 'Taxi / Transfer · 45m Port Louis', cityMin: 45 },
 });
 
 export function lookupAircraftSpecs(icaoType, fallbackModel = null) {

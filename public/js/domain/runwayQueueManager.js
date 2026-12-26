@@ -1,4 +1,6 @@
 import { getAirportRunways } from '../data/runways.js';
+import { getAltitudeAglFt } from './airportActivityClassifier.js';
+import { findAirportByCode } from './airportLocator.js';
 import { angularDiffDeg, haversineNm, initialBearingDeg, toRadians } from './geoMath.js';
 
 /**
@@ -101,10 +103,10 @@ function maxApproachAltFt(alongNm, { strict = false } = {}) {
   return Math.min(MAX_APPROACH_ASSIGN_ALT_FT, Math.max(base, backNm * slopeFtPerNm + padFt));
 }
 
-function isApproachAltitudePlausible(ac, rel, { strict = false } = {}) {
-  if (ac.altFt === null || ac.altFt === undefined) return true;
-  if (!Number.isFinite(ac.altFt)) return true;
-  return ac.altFt <= maxApproachAltFt(rel.alongNm, { strict });
+function isApproachAltitudePlausible(ac, rel, { strict = false, airport = null } = {}) {
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+  if (altAglFt === null) return true;
+  return altAglFt <= maxApproachAltFt(rel.alongNm, { strict });
 }
 
 function isOpposingHeadings(headingDeg, flowHeadings) {
@@ -261,7 +263,7 @@ function selectFallbackRunways(runways, role, anchorHeadings = []) {
   return acceptedIds;
 }
 
-function scoreRunwayForAirborne(ac, runway, isApproach) {
+function scoreRunwayForAirborne(ac, runway, isApproach, airport = null) {
   const rel = runwayRelativeNm(ac.lat, ac.lon, runway);
   const hdgDiff =
     ac.headingDeg !== null && ac.headingDeg !== undefined
@@ -274,7 +276,7 @@ function scoreRunwayForAirborne(ac, runway, isApproach) {
   // Reject high-altitude downwind/transition aircraft or gross cross-track mismatches for approaches
   if (isApproach) {
     if (rel.alongNm > 1.5) return Number.POSITIVE_INFINITY;
-    if (!isApproachAltitudePlausible(ac, rel, { strict: false })) return Number.POSITIVE_INFINITY;
+    if (!isApproachAltitudePlausible(ac, rel, { strict: false, airport })) return Number.POSITIVE_INFINITY;
     const maxCross = Math.min(
       MAX_APPROACH_ASSIGN_CROSS_NM,
       Math.max(2.2, Math.abs(rel.alongNm) * 0.3)
@@ -291,28 +293,29 @@ function scoreRunwayForAirborne(ac, runway, isApproach) {
   return rel.crossNm * 2.2 + hdgDiff / 15 + sidePenalty + roleBonus;
 }
 
-function computeCorridorVoteWeight(ac, runway, isApproach) {
+function computeCorridorVoteWeight(ac, runway, isApproach, airport = null) {
   const rel = runwayRelativeNm(ac.lat, ac.lon, runway);
   const hasHeading = ac.headingDeg !== null && ac.headingDeg !== undefined;
   const hdgDiff = hasHeading ? angularDiffDeg(ac.headingDeg, rel.trueHeadingDeg) : 99;
-  const hasAlt = ac.altFt !== null && ac.altFt !== undefined && Number.isFinite(ac.altFt);
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+  const hasAlt = altAglFt !== null;
 
   if (isApproach) {
     if (rel.alongNm > 0.8 || rel.alongNm < -MAX_APPROACH_VOTE_ALONG_NM) return 0;
     if (rel.crossNm > MAX_APPROACH_VOTE_CROSS_NM || hdgDiff > MAX_APPROACH_VOTE_HDG_DIFF_DEG) return 0;
-    if (!isApproachAltitudePlausible(ac, rel, { strict: true })) return 0;
+    if (!isApproachAltitudePlausible(ac, rel, { strict: true, airport })) return 0;
     if (!hasAlt) return rel.crossNm <= 1.5 && hdgDiff <= 30 ? 1 : 0;
-    if (rel.distNm <= 6 && ac.altFt <= 2500) return 3;
-    if (rel.distNm <= 12 && ac.altFt <= 4000) return 2;
+    if (rel.distNm <= 6 && altAglFt <= 2500) return 3;
+    if (rel.distNm <= 12 && altAglFt <= 4000) return 2;
     return 1;
   }
 
   if (rel.alongNm < -0.3 || rel.alongNm > MAX_DEP_VOTE_ALONG_NM) return 0;
   if (rel.crossNm > MAX_DEP_VOTE_CROSS_NM || hdgDiff > MAX_DEP_VOTE_HDG_DIFF_DEG) return 0;
-  if (hasAlt && ac.altFt > MAX_DEP_VOTE_ALT_FT) return 0;
+  if (hasAlt && altAglFt > MAX_DEP_VOTE_ALT_FT) return 0;
   if (!hasAlt) return rel.crossNm <= 1.0 && hdgDiff <= 25 ? 1 : 0;
-  if (ac.altFt <= 1800 && rel.alongNm <= 3.5) return 3;
-  if (ac.altFt <= 3500) return 2;
+  if (altAglFt <= 1800 && rel.alongNm <= 3.5) return 3;
+  if (altAglFt <= 3500) return 2;
   return 1;
 }
 
@@ -422,7 +425,7 @@ export function assignRunwayForAircraft(
     let best = null;
     let bestScore = Number.POSITIVE_INFINITY;
     for (const rwy of airbornePool) {
-      const score = scoreRunwayForAirborne(ac, rwy, isApproach);
+      const score = scoreRunwayForAirborne(ac, rwy, isApproach, airport);
       if (score < bestScore) {
         bestScore = score;
         best = rwy;
@@ -561,7 +564,7 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     const initial = assignRunwayForAircraft(ac, airport, runways);
     if (initial.runwayId) {
       const rwy = runwayById.get(initial.runwayId);
-      const weight = rwy ? computeCorridorVoteWeight(ac, rwy, false) : 1;
+      const weight = rwy ? computeCorridorVoteWeight(ac, rwy, false, airport) : 1;
       if (weight > 0) depWeights.set(initial.runwayId, (depWeights.get(initial.runwayId) || 0) + weight);
     }
     return { ac, initial };
@@ -571,7 +574,7 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     const initial = assignRunwayForAircraft(ac, airport, runways);
     if (initial.runwayId) {
       const rwy = runwayById.get(initial.runwayId);
-      const weight = rwy ? computeCorridorVoteWeight(ac, rwy, true) : 1;
+      const weight = rwy ? computeCorridorVoteWeight(ac, rwy, true, airport) : 1;
       if (weight > 0) arrWeights.set(initial.runwayId, (arrWeights.get(initial.runwayId) || 0) + weight);
     }
     return { ac, initial };
@@ -616,7 +619,8 @@ export function buildRunwayQueues(classifiedActivity, airport) {
         runwayById,
         baseFlowHeadings,
         (ac) => {
-          const alt = Number.isFinite(ac.altFt) ? ac.altFt : 6000;
+          const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+          const alt = altAglFt !== null ? altAglFt : 6000;
           const dist = Number.isFinite(ac.distToThreshNm) ? ac.distToThreshNm : 10;
           return {
             weight: (alt <= 3000 ? 3 : alt <= 5000 ? 2 : 1) + (dist <= 6 ? 1 : 0),
@@ -792,10 +796,11 @@ export function buildRunwayQueues(classifiedActivity, airport) {
     }
     const nextRank = (runwayArrRank.get(ac.runwayId) || 0) + 1;
     runwayArrRank.set(ac.runwayId, nextRank);
+    const altAglFt = getAltitudeAglFt(ac.altFt, airport);
     const eligibleForFinal =
       nextRank === 1 &&
       dist <= 5 &&
-      (ac.altFt === null || ac.altFt === undefined || ac.altFt <= MAX_FINAL_LABEL_ALT_FT);
+      (altAglFt === null || altAglFt <= MAX_FINAL_LABEL_ALT_FT);
     return {
       ...ac,
       queuePosition: nextRank,
@@ -884,7 +889,9 @@ const HOLD_SHORT_PAD_MAX_SPEED_KT = 35;
 export function isDepartureLineupOrRoll(ac, airportIata) {
   if (!ac || !airportIata) return false;
   if (ac.isArrivingTaxi || ac.phase === 'approaching' || ac.phase === 'ground') return false;
-  const isSurface = ac.onGround || (Number.isFinite(ac.altFt) && ac.altFt <= 150);
+  const airport = findAirportByCode(airportIata);
+  const altAglFt = getAltitudeAglFt(ac.altFt, airport);
+  const isSurface = ac.onGround || (altAglFt !== null && altAglFt <= 150);
   if (!isSurface) return false;
   if (!ac.onGround && Number.isFinite(ac.verticalRateFpm) && ac.verticalRateFpm <= -250) {
     return false;
@@ -944,7 +951,8 @@ export function isDepartureLineupOrRoll(ac, airportIata) {
 export function resolveDepartureRunwayHighlight(
   selectedAircraft,
   runways = [],
-  selectedRunwayFilter = 'ALL'
+  selectedRunwayFilter = 'ALL',
+  airport = null
 ) {
   const list = Array.isArray(runways) ? runways : [];
   if (!list.length) return null;
@@ -977,11 +985,11 @@ export function resolveDepartureRunwayHighlight(
         const withinLength =
           alongNm >= -ON_RUNWAY_ALONG_PAD_NM &&
           alongNm <= rwyLenNm + ON_RUNWAY_ALONG_PAD_NM;
+        const altAglFt = getAltitudeAglFt(selectedAircraft.altFt, airport);
         const lowAlt =
           selectedAircraft.onGround ||
-          selectedAircraft.altFt === null ||
-          selectedAircraft.altFt === undefined ||
-          Number(selectedAircraft.altFt) <= 600;
+          altAglFt === null ||
+          altAglFt <= 600;
         isOnRunway = withinLength && crossTrackM <= ON_RUNWAY_CROSS_TRACK_M && lowAlt;
       }
 

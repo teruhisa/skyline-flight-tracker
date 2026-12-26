@@ -29,6 +29,7 @@ import {
   clampAltitudeFt,
   classifyAirportAircraft,
   filterAirportActivity,
+  getAltitudeAglFt,
   isCommercialAircraft,
   normalizeAdsbAircraft,
   selectDefaultActiveAircraft,
@@ -117,6 +118,7 @@ import {
   formatRouteHeaderLabel,
   formatTemperature,
   interpretArrivalWeather,
+  AIRPORT_ARRIVAL_GUIDES,
   isRegionalFlight,
   lookupAircraftSpecs,
   lookupAirportArrivalGuide,
@@ -5497,4 +5499,198 @@ test('QA-029: populates activeRunways.departures from non-opposing queued taxiin
   );
   assert.deepEqual(hndAirborneWinsQ.activeRunways, { departures: ['05'], arrivals: ['34R'] });
   assertCoherent(hnd, hndAirborneWinsQ, 'HND airborne precedence');
+});
+
+test('QA-030: African commercial hub catalog, timezones, arrival guides, and high-elevation AGL gates', () => {
+  const destPoint = (lat, lon, brgDeg, distNm) => {
+    const earthNm = 3440.065;
+    const b = toRadians(brgDeg);
+    const d = distNm / earthNm;
+    const la1 = toRadians(lat);
+    const lo1 = toRadians(lon);
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(b));
+    const lo2 = lo1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: toDegrees(la2), lon: toDegrees(lo2) };
+  };
+
+  // 1. All 14 major African hubs + JNB peer HLA exist in AIRPORTS, IATA_TIMEZONE, and AIRPORT_ARRIVAL_GUIDES
+  const africanIatas = [
+    'JNB', 'HLA', 'CPT', 'DUR', 'CAI', 'ADD', 'NBO',
+    'CMN', 'LOS', 'ALG', 'TUN', 'ACC', 'DSS', 'DAR', 'MRU',
+  ];
+  for (const code of africanIatas) {
+    const ap = findAirportByCode(code);
+    assert.ok(ap, `Missing African airport in AIRPORTS: ${code}`);
+    assert.ok(searchAirports(code).some((a) => a.iata === code), `searchAirports(${code}) should return ${code}`);
+    const tz = resolveAirportTimeZone(ap);
+    assert.ok(typeof tz === 'string' && tz.includes('/'), `Missing IANA timezone for ${code}: ${tz}`);
+    assert.ok(AIRPORT_ARRIVAL_GUIDES[code], `Missing AIRPORT_ARRIVAL_GUIDES entry for ${code}`);
+    assert.ok(Number.isFinite(ap.elevationFt) && ap.elevationFt >= 0, `Missing elevationFt for ${code}`);
+  }
+
+  // Exact elevations on key high-elevation hubs
+  const jnb = findAirportByCode('JNB');
+  const hla = findAirportByCode('HLA');
+  const add = findAirportByCode('ADD');
+  const nbo = findAirportByCode('NBO');
+  const den = findAirportByCode('DEN');
+  const mex = findAirportByCode('MEX');
+  const bog = findAirportByCode('BOG');
+  assert.equal(jnb.elevationFt, 5558);
+  assert.equal(hla.elevationFt, 4517);
+  assert.equal(add.elevationFt, 7625);
+  assert.equal(nbo.elevationFt, 5327);
+  assert.equal(den.elevationFt, 5434);
+  assert.equal(mex.elevationFt, 7316);
+  assert.equal(bog.elevationFt, 8361);
+  assert.ok(findAirportByCode('SLC').elevationFt >= 4200);
+  assert.ok(findAirportByCode('ABQ').elevationFt >= 5300);
+
+  // 2. getAltitudeAglFt clamps at 0 and handles null/missing elevation cleanly
+  assert.equal(getAltitudeAglFt(7225, mex), 0);
+  assert.equal(getAltitudeAglFt(8150, mex), 834);
+  assert.equal(getAltitudeAglFt(6675, den), 1241);
+  assert.equal(getAltitudeAglFt(6675, 5434), 1241);
+  assert.equal(getAltitudeAglFt(1200, null), 1200);
+  assert.equal(getAltitudeAglFt(null, den), null);
+
+  // 3. Live DEN (5,434 ft) repro: WN853 at 6,675 ft MSL (1,241 ft AGL, 3.1 nm) stays in takingOff and Tower DEP bay
+  const wn853Pt = destPoint(den.lat, den.lon, 350, 3.1);
+  const denSurfPt = destPoint(den.lat, den.lon, 170, 0.8);
+  const denArrPt = destPoint(den.lat, den.lon, 180, 2.0);
+  const denHighPt = destPoint(den.lat, den.lon, 90, 10.0);
+  const denClassified = classifyAirportAircraft(
+    [
+      { hex: 'wn853d', flight: 'SWA853', lat: wn853Pt.lat, lon: wn853Pt.lon, alt_baro: 6675, baro_rate: 1600, gs: 195, track: 350, category: 'A3' },
+      { hex: 'denhi1', flight: 'UAL999', lat: denHighPt.lat, lon: denHighPt.lon, alt_baro: 7950, baro_rate: 1800, gs: 230, track: 90, category: 'A3' },
+      { hex: 'dentax', flight: 'UAL101', lat: denSurfPt.lat, lon: denSurfPt.lon, alt_baro: 5450, baro_rate: 0, gs: 16, track: 350, category: 'A3' },
+      { hex: 'denarr', flight: 'DAL222', lat: denArrPt.lat, lon: denArrPt.lon, alt_baro: 6800, baro_rate: 0, gs: 155, track: 0, category: 'A3' },
+    ],
+    den
+  );
+  assert.ok(denClassified.takingOff.some((ac) => ac.hex === 'wn853d'));
+  assert.ok(denClassified.taxiing.some((ac) => ac.hex === 'dentax'));
+  assert.ok(denClassified.approaching.some((ac) => ac.hex === 'denarr'));
+
+  const wn853 = denClassified.takingOff.find((ac) => ac.hex === 'wn853d');
+  const denHi = denClassified.takingOff.find((ac) => ac.hex === 'denhi1');
+  assert.equal(isHandedOffFromTower(wn853, den), false, 'WN853 at 1,241 ft AGL stays in Tower control');
+  assert.equal(isHandedOffFromTower(denHi, den), true, 'Aircraft at 2,516 ft AGL / 10 nm hands off');
+  const denSeen = new Map();
+  const denTower = filterTowerAirborneAircraft(denClassified.takingOff, denSeen, 500000, undefined, den);
+  assert.deepEqual(denTower.kept.map((a) => a.hex), ['wn853d']);
+  assert.deepEqual(denTower.handedOff.map((a) => a.hex), ['denhi1']);
+
+  const denVm = buildAirportViewModel(
+    {
+      primaryAirport: den,
+      airportActivity: denClassified,
+      activityFilter: 'queue_dep',
+      airborneSeenMap: new Map(),
+      settings: { commercialOnly: true },
+    },
+    500000
+  );
+  assert.ok(
+    denVm.queues.departureQueue.some((a) => a.hex === 'wn853d'),
+    'DEN buildAirportViewModel must keep WN853 in Tower DEP bay'
+  );
+
+  // 4. Live MEX (7,316 ft) repro: AM410 stays in Tower DEP bay; AM145 (7,225 ft MSL, 1.6 nm) gets FINAL #1
+  const am410Pt = destPoint(mex.lat, mex.lon, 50, 1.9);
+  const am145Pt = destPoint(mex.lat, mex.lon, 230, 1.6);
+  const mexClassified = classifyAirportAircraft(
+    [
+      { hex: 'am410m', flight: 'AMX410', lat: am410Pt.lat, lon: am410Pt.lon, alt_baro: 8150, baro_rate: 1500, gs: 185, track: 50, category: 'A3' },
+      { hex: 'am145m', flight: 'AMX145', lat: am145Pt.lat, lon: am145Pt.lon, alt_baro: 7225, baro_rate: -600, gs: 138, track: 50, category: 'A3' },
+    ],
+    mex
+  );
+  assert.ok(mexClassified.takingOff.some((a) => a.hex === 'am410m'));
+  assert.ok(mexClassified.approaching.some((a) => a.hex === 'am145m'));
+  const mexQ = buildRunwayQueues(mexClassified, mex);
+  const am145Q = mexQ.arrivalQueue.find((a) => a.hex === 'am145m');
+  assert.equal(am145Q?.queueLabel, 'FINAL #1', 'AM145 at ~0 ft AGL / 1.6 nm must receive FINAL #1');
+  const mexVm = buildAirportViewModel(
+    {
+      primaryAirport: mex,
+      airportActivity: mexClassified,
+      activityFilter: 'queue_dep',
+      airborneSeenMap: new Map(),
+      settings: { commercialOnly: true },
+    },
+    600000
+  );
+  assert.ok(mexVm.queues.departureQueue.some((a) => a.hex === 'am410m'), 'MEX AM410 kept in Tower DEP bay');
+
+  // 5. Mapped runway scoring, corridor voting, FINAL #1, lineup check, and on-runway dimming at 5,558 ft elevation
+  const sfoHigh = { ...findAirportByCode('SFO'), elevationFt: 5558 };
+  const rwy28R = AIRPORT_RUNWAYS.SFO.find((r) => r.id === '28R');
+  const rwy01R = AIRPORT_RUNWAYS.SFO.find((r) => r.id === '01R');
+  const hdg28R = initialBearingDeg(rwy28R.threshLat, rwy28R.threshLon, rwy28R.endLat, rwy28R.endLon);
+  const hdg01R = initialBearingDeg(rwy01R.threshLat, rwy01R.threshLon, rwy01R.endLat, rwy01R.endLon);
+  const highArrPt = destPoint(rwy28R.threshLat, rwy28R.threshLon, (hdg28R + 180) % 360, 2.5);
+  const highDepPt = destPoint(rwy01R.endLat, rwy01R.endLon, hdg01R, 1.5);
+  const highClassified = classifyAirportAircraft(
+    [
+      { hex: 'hiarr1', flight: 'SAA203', lat: highArrPt.lat, lon: highArrPt.lon, alt_baro: 6400, baro_rate: -750, gs: 145, track: Math.round(hdg28R), category: 'A3' },
+      { hex: 'hidep1', flight: 'SAA204', lat: highDepPt.lat, lon: highDepPt.lon, alt_baro: 6900, baro_rate: 1900, gs: 190, track: Math.round(hdg01R), category: 'A3' },
+    ],
+    sfoHigh
+  );
+  const highQ = buildRunwayQueues(highClassified, sfoHigh);
+  assert.deepEqual(highQ.activeRunways, { departures: ['01R'], arrivals: ['28R'] });
+  assert.equal(highQ.arrivalQueue[0]?.runwayId, '28R');
+  assert.equal(highQ.arrivalQueue[0]?.queueLabel, 'FINAL #1');
+  assert.equal(highQ.departureQueue[0]?.runwayId, '01R');
+
+  const highOnRunway = resolveDepartureRunwayHighlight(
+    {
+      phase: 'taxiing',
+      runwayId: '01R',
+      lat: rwy01R.threshLat,
+      lon: rwy01R.threshLon,
+      altFt: 5600,
+      onGround: false,
+      headingDeg: Math.round(hdg01R),
+    },
+    AIRPORT_RUNWAYS.SFO,
+    'ALL',
+    sfoHigh
+  );
+  assert.equal(highOnRunway?.isOnRunway, true, 'On-runway dimming must trigger using AGL at high elevation');
+
+  // 6. JNB (5,558 ft) / ADD (7,625 ft) / NBO (5,327 ft) / BOG (8,361 ft) + JNB-HLA peer filtering
+  for (const hub of [jnb, add, nbo, bog]) {
+    const depPt = destPoint(hub.lat, hub.lon, 30, 2.0);
+    const arrPt = destPoint(hub.lat, hub.lon, 210, 3.0);
+    const hubRes = classifyAirportAircraft(
+      [
+        { hex: `${hub.iata}dep`, flight: 'ETH300', lat: depPt.lat, lon: depPt.lon, alt_baro: hub.elevationFt + 1100, baro_rate: 1700, gs: 185, track: 30, category: 'A3' },
+        { hex: `${hub.iata}arr`, flight: 'KQA100', lat: arrPt.lat, lon: arrPt.lon, alt_baro: hub.elevationFt + 900, baro_rate: -700, gs: 145, track: 30, category: 'A3' },
+      ],
+      hub
+    );
+    assert.equal(hubRes.takingOff.length, 1, `${hub.iata} departure at +1,100 ft AGL`);
+    assert.equal(hubRes.approaching.length, 1, `${hub.iata} arrival at +900 ft AGL`);
+    assert.equal(isHandedOffFromTower(hubRes.takingOff[0], hub), false, `${hub.iata} liftoff retained in Tower`);
+  }
+
+  // HLA peer traffic near Lanseria (4,517 ft) is filtered from JNB while staying takingOff at HLA
+  const hlaDepPt = destPoint(hla.lat, hla.lon, 240, 1.5);
+  const hlaDepAc = { hex: 'hladep', flight: 'SFR101', lat: hlaDepPt.lat, lon: hlaDepPt.lon, alt_baro: 5000, baro_rate: 1400, gs: 165, track: 240, category: 'A3' };
+  assert.equal(classifyAirportAircraft([hlaDepAc], jnb).takingOff.length, 0, 'HLA climb filtered from JNB');
+  assert.equal(classifyAirportAircraft([hlaDepAc], hla).takingOff.length, 1, 'HLA climb kept at HLA');
+
+  // isDepartureLineupOrRoll evaluates AGL for high-elevation airports (DEN 5,434 ft)
+  // Note: DEN has no mapped runway geometry so returns false cleanly, while SFO-elevated test is covered above;
+  // check DEN high-elevation MSL altitude doesn't break high-altitude rejection on SFO.
+  assert.equal(
+    isDepartureLineupOrRoll(
+      { lat: rwy01R.threshLat, lon: rwy01R.threshLon, altFt: 5600, onGround: false, headingDeg: Math.round(hdg01R), groundSpeedKt: 20 },
+      'SFO'
+    ),
+    false,
+    '5,600 ft MSL above sea-level SFO is not a surface lineup'
+  );
 });

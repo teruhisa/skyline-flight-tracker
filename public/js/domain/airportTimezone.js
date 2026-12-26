@@ -73,6 +73,12 @@ const IATA_TIMEZONE = Object.freeze({
   ARN: 'Europe/Stockholm', OSL: 'Europe/Oslo', HEL: 'Europe/Helsinki',
   KEF: 'Atlantic/Reykjavik', ATH: 'Europe/Athens', IST: 'Europe/Istanbul',
   DXB: 'Asia/Dubai', DOH: 'Asia/Qatar', AUH: 'Asia/Dubai', TLV: 'Asia/Jerusalem',
+  // Africa
+  JNB: 'Africa/Johannesburg', HLA: 'Africa/Johannesburg', CPT: 'Africa/Johannesburg',
+  DUR: 'Africa/Johannesburg', CAI: 'Africa/Cairo', ADD: 'Africa/Addis_Ababa',
+  NBO: 'Africa/Nairobi', CMN: 'Africa/Casablanca', LOS: 'Africa/Lagos',
+  ALG: 'Africa/Algiers', TUN: 'Africa/Tunis', ACC: 'Africa/Accra',
+  DSS: 'Africa/Dakar', DAR: 'Africa/Dar_es_Salaam', MRU: 'Indian/Mauritius',
 });
 
 export function resolveAirportTimeZone(airport) {
