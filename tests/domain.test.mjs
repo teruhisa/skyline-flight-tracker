@@ -78,6 +78,7 @@ import {
 } from '../public/js/domain/routeValidator.js';
 import {
   buildRunwayQueues,
+  isDepartureLineupOrRoll,
   rankDepartureTaxiing,
   resolveDepartureRunwayHighlight,
 } from '../public/js/domain/runwayQueueManager.js';
@@ -89,6 +90,7 @@ import {
   mergeKnownArrivalObject,
   recordArrivingAircraft,
   serializeKnownArrivalMap,
+  shouldRecordArrivingFromLookup,
 } from '../public/js/domain/towerHandoffTracker.js';
 import {
   buildRecessedRunwayHtml,
@@ -3613,4 +3615,129 @@ test('QA-013: SFO 10L/10R takeoff rolls classify as DEP, empty-DEP/ARR fallbacks
   assert.equal(sfoById.get('28L')?.role, 'both');
   assert.equal(sfoById.get('10L')?.role, 'both');
   assert.equal(sfoById.get('10R')?.role, 'both');
+});
+
+test('QA-014: departure lineup / hold-short / early takeoff rolls reject stale inbound routes and never pollute knownArrivalMap', () => {
+  const sfo = findAirportByCode('SFO');
+  const ord = findAirportByCode('ORD');
+  const nrt = findAirportByCode('NRT');
+
+  // 1. Physical lineup / hold-short / early takeoff roll detection across SFO and other major hubs
+  const ua2837HoldShort = {
+    lat: 37.6285,
+    lon: -122.3958,
+    headingDeg: 90,
+    groundSpeedKt: 4,
+    altFt: 0,
+    onGround: true,
+    verticalRateFpm: 0,
+  };
+  const ua2080Roll10L = {
+    lat: 37.6264,
+    lon: -122.3879,
+    headingDeg: 118,
+    groundSpeedKt: 52,
+    altFt: 0,
+    onGround: true,
+    verticalRateFpm: 0,
+  };
+  assert.equal(isDepartureLineupOrRoll(ua2837HoldShort, 'SFO'), true, 'UA2837 hold-short at 10L must detect departure lineup');
+  assert.equal(isDepartureLineupOrRoll(ua2080Roll10L, 'SFO'), true, 'UA2080 rolling 52 kt on 10L must detect departure roll');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6266, lon: -122.3938, headingDeg: 118, groundSpeedKt: 0, onGround: true }, 'SFO'), true, '10R threshold');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6097, lon: -122.3765, headingDeg: 24, groundSpeedKt: 65, onGround: true }, 'SFO'), true, '01R departure-only');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6122, lon: -122.3788, headingDeg: 24, groundSpeedKt: 10, onGround: true }, 'SFO'), true, '01L departure-only');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6135, lon: -122.3571, headingDeg: 298, groundSpeedKt: 12, onGround: true }, 'SFO'), true, '28R threshold');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6215, lon: -122.3699, headingDeg: 24, groundSpeedKt: 72, onGround: true }, 'SFO'), true, '01R mid-field roll');
+
+  // Other hubs (departure-only thresholds)
+  assert.equal(isDepartureLineupOrRoll({ lat: 33.9502, lon: -118.3976, headingDeg: 259, groundSpeedKt: 5, onGround: true }, 'LAX'), true, 'LAX 24L');
+  assert.equal(isDepartureLineupOrRoll({ lat: 40.6253, lon: -73.7623, headingDeg: 306, groundSpeedKt: 10, onGround: true }, 'JFK'), true, 'JFK 31L');
+  assert.equal(isDepartureLineupOrRoll({ lat: 41.9690, lon: -87.8783, headingDeg: 270, groundSpeedKt: 15, onGround: true }, 'ORD'), true, 'ORD 28R');
+  assert.equal(isDepartureLineupOrRoll({ lat: 35.5180, lon: 139.7798, headingDeg: 47, groundSpeedKt: 8, onGround: true }, 'HND'), true, 'HND 05');
+
+  // Negative guards: arrival-only runways, opposing exits, high-speed touchdowns, midfield rollouts, descending final, QA-002 taxi-in
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6311, lon: -122.3646, headingDeg: 204, groundSpeedKt: 20, onGround: true }, 'SFO'), false, 'SFO 19L arrival-only');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6312, lon: -122.3682, headingDeg: 204, groundSpeedKt: 20, onGround: true }, 'SFO'), false, 'SFO 19R arrival-only');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6288, lon: -122.3934, headingDeg: 298, groundSpeedKt: 25, onGround: true }, 'SFO'), false, '28R far-end rollout exit');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6156, lon: -122.3620, headingDeg: 298, groundSpeedKt: 130, onGround: true }, 'SFO'), false, '28R touchdown at 130 kt');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6212, lon: -122.3752, headingDeg: 298, groundSpeedKt: 45, onGround: true }, 'SFO'), false, '28R midfield rollout');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6288, lon: -122.3934, headingDeg: 118, groundSpeedKt: 135, altFt: 100, onGround: false, verticalRateFpm: -700 }, 'SFO'), false, 'Descending short final');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.6207, lon: -122.3928, headingDeg: null, groundSpeedKt: 8, onGround: true }, 'SFO'), false, 'QA-002 taxiingAtSfo');
+  assert.equal(isDepartureLineupOrRoll({ lat: 37.620679, lon: -122.392785, headingDeg: 160, groundSpeedKt: 9, onGround: true }, 'SFO'), false, 'QA-002 UA1755');
+
+  // 2. routeValidator rejects stale static NRT->SFO / ORD->SFO when lined up or rolling on 10L
+  const checkUa2837 = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: nrt, destination: sfo },
+    liveAdsb: ua2837HoldShort,
+    context: { airportIata: 'SFO', phase: 'taxiing' },
+  });
+  assert.equal(checkUa2837.routeStatus, 'stale_rejected');
+  assert.equal(checkUa2837.rejectedRoute, 'NRT → SFO');
+  assert.equal(checkUa2837.origin?.iata, 'SFO');
+  assert.equal(checkUa2837.destination, null);
+
+  // Even without airportIata context, findPrimaryAirport infers SFO and rejects stale NRT->SFO
+  const checkUa2837NoCtx = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: nrt, destination: sfo },
+    liveAdsb: ua2837HoldShort,
+    context: {},
+  });
+  assert.equal(checkUa2837NoCtx.routeStatus, 'stale_rejected');
+  assert.equal(checkUa2837NoCtx.origin?.iata, 'SFO');
+  assert.equal(checkUa2837NoCtx.destination, null);
+
+  const checkUa2080 = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: ord, destination: sfo },
+    liveAdsb: ua2080Roll10L,
+    context: { airportIata: 'SFO', phase: 'taxiing' },
+  });
+  assert.equal(checkUa2080.routeStatus, 'stale_rejected');
+  assert.equal(checkUa2080.rejectedRoute, 'ORD → SFO');
+  assert.equal(checkUa2080.origin?.iata, 'SFO');
+  assert.equal(checkUa2080.destination, null);
+
+  // 3. preview=1 (liveAdsb: null) with holdingShort=true rejects stale static & stale landed AirLabs inbound leg
+  const checkHoldingShortPreview = resolveAuthoritativeRoute({
+    staticRoute: { provider: 'adsbdb.com', origin: nrt, destination: sfo },
+    schedule: { provider: 'airlabs', status: 'landed', originIata: 'ORD', destIata: 'SFO' },
+    liveAdsb: null,
+    context: { airportIata: 'SFO', phase: 'taxiing', holdingShort: true },
+  });
+  assert.equal(checkHoldingShortPreview.routeStatus, 'stale_rejected');
+  assert.equal(checkHoldingShortPreview.scheduleValid, false);
+  assert.equal(checkHoldingShortPreview.origin?.iata, 'SFO');
+  assert.equal(checkHoldingShortPreview.destination, null);
+
+  // 4. shouldRecordArrivingFromLookup blocks unverified static routes & departure lineups while allowing confirmed live arrivals
+  assert.equal(
+    shouldRecordArrivingFromLookup({ routeStatus: 'verified_static', origin: ord, destination: sfo }, 'SFO'),
+    false,
+    'Static adsbdb inbound route must NEVER record into knownArrivalMap'
+  );
+  assert.equal(
+    shouldRecordArrivingFromLookup({ routeStatus: 'stale_rejected', origin: sfo, destination: null }, 'SFO'),
+    false
+  );
+  assert.equal(
+    shouldRecordArrivingFromLookup(
+      { routeStatus: 'live_schedule', origin: nrt, destination: sfo },
+      'SFO',
+      { isDepartureLineup: true }
+    ),
+    false,
+    'Holding-short / lined-up departure must NEVER record into knownArrivalMap'
+  );
+  assert.equal(
+    shouldRecordArrivingFromLookup(
+      { routeStatus: 'live_schedule', origin: ord, destination: sfo },
+      'SFO',
+      { isDepartureLineup: false }
+    ),
+    true,
+    'Confirmed live-schedule arrival taxiing to gate may record into knownArrivalMap'
+  );
+  assert.equal(
+    shouldRecordArrivingFromLookup({ routeStatus: 'live_schedule', origin: sfo, destination: ord }, 'SFO'),
+    false
+  );
 });

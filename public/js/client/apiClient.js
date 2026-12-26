@@ -57,6 +57,7 @@ export async function lookupFlight(code, date, settings = {}, context = {}) {
   if (date) params.set('date', date);
   if (context.airportIata) params.set('airport', context.airportIata);
   if (context.phase) params.set('phase', context.phase);
+  if (context.holdingShort) params.set('holdingShort', '1');
   if (context.preview) params.set('preview', '1');
 
   const headers = {};

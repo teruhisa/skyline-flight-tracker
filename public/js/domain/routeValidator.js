@@ -1,5 +1,6 @@
 import { haversineKm } from './geoMath.js';
 import { findAirportByCode, findPrimaryAirport } from './airportLocator.js';
+import { isDepartureLineupOrRoll } from './runwayQueueManager.js';
 
 const MAX_TERMINAL_MISMATCH_KM = 120;
 const MAX_GROUND_MISMATCH_KM = 12;
@@ -11,16 +12,33 @@ const MAX_CORRIDOR_DETOUR_KM = 400;
 const MAX_CORRIDOR_DETOUR_RATIO = 0.28;
 
 function isDepartingContext(liveAdsb, context = {}) {
-  return (
-    context.phase === 'taking_off' ||
-    Boolean(
-      liveAdsb &&
-        !liveAdsb.onGround &&
-        liveAdsb.altFt !== null &&
-        liveAdsb.altFt <= 16000 &&
-        (liveAdsb.verticalRateFpm ?? 0) >= 250
-    )
-  );
+  if (context.phase === 'taking_off') return true;
+  if (context.phase === 'approaching') return false;
+  if (
+    liveAdsb &&
+    !liveAdsb.onGround &&
+    liveAdsb.altFt !== null &&
+    liveAdsb.altFt <= 16000 &&
+    (liveAdsb.verticalRateFpm ?? 0) >= 250
+  ) {
+    return true;
+  }
+  if (context.phase === 'taxiing' && context.holdingShort === true) {
+    return true;
+  }
+  if (
+    liveAdsb &&
+    context.phase !== 'ground' &&
+    !isApproachingContext(liveAdsb, context)
+  ) {
+    const terminalIata =
+      context.airportIata ||
+      (hasLiveCoords(liveAdsb) ? findPrimaryAirport(liveAdsb.lat, liveAdsb.lon)?.iata : null);
+    if (terminalIata && isDepartureLineupOrRoll(liveAdsb, terminalIata)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isSurfacePhaseContext(context = {}) {

@@ -56,6 +56,8 @@ export async function onRequestGet(context) {
 
   const contextAirport = /^[A-Z]{3,4}$/.test(contextAirportRaw) ? contextAirportRaw : null;
   const contextPhase = ALLOWED_PHASES.has(contextPhaseRaw) ? contextPhaseRaw : null;
+  const contextHoldingShort =
+    url.searchParams.get('holdingShort') === '1' && contextPhase === 'taxiing';
   const flightDate = normalizeFlightDate(dateParam);
 
   const clientAvKey = (context.request.headers.get('X-Aviationstack-Key') || '').trim();
@@ -70,7 +72,7 @@ export async function onRequestGet(context) {
   // cache shared keyless and server-key responses under active zone origin to protect quota.
   const edgeCache = !hasByokKeys ? getEdgeCache(context.env) : null;
   const canonicalCacheReq = new Request(
-    `${url.origin}/__cache/v1/flight-lookup?code=${encodeURIComponent(parsed.iataCode)}&date=${encodeURIComponent(flightDate)}&airport=${contextAirport || ''}&phase=${contextPhase || ''}&preview=${isPreview ? '1' : '0'}`
+    `${url.origin}/__cache/v1/flight-lookup?code=${encodeURIComponent(parsed.iataCode)}&date=${encodeURIComponent(flightDate)}&airport=${contextAirport || ''}&phase=${contextPhase || ''}&holdingShort=${contextHoldingShort ? '1' : '0'}&preview=${isPreview ? '1' : '0'}`
   );
   const cachedRes = await matchEdgeCache(edgeCache, canonicalCacheReq);
   if (cachedRes) {
@@ -99,6 +101,7 @@ export async function onRequestGet(context) {
             airlabsKey,
             airportIata: contextAirport,
             phase: contextPhase,
+            holdingShort: contextHoldingShort,
             nowMs,
           },
           fetchFn
@@ -118,6 +121,7 @@ export async function onRequestGet(context) {
     context: {
       airportIata: contextAirport,
       phase: contextPhase,
+      holdingShort: contextHoldingShort,
     },
   });
 

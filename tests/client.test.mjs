@@ -1297,3 +1297,38 @@ test('QA-012 client wiring: manual add-flight confirmation toast matches Cache M
   assert.match(mainSrc, /Tap "Cache Map" before boarding\./);
   assert.match(rendererSrc, /\$\{isCached \? 'Refresh Cache' : 'Cache Map'\}/);
 });
+
+test('QA-014 client wiring: lookupFlight sends holdingShort=1 and main.js guards knownArrivalMap via shouldRecordArrivingFromLookup', async () => {
+  const mainSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'main.js'), 'utf8');
+  const requestedUrls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    requestedUrls.push(String(url));
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    await lookupFlight('UA2837', '2026-12-26', {}, {
+      airportIata: 'SFO',
+      phase: 'taxiing',
+      holdingShort: true,
+      preview: true,
+    });
+    await lookupFlight('UA2400', '2026-12-26', {}, {
+      airportIata: 'SFO',
+      phase: 'taxiing',
+      preview: true,
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  assert.match(requestedUrls[0], /holdingShort=1/);
+  assert.equal(requestedUrls[1].includes('holdingShort='), false);
+
+  assert.match(mainSrc, /isDepartureLineupOrRoll\(stampedLiveAircraft, primaryIata\)/);
+  assert.match(mainSrc, /\.\.\.\(isHoldingShortLineup \? \{ holdingShort: true \} : \{\}\)/);
+  assert.match(mainSrc, /shouldRecordArrivingFromLookup\(res\.flight, primaryIata, \{ isDepartureLineup \}\)/);
+});

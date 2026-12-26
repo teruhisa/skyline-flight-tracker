@@ -111,11 +111,11 @@ function mapAirlabsRecord(r) {
   };
 }
 
-function matchesLiveContext(record, airportIata, phase) {
+function matchesLiveContext(record, airportIata, phase, holdingShort = false) {
   if (!record || !airportIata) return true;
   const ctx = String(airportIata).trim().toUpperCase();
   const status = String(record.status || '').trim().toLowerCase();
-  if (phase === 'taking_off') {
+  if (phase === 'taking_off' || (phase === 'taxiing' && holdingShort)) {
     if (status === 'landed') return false;
     return !record.originIata || record.originIata.toUpperCase() === ctx;
   }
@@ -146,6 +146,7 @@ export async function fetchOptionalSchedule(
     airlabsKey,
     airportIata = null,
     phase = null,
+    holdingShort = false,
     timeoutMs = 6500,
     nowMs = Date.now(),
   },
@@ -169,7 +170,7 @@ export async function fetchOptionalSchedule(
           const r = data?.response;
           if (r && !r.error && (r.dep_iata || r.arr_iata || r.status)) {
             const mapped = mapAirlabsRecord(r);
-            if (matchesLiveContext(mapped, airportIata, phase)) {
+            if (matchesLiveContext(mapped, airportIata, phase, holdingShort)) {
               return mapped;
             }
             mismatchedFallback = mapped;
@@ -200,7 +201,7 @@ export async function fetchOptionalSchedule(
           const schedData = await schedRes.json();
           const list = Array.isArray(schedData?.response) ? schedData.response : [];
           const activeMatch =
-            list.find((item) => item && matchesLiveContext(mapAirlabsRecord(item), airportIata, phase)) || null;
+            list.find((item) => item && matchesLiveContext(mapAirlabsRecord(item), airportIata, phase, holdingShort)) || null;
           if (activeMatch) {
             return mapAirlabsRecord(activeMatch);
           }

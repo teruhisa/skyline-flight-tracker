@@ -59,6 +59,26 @@ export function isKnownArrivalAircraft(
 }
 
 /**
+ * Returns true only when a flight lookup resolves a confirmed live-schedule arrival
+ * at `primaryIata` and the aircraft is not holding short / lined up / rolling for departure.
+ * Static adsbdb.com records frequently carry stale prior-leg inbound sectors and must never
+ * eject taxiing or lined-up departures into `knownArrivalMap`.
+ */
+export function shouldRecordArrivingFromLookup(
+  flight,
+  primaryIata,
+  { isDepartureLineup = false } = {}
+) {
+  if (!flight || isDepartureLineup) return false;
+  const airport = String(primaryIata || '').trim().toUpperCase();
+  if (!airport) return false;
+  if (flight.routeStatus !== 'live_schedule') return false;
+  const dest = String(flight.destination?.iata || '').trim().toUpperCase();
+  const origin = String(flight.origin?.iata || '').trim().toUpperCase();
+  return dest === airport && origin !== airport;
+}
+
+/**
  * Serializes non-expired known-arrival entries into a compact plain object
  * suitable for localStorage persistence or edge-cache snapshots.
  */

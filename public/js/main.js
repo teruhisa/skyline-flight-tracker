@@ -21,7 +21,9 @@ import {
   mergeKnownArrivalObject,
   recordArrivingAircraft,
   serializeKnownArrivalMap,
+  shouldRecordArrivingFromLookup,
 } from './domain/towerHandoffTracker.js';
+import { isDepartureLineupOrRoll } from './domain/runwayQueueManager.js';
 import { clampAltitudeFt, filterAirportActivity } from './domain/airportActivityClassifier.js';
 import {
   getAirbornePollIntervalMs,
@@ -556,22 +558,28 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
   updateRouteTabState();
 
   if (!parsed) return;
+  const primaryIata = state.primaryAirport?.iata?.toUpperCase() || null;
+  const isHoldingShortLineup = Boolean(
+    stampedLiveAircraft &&
+      stampedLiveAircraft.phase === 'taxiing' &&
+      (stampedLiveAircraft.holdingShort ||
+        isDepartureLineupOrRoll(stampedLiveAircraft, primaryIata))
+  );
+  const isDepartureLineup = Boolean(
+    isHoldingShortLineup || stampedLiveAircraft?.phase === 'taking_off'
+  );
   renderAll();
   try {
     const res = await lookupFlight(parsed.iataCode, date, state.settings, {
       ...context,
+      ...(isHoldingShortLineup ? { holdingShort: true } : {}),
       preview: Boolean(liveAircraft),
     });
     // Drop stale response if user switched to a different flight or cleared selection
     if (state.previewRequestSeq !== reqSeq || !state.selectedStripCallsign) return;
-    // If lookup reveals this aircraft is actually ARRIVING at the active airport (not departing),
-    // record it in knownArrivalMap so it leaves the Departure Queue immediately!
-    const primaryIata = state.primaryAirport?.iata?.toUpperCase() || null;
-    if (
-      primaryIata &&
-      res.flight?.destination?.iata?.toUpperCase() === primaryIata &&
-      res.flight?.origin?.iata?.toUpperCase() !== primaryIata
-    ) {
+    // Only confirmed live-schedule arrivals (never stale static adsbdb legs or departure lineups)
+    // may move a taxiing aircraft into knownArrivalMap and out of the Departure Queue.
+    if (shouldRecordArrivingFromLookup(res.flight, primaryIata, { isDepartureLineup })) {
       recordArrivingAircraft(state.knownArrivalMap, [
         {
           hex: res.flight.liveAdsb?.hex || stampedLiveAircraft?.hex || null,

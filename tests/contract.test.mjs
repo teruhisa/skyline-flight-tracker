@@ -1356,3 +1356,91 @@ test('API contract (QA-007): /api/flight-lookup with preview=1 anchors SFO for t
     }
   );
 });
+
+test('API contract (QA-014): /api/flight-lookup with holdingShort=1 rejects stale inbound adsbdb & landed AirLabs legs without colliding with taxi-in arrivals', async () => {
+  clearAdsbCache();
+  let scheduleFallbackCalls = 0;
+
+  await withServer(
+    async ({ baseUrl }) => {
+      // 1. Keyless preview=1 with holdingShort=1 rejects stale NRT->SFO static adsbdb route and anchors SFO origin
+      const ua2837 = await (
+        await fetch(
+          `${baseUrl}/api/flight-lookup?code=UA2837&date=2026-12-26&airport=SFO&phase=taxiing&holdingShort=1&preview=1`
+        )
+      ).json();
+      assert.equal(ua2837.flight.routeStatus, 'stale_rejected');
+      assert.equal(ua2837.flight.rejectedRoute, 'NRT → SFO');
+      assert.equal(ua2837.flight.origin?.iata, 'SFO');
+      assert.equal(ua2837.flight.destination, null);
+
+      // 2. With AirLabs key, holdingShort=1 rejects stale landed ORD->SFO leg and recovers outbound SFO->DEN from /v9/schedules
+      const ua2080 = await (
+        await fetch(
+          `${baseUrl}/api/flight-lookup?code=UA2080&date=2026-12-26&airport=SFO&phase=taxiing&holdingShort=1&preview=1`,
+          { headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' } }
+        )
+      ).json();
+      assert.equal(scheduleFallbackCalls, 1, 'holdingShort=1 must trigger /v9/schedules?dep_iata=SFO fallback');
+      assert.equal(ua2080.flight.routeStatus, 'live_schedule');
+      assert.equal(ua2080.flight.origin?.iata, 'SFO');
+      assert.equal(ua2080.flight.destination?.iata, 'DEN');
+
+      // 3. Non-holdingShort taxiing arrival (QA-002) still resolves BOS->SFO live_schedule without extra fallback
+      const ua2400 = await (
+        await fetch(
+          `${baseUrl}/api/flight-lookup?code=UA2400&date=2026-12-26&airport=SFO&phase=taxiing&preview=1`,
+          { headers: { 'X-Airlabs-Key': 'PERSONAL_KEY' } }
+        )
+      ).json();
+      assert.equal(scheduleFallbackCalls, 1, 'Regular taxi-in arrival must not trigger extra fallback');
+      assert.equal(ua2400.flight.routeStatus, 'live_schedule');
+      assert.equal(ua2400.flight.origin?.iata, 'BOS');
+      assert.equal(ua2400.flight.destination?.iata, 'SFO');
+    },
+    {
+      NOW_MS: Date.parse('2026-12-26T19:00:00Z'),
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://api.adsbdb.com' && parsed.pathname.includes('UAL2837')) {
+            return new Response(
+              JSON.stringify({
+                response: {
+                  flightroute: {
+                    airline: { name: 'United Airlines' },
+                    origin: { iata_code: 'NRT', icao_code: 'RJAA', name: 'Narita', municipality: 'Tokyo', country_iso_name: 'JP', latitude: 35.7647, longitude: 140.3864 },
+                    destination: { iata_code: 'SFO', icao_code: 'KSFO', name: 'San Francisco', municipality: 'San Francisco', country_iso_name: 'US', latitude: 37.6213, longitude: -122.379 },
+                  },
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/flight') {
+            if (parsed.searchParams.get('flight_iata') === 'UA2080') {
+              return new Response(
+                JSON.stringify({ response: { status: 'landed', dep_iata: 'ORD', arr_iata: 'SFO' } }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+            if (parsed.searchParams.get('flight_iata') === 'UA2400') {
+              return new Response(
+                JSON.stringify({ response: { status: 'landed', dep_iata: 'BOS', arr_iata: 'SFO' } }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+          }
+          if (parsed.origin === 'https://airlabs.co' && parsed.pathname === '/api/v9/schedules') {
+            scheduleFallbackCalls += 1;
+            assert.equal(parsed.searchParams.get('dep_iata'), 'SFO');
+            return new Response(
+              JSON.stringify({ response: [{ status: 'scheduled', dep_iata: 'SFO', arr_iata: 'DEN' }] }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return null;
+        },
+      }),
+    }
+  );
+});

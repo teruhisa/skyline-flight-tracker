@@ -586,6 +586,73 @@ export function buildRunwayQueues(classifiedActivity, airport) {
 
 const ON_RUNWAY_CROSS_TRACK_M = 70;
 const ON_RUNWAY_ALONG_PAD_NM = 0.08;
+const LINEUP_MAX_ALONG_NM = 0.45;
+const LINEUP_MAX_CROSS_M = 85;
+const LINEUP_MAX_SPEED_KT = 80;
+const LINEUP_MAX_HDG_DIFF_DEG = 35;
+const HOLD_SHORT_PAD_MIN_ALONG_NM = -0.16;
+const HOLD_SHORT_PAD_MAX_ALONG_NM = 0.15;
+const HOLD_SHORT_PAD_MAX_CROSS_M = 145;
+const HOLD_SHORT_PAD_MAX_SPEED_KT = 35;
+
+/**
+ * Detects whether a surface aircraft is physically lined up, holding short at a departure
+ * runway threshold, or accelerating on an early takeoff roll along a departure-capable runway.
+ * Arrival-only runways (e.g. SFO 19L/19R) and descending short-final tracks return false.
+ */
+export function isDepartureLineupOrRoll(ac, airportIata) {
+  if (!ac || !airportIata) return false;
+  if (ac.isArrivingTaxi || ac.phase === 'approaching' || ac.phase === 'ground') return false;
+  const isSurface = ac.onGround || (Number.isFinite(ac.altFt) && ac.altFt <= 150);
+  if (!isSurface) return false;
+  if (!ac.onGround && Number.isFinite(ac.verticalRateFpm) && ac.verticalRateFpm <= -250) {
+    return false;
+  }
+  if (!Number.isFinite(ac.lat) || !Number.isFinite(ac.lon) || !Number.isFinite(ac.headingDeg)) {
+    return false;
+  }
+  const runways = getAirportRunways(airportIata);
+  if (!runways.length) return false;
+
+  const gs = Number.isFinite(ac.groundSpeedKt) ? ac.groundSpeedKt : null;
+  for (const rwy of runways) {
+    if (rwy.role === 'arrival') continue;
+    const trueHdg = getRunwayTrueHeading(rwy);
+    if (angularDiffDeg(ac.headingDeg, trueHdg) > LINEUP_MAX_HDG_DIFF_DEG) continue;
+    const rwyLenNm = haversineNm(rwy.threshLat, rwy.threshLon, rwy.endLat, rwy.endLon);
+    const distNm = haversineNm(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const brg = initialBearingDeg(rwy.threshLat, rwy.threshLon, ac.lat, ac.lon);
+    const relRad = toRadians(brg - trueHdg);
+    const alongNm = distNm * Math.cos(relRad);
+    const crossM = Math.abs(distNm * Math.sin(relRad)) * 1852;
+
+    if (
+      rwy.role === 'departure' &&
+      crossM <= 90 &&
+      alongNm >= -0.15 &&
+      alongNm <= rwyLenNm + 0.15
+    ) {
+      return true;
+    }
+    if (
+      crossM <= LINEUP_MAX_CROSS_M &&
+      alongNm >= -0.12 &&
+      alongNm <= LINEUP_MAX_ALONG_NM &&
+      (gs === null || gs <= LINEUP_MAX_SPEED_KT)
+    ) {
+      return true;
+    }
+    if (
+      crossM <= HOLD_SHORT_PAD_MAX_CROSS_M &&
+      alongNm >= HOLD_SHORT_PAD_MIN_ALONG_NM &&
+      alongNm <= HOLD_SHORT_PAD_MAX_ALONG_NM &&
+      (gs === null || gs <= HOLD_SHORT_PAD_MAX_SPEED_KT)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Pure W1+W2 departure runway highlight resolver.
