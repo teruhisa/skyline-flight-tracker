@@ -6220,6 +6220,8 @@ test('Option 1 ATC Radio domain: frequencies, regional policy, D-ATIS parser, BY
   });
   assert.equal(vmDeckOpen.deck.activeChannel.id, 'app');
   assert.equal(vmDeckOpen.miniTuner.visible, false);
+  assert.equal(vmDeckOpen.deck.liveAtc.guide?.steps.length, 3);
+  assert.match(vmDeckOpen.deck.liveAtc.guide.steps[0], /NorCal Approach \(APP\)/);
 
   // Restricted HND view model
   const vmHnd = buildAtcRadioViewModel({
@@ -6230,5 +6232,6 @@ test('Option 1 ATC Radio domain: frequencies, regional policy, D-ATIS parser, BY
   assert.equal(vmHnd.headerPill.atisBadge, 'VHF');
   assert.equal(vmHnd.deck.activeChannel.id, 'gnd');
   assert.equal(vmHnd.deck.liveAtc.supported, false);
+  assert.equal(vmHnd.deck.liveAtc.guide, null);
   assert.match(vmHnd.deck.liveAtc.regionNotice, /Japan/i);
 });

@@ -715,6 +715,15 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
       ? `<div class="atc-error-banner" data-testid="atc-playback-error">${escapeHtml(pb.error)}</div>`
       : '';
 
+    const liveAtcGuideHtml = deck.liveAtc.guide
+      ? `<div class="atc-liveatc-guide" data-testid="atc-liveatc-guide">
+          <div class="atc-liveatc-guide-title">${escapeHtml(deck.liveAtc.guide.title)}</div>
+          <ol class="atc-liveatc-guide-steps">
+            ${deck.liveAtc.guide.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}
+          </ol>
+        </div>`
+      : '';
+
     elements.atcDeckSheet.innerHTML = `
       <div class="atc-deck-handle" aria-hidden="true"></div>
       <div class="atc-deck-header">
@@ -765,6 +774,7 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
           ${byoCtaHtml}
         </div>
 
+        ${liveAtcGuideHtml}
         ${playbackErrorHtml}
 
         <div class="atc-byo-foot">

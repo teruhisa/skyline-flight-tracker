@@ -2124,6 +2124,8 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   assert.equal(els.atcDeckModal.classList.has('hidden'), false);
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-rams-readout"'));
   assert.ok(els.atcDeckSheet.innerHTML.includes('https://www.liveatc.net/search/?icao=KSFO'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-guide"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('SFO Tower (TWR)'));
   assert.ok(els.atcDeckSheet.innerHTML.includes('INFO A'));
   assert.ok(els.atcDeckSheet.innerHTML.includes('Play BYO Stream'));
   assert.equal(els.atcMiniTuner.classList.has('hidden'), true);
@@ -2139,7 +2141,7 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   assert.equal(configuredByo, true);
   assert.equal(closedDeck, true);
 
-  // Restricted HND deck renders regional notice and omits LiveATC link
+  // Restricted HND deck renders regional notice and omits LiveATC link & guide
   const hndDeckVm = buildAtcRadioViewModel({
     primaryAirport: hnd,
     activityFilter: 'queue_dep',
@@ -2148,4 +2150,5 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   renderAtcRadioUi(hndDeckVm, els, {});
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-region-notice"'));
   assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-link"'), false);
+  assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-guide"'), false);
 });

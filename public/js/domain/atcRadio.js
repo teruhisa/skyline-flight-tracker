@@ -202,6 +202,16 @@ export function buildAtcRadioViewModel(state) {
         url: profile.liveAtcUrl,
         regionNotice: profile.regionNotice,
         ctaLabel: profile.icao ? `LiveATC (${profile.icao}) ↗` : 'LiveATC ↗',
+        guide: profile.liveAtcSupported
+          ? {
+              title: 'How to start audio on LiveATC (mobile):',
+              steps: [
+                `Scroll to ${activeChannel.name} (${activeChannel.role}) with green UP status.`,
+                'Tap Listen (HTML5 web player) — skip .pls / .m3u file links.',
+                'Tap Play, then switch back to Skyline; audio keeps playing in the background.',
+              ],
+            }
+          : null,
       },
       byo: {
         configured: Boolean(byoStream),

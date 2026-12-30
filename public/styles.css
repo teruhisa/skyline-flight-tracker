@@ -3718,6 +3718,38 @@ code {
   color: #FFFFFF;
 }
 
+.atc-liveatc-guide {
+  background: rgba(24, 23, 21, 0.045);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.atc-liveatc-guide-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.atc-liveatc-guide-steps {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.atc-liveatc-guide-steps li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 .atc-byo-foot {
   display: flex;
   align-items: center;
