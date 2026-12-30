@@ -9,6 +9,7 @@ import * as calendarIcsFn from '../functions/api/calendar-ics.js';
 import * as airportActivityFn from '../functions/api/airport-activity.js';
 import * as flightLookupFn from '../functions/api/flight-lookup.js';
 import * as destinationWeatherFn from '../functions/api/destination-weather.js';
+import * as atisFn from '../functions/api/atis.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -21,7 +22,7 @@ export const STATIC_SECURITY_HEADERS = Object.freeze({
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'geolocation=(self), camera=(), microphone=(), payment=(), usb=()',
   'Content-Security-Policy':
-    "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.fr; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://server.arcgisonline.com https://*.tile.openstreetmap.fr; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob: https://server.arcgisonline.com https://*.tile.openstreetmap.fr; media-src 'self' https: blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://server.arcgisonline.com https://*.tile.openstreetmap.fr; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
 });
 
 /**
@@ -79,6 +80,7 @@ const API_ROUTES = {
   '/api/airport-activity': airportActivityFn,
   '/api/flight-lookup': flightLookupFn,
   '/api/destination-weather': destinationWeatherFn,
+  '/api/atis': atisFn,
 };
 
 function readNodeRequestBody(req, maxBytes = MAX_API_BODY_BYTES) {

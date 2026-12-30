@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { loadPersistedState, savePersistedState } from '../public/js/client/stateStore.js';
 import {
   fetchAirportActivity,
+  fetchAirportAtis,
   fetchDestinationWeather,
   fetchFlightsFromIcsUrl,
   fetchRuntimeConfig,
   lookupFlight,
 } from '../public/js/client/apiClient.js';
+import { AudioRadioController } from '../public/js/client/audioRadioController.js';
 import {
   cacheFlightMapPack,
   clearAllFlightCaches,
@@ -21,7 +23,12 @@ import {
 } from '../public/js/client/tileCacheManager.js';
 import { getCurrentLocationOnce, GpsWatcher } from '../public/js/client/gpsTracker.js';
 import { syncFlightsFromGoogleCalendar } from '../public/js/client/googleCalendarClient.js';
-import { renderAirportView, renderFlightDetailCard } from '../public/js/client/sduiRenderer.js';
+import {
+  renderAirportView,
+  renderAtcRadioUi,
+  renderFlightDetailCard,
+} from '../public/js/client/sduiRenderer.js';
+import { buildAtcRadioViewModel } from '../public/js/domain/atcRadio.js';
 import { SheetCurtainController } from '../public/js/client/sheetCurtain.js';
 import {
   buildAirportViewModel,
@@ -1878,4 +1885,267 @@ test('QA-028: clearFeedback resets transient Route banner and clears on flight s
   const switchTabMatch = mainSrc.match(/function switchTab\(tabName\) \{[\s\S]*?\n\}/);
   assert.ok(switchTabMatch);
   assert.equal(switchTabMatch[0].includes('clearFeedback'), false);
+});
+
+test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateStore BYO persistence, apiClient, and R2 renderer', async () => {
+  // 1. AudioRadioController lifecycle (play, waiting, playing, error, stop, MediaSession, TTS)
+  const audioEvents = new Map();
+  let pausedCalled = false;
+  let playShouldFail = null;
+  class FakeAudio {
+    constructor() {
+      this.src = '';
+      this.preload = '';
+      this.playsInline = false;
+    }
+    addEventListener(type, fn) {
+      audioEvents.set(type, fn);
+    }
+    async play() {
+      if (playShouldFail) throw playShouldFail;
+      audioEvents.get('playing')?.();
+    }
+    pause() {
+      pausedCalled = true;
+      audioEvents.get('pause')?.();
+    }
+    removeAttribute() {}
+    load() {}
+  }
+
+  const actionHandlers = new Map();
+  const fakeMediaSession = {
+    metadata: null,
+    playbackState: 'none',
+    setActionHandler(name, fn) {
+      actionHandlers.set(name, fn);
+    },
+  };
+  class FakeMediaMetadata {
+    constructor(init) {
+      Object.assign(this, init);
+    }
+  }
+
+  let spokenUtterance = null;
+  let ttsCancelled = false;
+  const fakeSpeech = {
+    speak(u) {
+      spokenUtterance = u;
+    },
+    cancel() {
+      ttsCancelled = true;
+    },
+  };
+  class FakeUtterance {
+    constructor(text) {
+      this.text = text;
+      this.rate = 1;
+    }
+  }
+
+  const states = [];
+  const ttsStates = [];
+  const ctrl = new AudioRadioController({
+    AudioCtor: FakeAudio,
+    MediaMetadataCtor: FakeMediaMetadata,
+    mediaSession: fakeMediaSession,
+    speechSynthesis: fakeSpeech,
+    UtteranceCtor: FakeUtterance,
+    onStateChange: (s) => states.push(s),
+    onTtsChange: (v) => ttsStates.push(v),
+  });
+
+  // Invalid non-HTTPS rejected cleanly
+  assert.equal(await ctrl.play('http://insecure.example/stream.mp3'), false);
+  assert.equal(states.at(-1).status, 'error');
+
+  // Valid HTTPS play sets MediaSession metadata & playing state
+  const ok = await ctrl.play('https://radio.example.com/ksfo-twr.mp3', {
+    airportIata: 'SFO',
+    airportIcao: 'KSFO',
+    channelRole: 'TWR',
+    channelName: 'SFO Tower',
+    frequency: '120.50',
+  });
+  assert.equal(ok, true);
+  assert.equal(states.at(-1).status, 'playing');
+  assert.equal(fakeMediaSession.metadata.title, 'SFO SFO Tower · 120.50 MHz');
+  assert.equal(fakeMediaSession.playbackState, 'playing');
+
+  // Buffering / error / pause via MediaSession action handler
+  audioEvents.get('waiting')?.();
+  assert.equal(states.at(-1).status, 'buffering');
+  actionHandlers.get('pause')?.();
+  assert.equal(pausedCalled, true);
+  assert.equal(states.at(-1).status, 'idle');
+
+  // NotAllowedError yields Safari tap guidance
+  playShouldFail = Object.assign(new Error('denied'), { name: 'NotAllowedError' });
+  assert.equal(await ctrl.play('https://radio.example.com/ksfo-twr.mp3'), false);
+  assert.match(states.at(-1).error, /Tap Play again/i);
+  playShouldFail = null;
+
+  // TTS toggle start -> end -> stop
+  assert.equal(ctrl.toggleTts('SFO ATIS INFO A'), true);
+  assert.equal(spokenUtterance.text, 'SFO ATIS INFO A');
+  assert.equal(ttsStates.at(-1), true);
+  spokenUtterance.onend();
+  assert.equal(ttsStates.at(-1), false);
+  ctrl.toggleTts('SFO ATIS INFO B');
+  assert.equal(ctrl.toggleTts('SFO ATIS INFO B'), false);
+  assert.equal(ttsCancelled, true);
+
+  // 2. stateStore persists HTTPS atcByoStreams and strips insecure http:// entries
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = createFakeLocalStorage();
+  try {
+    savePersistedState({
+      settings: {
+        atcByoStreams: {
+          SFO: { url: 'https://radio.example.com/ksfo.mp3', label: 'My SDR' },
+          JFK: { url: 'http://insecure.example/kjfk.mp3', label: 'Bad' },
+        },
+      },
+    });
+    const loaded = loadPersistedState();
+    assert.deepEqual(loaded.settings.atcByoStreams, {
+      SFO: { url: 'https://radio.example.com/ksfo.mp3', label: 'My SDR' },
+    });
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+
+  // 3. apiClient.fetchAirportAtis calls /api/atis?icao=KSFO
+  const origFetch = globalThis.fetch;
+  let capturedAtisUrl = '';
+  globalThis.fetch = async (url) => {
+    capturedAtisUrl = String(url);
+    return new Response(JSON.stringify({ ok: true, available: true, atis: { code: 'A' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const res = await fetchAirportAtis({ iata: 'SFO', icao: 'KSFO' });
+    assert.equal(capturedAtisUrl, '/api/atis?icao=KSFO');
+    assert.equal(res.atis.code, 'A');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 4. renderAtcRadioUi renders R2 Header Pill, Half-Sheet Deck, and Mini-Tuner with callbacks
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const classState = () => {
+    const set = new Set();
+    return {
+      toggle(cls, force) {
+        if (force) set.add(cls);
+        else set.delete(cls);
+      },
+      has(cls) {
+        return set.has(cls);
+      },
+    };
+  };
+  const deckListeners = new Map();
+  const makeMockContainer = () => ({
+    innerHTML: '',
+    classList: classState(),
+    attrs: {},
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    querySelector(sel) {
+      return {
+        addEventListener: (_evt, fn) => deckListeners.set(sel, fn),
+      };
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-atc-channel]') {
+        return [
+          {
+            dataset: { atcChannel: 'gnd' },
+            addEventListener: (_evt, fn) => deckListeners.set('ch:gnd', fn),
+          },
+        ];
+      }
+      return [
+        {
+          addEventListener: (_evt, fn) => deckListeners.set(sel, fn),
+        },
+      ];
+    },
+  });
+
+  const els = {
+    atcRadioPill: makeMockContainer(),
+    atcMiniTuner: makeMockContainer(),
+    atcDeckModal: makeMockContainer(),
+    atcDeckSheet: makeMockContainer(),
+  };
+
+  let pickedChannel = null;
+  let toggledTtsText = null;
+  let toggledPlay = false;
+  let configuredByo = false;
+  let closedDeck = false;
+
+  const sfoDeckVm = buildAtcRadioViewModel({
+    primaryAirport: sfo,
+    activityFilter: 'queue_dep',
+    atcDeckOpen: true,
+    atisByIcao: {
+      KSFO: {
+        loading: false,
+        data: {
+          code: 'A',
+          time: '0456Z',
+          summary: 'WIND 29011KT · ALT 30.04 · RWY 28L/28R',
+          entries: [{ type: 'combined', datis: 'SFO ATIS INFO A 0456Z.' }],
+        },
+      },
+    },
+    settings: { atcByoStreams: { SFO: { url: 'https://radio.example.com/twr.mp3', label: 'My SDR' } } },
+  });
+
+  renderAtcRadioUi(sfoDeckVm, els, {
+    onCloseDeck: () => { closedDeck = true; },
+    onSelectChannel: (c) => { pickedChannel = c; },
+    onToggleTts: (t) => { toggledTtsText = t; },
+    onToggleByoPlay: () => { toggledPlay = true; },
+    onConfigureByo: () => { configuredByo = true; },
+  });
+
+  assert.equal(els.atcRadioPill.classList.has('hidden'), false);
+  assert.ok(els.atcRadioPill.innerHTML.includes('120.50'));
+  assert.ok(els.atcRadioPill.innerHTML.includes('>A<'));
+  assert.equal(els.atcDeckModal.classList.has('hidden'), false);
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-rams-readout"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('https://www.liveatc.net/search/?icao=KSFO'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('INFO A'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('Play BYO Stream'));
+  assert.equal(els.atcMiniTuner.classList.has('hidden'), true);
+
+  deckListeners.get('ch:gnd')?.();
+  deckListeners.get('[data-atc-action="toggle-tts"]')?.();
+  deckListeners.get('[data-atc-action="toggle-byo-play"]')?.();
+  deckListeners.get('[data-atc-action="configure-byo"]')?.();
+  deckListeners.get('[data-atc-action="close-deck"]')?.();
+  assert.equal(pickedChannel, 'gnd');
+  assert.equal(toggledTtsText, 'SFO ATIS INFO A 0456Z.');
+  assert.equal(toggledPlay, true);
+  assert.equal(configuredByo, true);
+  assert.equal(closedDeck, true);
+
+  // Restricted HND deck renders regional notice and omits LiveATC link
+  const hndDeckVm = buildAtcRadioViewModel({
+    primaryAirport: hnd,
+    activityFilter: 'queue_dep',
+    atcDeckOpen: true,
+  });
+  renderAtcRadioUi(hndDeckVm, els, {});
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-region-notice"'));
+  assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-link"'), false);
 });

@@ -1628,3 +1628,98 @@ test('API contract (QA-030): /api/airport-activity and /api/destination-weather 
     }
   );
 });
+
+test('API contract (Option 1 ATC Radio): /api/atis proxies US FAA D-ATIS, fast-paths non-US hubs, and serves media-src CSP', async () => {
+  let atisUpstreamCalls = 0;
+
+  await withServer(
+    async ({ baseUrl }) => {
+      // Static HTML security headers include media-src https: blob: for BYO HTTPS audio
+      const indexRes = await fetch(`${baseUrl}/`);
+      assert.equal(indexRes.status, 200);
+      assert.match(indexRes.headers.get('content-security-policy') || '', /media-src 'self' https: blob:/);
+
+      // Validation & method/CORS guards
+      assert.equal((await fetch(`${baseUrl}/api/atis?icao=123`)).status, 400);
+      assert.equal((await fetch(`${baseUrl}/api/atis?iata=ZZZ`)).status, 404);
+      assert.equal((await fetch(`${baseUrl}/api/atis?icao=KSFO`, { method: 'POST' })).status, 405);
+      assert.equal(
+        (await fetch(`${baseUrl}/api/atis?icao=KSFO`, { headers: { Origin: 'https://evil.example' } })).status,
+        403
+      );
+
+      // Non-US hub (HND / RJTT) fast-paths with available=false without touching upstream
+      const hndRes = await fetch(`${baseUrl}/api/atis?iata=HND`);
+      assert.equal(hndRes.status, 200);
+      const hndJson = await hndRes.json();
+      assert.equal(hndJson.ok, true);
+      assert.equal(hndJson.available, false);
+      assert.equal(hndJson.reason, 'us_datis_only');
+      assert.equal(hndJson.icao, 'RJTT');
+      assert.equal(atisUpstreamCalls, 0);
+
+      // US hub (SFO / KSFO) fetches and normalizes FAA D-ATIS JSON
+      const sfoRes = await fetch(`${baseUrl}/api/atis?iata=SFO`);
+      assert.equal(sfoRes.status, 200);
+      assert.match(sfoRes.headers.get('cache-control') || '', /s-maxage=120/);
+      const sfoJson = await sfoRes.json();
+      assert.equal(sfoJson.ok, true);
+      assert.equal(sfoJson.available, true);
+      assert.equal(sfoJson.icao, 'KSFO');
+      assert.equal(sfoJson.atis.code, 'A');
+      assert.equal(sfoJson.atis.time, '0456');
+      assert.equal(sfoJson.atis.wind, '10007KT');
+      assert.equal(sfoJson.atis.altimeter, '29.92');
+      assert.deepEqual(sfoJson.atis.runways, ['19L', '10L', '10R']);
+      assert.equal(atisUpstreamCalls, 1);
+
+      // Upstream 404 returns clean available=false
+      const missingRes = await fetch(`${baseUrl}/api/atis?icao=KSQL`);
+      assert.equal(missingRes.status, 200);
+      const missingJson = await missingRes.json();
+      assert.equal(missingJson.available, false);
+      assert.equal(missingJson.reason, 'not_published');
+    },
+    {
+      FETCH_FN: createMockFetch({
+        customHandler: async (_u, _init, parsed) => {
+          if (parsed.origin === 'https://atis.info' && parsed.pathname === '/api/ksfo') {
+            atisUpstreamCalls += 1;
+            return new Response(
+              JSON.stringify([
+                {
+                  airport: 'KSFO',
+                  type: 'combined',
+                  code: 'A',
+                  time: '0456',
+                  datis:
+                    'SFO ATIS INFO A 0456Z. 10007KT 4SM RA BR A2992. ILS RY 19L APP IN USE. DEPG RWYS 10L, 10R.',
+                },
+              ]),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (parsed.origin === 'https://atis.info' && parsed.pathname === '/api/ksql') {
+            return new Response('Not Found', { status: 404 });
+          }
+          return null;
+        },
+      }),
+    }
+  );
+
+  // Upstream network failure returns clean 503
+  await withServer(
+    async ({ baseUrl }) => {
+      const res = await fetch(`${baseUrl}/api/atis?icao=KJFK`);
+      assert.equal(res.status, 503);
+      const json = await res.json();
+      assert.equal(json.ok, false);
+    },
+    {
+      FETCH_FN: async () => {
+        throw new Error('Upstream offline');
+      },
+    }
+  );
+});

@@ -99,3 +99,14 @@ export async function fetchDestinationWeather(iata, coords = null) {
   const data = await parseJsonResponse(res, 'Destination weather lookup failed');
   return data.weather || null;
 }
+
+export async function fetchAirportAtis(airport) {
+  const icao = String(airport?.icao || '').trim().toUpperCase();
+  const iata = String(airport?.iata || '').trim().toUpperCase();
+  if (!icao && !iata) return null;
+  const params = new URLSearchParams();
+  if (icao) params.set('icao', icao);
+  else params.set('iata', iata);
+  const res = await fetch(`/api/atis?${params.toString()}`);
+  return parseJsonResponse(res, 'FAA D-ATIS lookup failed');
+}

@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'skyline-shell-v86';
+const SHELL_CACHE = 'skyline-shell-v87';
 const RUNTIME_TILE_CACHE = 'skyline-tiles-runtime-v3';
 const AIRLINE_LOGO_CACHE = 'skyline-airlines-v1';
 const MAX_RUNTIME_TILES = 250;
@@ -18,6 +18,7 @@ const SHELL_ASSETS = [
   '/js/data/appVersion.js',
   '/js/data/airlines.js',
   '/js/data/airports.js',
+  '/js/data/atcFrequencies.js',
   '/js/data/runways.js',
   '/js/domain/geoMath.js',
   '/js/domain/airportLocator.js',
@@ -28,6 +29,7 @@ const SHELL_ASSETS = [
   '/js/domain/airlineIcon.js',
   '/js/domain/phaseIcon.js',
   '/js/domain/airportTimezone.js',
+  '/js/domain/atcRadio.js',
   '/js/domain/pilotChronograph.js',
   '/js/domain/routeBriefing.js',
   '/js/domain/routeValidator.js',
@@ -41,6 +43,7 @@ const SHELL_ASSETS = [
   '/js/domain/presenter.js',
   '/js/client/stateStore.js',
   '/js/client/apiClient.js',
+  '/js/client/audioRadioController.js',
   '/js/client/mapController.js',
   '/js/client/tileCacheManager.js',
   '/js/client/gpsTracker.js',

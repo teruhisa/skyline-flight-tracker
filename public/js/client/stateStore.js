@@ -16,6 +16,7 @@ const DEFAULT_PERSISTED = {
     commercialOnly: true,
     keyHintDismissed: false,
     tempUnit: 'F',
+    atcByoStreams: {},
   },
 };
 
@@ -43,6 +44,23 @@ function sanitizeKnownArrivalsByAirport(raw) {
       cleanMap[key] = ts;
     }
     if (Object.keys(cleanMap).length > 0) out[iata] = cleanMap;
+  }
+  return out;
+}
+
+function sanitizeAtcByoStreams(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  for (const [rawIata, entry] of Object.entries(raw)) {
+    const iata = String(rawIata || '').trim().toUpperCase();
+    if (!/^[A-Z]{3,4}$/.test(iata)) continue;
+    const rawUrl = typeof entry === 'string' ? entry.trim() : typeof entry?.url === 'string' ? entry.url.trim() : '';
+    if (!rawUrl || !rawUrl.startsWith('https://') || rawUrl.length > 512) continue;
+    const label =
+      typeof entry === 'object' && typeof entry?.label === 'string' && entry.label.trim()
+        ? entry.label.trim().slice(0, 60)
+        : '';
+    out[iata] = label ? { url: rawUrl, label } : { url: rawUrl };
   }
   return out;
 }
@@ -75,6 +93,7 @@ export function loadPersistedState() {
           typeof rawSettings.commercialOnly === 'boolean' ? rawSettings.commercialOnly : true,
         keyHintDismissed: Boolean(rawSettings.keyHintDismissed),
         tempUnit: rawSettings.tempUnit === 'C' ? 'C' : 'F',
+        atcByoStreams: sanitizeAtcByoStreams(rawSettings.atcByoStreams),
       },
     };
   } catch {
@@ -94,7 +113,12 @@ export function savePersistedState(state) {
         ? state.unitedTelemetryByFlight
         : {},
       knownArrivalsByAirport: sanitizeKnownArrivalsByAirport(state.knownArrivalsByAirport),
-      settings: isPlainObject(state.settings) ? state.settings : { ...DEFAULT_PERSISTED.settings },
+      settings: isPlainObject(state.settings)
+        ? {
+            ...state.settings,
+            atcByoStreams: sanitizeAtcByoStreams(state.settings.atcByoStreams),
+          }
+        : { ...DEFAULT_PERSISTED.settings },
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(toPersist));
     return true;

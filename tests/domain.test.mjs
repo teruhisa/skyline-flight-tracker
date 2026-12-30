@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 
 import { AIRPORTS, PEER_ONLY_AIRPORTS } from '../public/js/data/airports.js';
 import { AIRLINES } from '../public/js/data/airlines.js';
+import { ATC_FREQUENCIES_BY_IATA, getAirportAtcProfile } from '../public/js/data/atcFrequencies.js';
 import { AIRPORT_RUNWAYS, PEER_CORRIDOR_RUNWAYS, getCorridorRunways } from '../public/js/data/runways.js';
+import {
+  buildAtcRadioViewModel,
+  isUsDatisAirport,
+  parseDatisSummary,
+  recommendChannelForPhase,
+  resolveByoStreamForAirport,
+  validateByoStreamUrl,
+} from '../public/js/domain/atcRadio.js';
 import {
   angularDiffDeg,
   greatCirclePath,
@@ -6106,4 +6115,120 @@ test('QA-032: registers APAC/AU/EEA/African carriers (incl. QLK alias) and keeps
     [...jnbComm.takingOff, ...jnbComm.approaching, ...jnbComm.taxiing].map((a) => a.iataCode).sort(),
     ['4Z412', 'AT201', 'FA105', 'MS840', 'SA203']
   );
+});
+
+test('Option 1 ATC Radio domain: frequencies, regional policy, D-ATIS parser, BYO HTTPS validation, and R2 ViewModel', () => {
+  const sfo = findAirportByCode('SFO');
+  const hnd = findAirportByCode('HND');
+  const sin = findAirportByCode('SIN');
+  const cdg = findAirportByCode('CDG');
+  const syd = findAirportByCode('SYD');
+  const oak = findAirportByCode('OAK');
+
+  assert.ok(ATC_FREQUENCIES_BY_IATA.SFO);
+  const sfoProfile = getAirportAtcProfile(sfo);
+  assert.equal(sfoProfile.liveAtcSupported, true);
+  assert.equal(sfoProfile.liveAtcUrl, 'https://www.liveatc.net/search/?icao=KSFO');
+  assert.equal(sfoProfile.regionNotice, null);
+  assert.equal(sfoProfile.channels.length, 5);
+
+  for (const restricted of [hnd, sin, cdg]) {
+    const prof = getAirportAtcProfile(restricted);
+    assert.equal(prof.liveAtcSupported, false, `${restricted.iata} must show regional restriction`);
+    assert.equal(prof.liveAtcUrl, null);
+    assert.ok(prof.regionNotice.length > 10);
+  }
+  assert.equal(getAirportAtcProfile(syd).liveAtcSupported, true);
+  const oakProfile = getAirportAtcProfile(oak);
+  assert.equal(oakProfile.hasCuratedFrequencies, false);
+  assert.equal(oakProfile.liveAtcUrl, 'https://www.liveatc.net/search/?icao=KOAK');
+
+  // Phase auto-recommendation
+  assert.equal(recommendChannelForPhase('queue_dep').channelId, 'twr');
+  assert.equal(recommendChannelForPhase('approaching').channelId, 'app');
+  assert.equal(recommendChannelForPhase('ground').channelId, 'gnd');
+  assert.equal(recommendChannelForPhase('unknown').channelId, 'twr');
+
+  // Strict HTTPS BYO stream validation
+  assert.deepEqual(validateByoStreamUrl(''), { valid: true, url: '' });
+  assert.equal(validateByoStreamUrl('https://icecast.example.com/ksfo.mp3').valid, true);
+  assert.equal(validateByoStreamUrl('http://icecast.example.com/ksfo.mp3').valid, false);
+  assert.equal(validateByoStreamUrl('javascript:alert(1)').valid, false);
+  assert.equal(validateByoStreamUrl('https://example.com/has space.mp3').valid, false);
+  assert.equal(validateByoStreamUrl('not a url').valid, false);
+
+  // D-ATIS parser
+  const parsedDatis = parseDatisSummary(
+    'SFO ATIS INFO A 0456Z. 29011G18KT 10SM FEW025 14/09 A3004. ILS RY 28L AND 28R APCH IN USE. DEPG RWYS 01L, 01R.'
+  );
+  assert.equal(parsedDatis.infoCode, 'A');
+  assert.equal(parsedDatis.timeZulu, '0456Z');
+  assert.equal(parsedDatis.wind, '29011G18KT');
+  assert.equal(parsedDatis.altimeter, '30.04');
+  assert.deepEqual(parsedDatis.runways, ['28L', '28R', '01L', '01R']);
+  assert.match(parsedDatis.summary, /WIND 29011G18KT/);
+  assert.match(parsedDatis.summary, /ALT 30\.04/);
+  assert.equal(parseDatisSummary('').summary, '');
+
+  assert.equal(isUsDatisAirport(sfo), true);
+  assert.equal(isUsDatisAirport(hnd), false);
+
+  const byo = resolveByoStreamForAirport(
+    { atcByoStreams: { SFO: { url: 'https://radio.home.example/twr.mp3', label: 'Home RTL-SDR' } } },
+    'SFO'
+  );
+  assert.deepEqual(byo, { url: 'https://radio.home.example/twr.mp3', label: 'Home RTL-SDR' });
+  assert.equal(resolveByoStreamForAirport({ atcByoStreams: { SFO: 'http://insecure.example/x' } }, 'SFO'), null);
+
+  // Layout R2 ViewModel: SFO DEP + live D-ATIS + BYO playing with deck closed -> mini-tuner visible
+  const vmSfo = buildAtcRadioViewModel({
+    primaryAirport: sfo,
+    activityFilter: 'queue_dep',
+    atcDeckOpen: false,
+    atisByIcao: {
+      KSFO: {
+        loading: false,
+        data: {
+          code: 'A',
+          time: '0456Z',
+          summary: parsedDatis.summary,
+          entries: [{ type: 'combined', datis: 'SFO ATIS INFO A 0456Z.' }],
+        },
+      },
+    },
+    settings: { atcByoStreams: { SFO: { url: 'https://radio.home.example/twr.mp3', label: 'Home RTL-SDR' } } },
+    atcPlayback: {
+      status: 'playing',
+      airportIata: 'SFO',
+      channelRole: 'TWR',
+      frequency: '120.50',
+      streamUrl: 'https://radio.home.example/twr.mp3',
+    },
+  });
+  assert.equal(vmSfo.headerPill.frequency, '120.50');
+  assert.equal(vmSfo.headerPill.atisBadge, 'A');
+  assert.equal(vmSfo.headerPill.isPlaying, true);
+  assert.equal(vmSfo.miniTuner.visible, true);
+  assert.match(vmSfo.miniTuner.label, /SFO TWR · 120\.50/);
+
+  // Deck open hides persistent mini-tuner to avoid duplicate playback bars
+  const vmDeckOpen = buildAtcRadioViewModel({
+    primaryAirport: sfo,
+    activityFilter: 'approaching',
+    atcDeckOpen: true,
+    atcPlayback: { status: 'playing', airportIata: 'SFO', channelRole: 'APP', frequency: '135.10' },
+  });
+  assert.equal(vmDeckOpen.deck.activeChannel.id, 'app');
+  assert.equal(vmDeckOpen.miniTuner.visible, false);
+
+  // Restricted HND view model
+  const vmHnd = buildAtcRadioViewModel({
+    primaryAirport: hnd,
+    activityFilter: 'ground',
+    atcDeckOpen: true,
+  });
+  assert.equal(vmHnd.headerPill.atisBadge, 'VHF');
+  assert.equal(vmHnd.deck.activeChannel.id, 'gnd');
+  assert.equal(vmHnd.deck.liveAtc.supported, false);
+  assert.match(vmHnd.deck.liveAtc.regionNotice, /Japan/i);
 });

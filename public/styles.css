@@ -3189,7 +3189,565 @@ code {
 
 @media (prefers-reduced-motion: reduce) {
   .settings-hint-dot::after,
-  .settings-hint-bubble {
+  .settings-hint-bubble,
+  .atc-eq-bar {
     animation: none !important;
   }
+}
+
+/* ============================================================================
+   Option 1 · Layout R2: Header Frequency Pill + Half-Sheet ATC Comms Deck
+   ============================================================================ */
+
+.panel-header-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.atc-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(217, 83, 30, 0.42);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(24, 23, 21, 0.04);
+  transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.atc-header-pill:active {
+  transform: scale(0.97);
+}
+
+.atc-header-pill.is-playing {
+  background: var(--text);
+  color: #FAF8F4;
+  border-color: var(--text);
+}
+
+.atc-header-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+.atc-header-pill-freq {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.atc-header-pill-atis {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--sage-bg);
+  color: var(--sage);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.atc-header-pill.is-playing .atc-header-pill-atis {
+  background: rgba(46, 111, 94, 0.34);
+  color: #A7F3D0;
+}
+
+/* Equalizer bars */
+@keyframes atcEqPulse {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.atc-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.atc-eq-bar {
+  width: 2.5px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: bottom;
+  animation: atcEqPulse 0.85s ease-in-out infinite;
+}
+
+.atc-eq-bar:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.atc-eq-bar:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+/* Persistent Mini-Tuner Bar above Bottom Nav */
+.atc-mini-tuner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--text);
+  color: #FAF8F4;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  z-index: 24;
+  flex-shrink: 0;
+}
+
+.atc-mini-tuner-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.atc-mini-tuner-text {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.atc-mini-tuner-label {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.atc-mini-tuner-sub {
+  font-size: 11px;
+  color: rgba(250, 248, 244, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.atc-mini-tuner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.atc-mini-lock-tag {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(250, 248, 244, 0.82);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.atc-mini-stop-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: none;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* R2 Half-Sheet Comms Deck */
+.atc-deck-modal .atc-deck-backdrop {
+  background: rgba(24, 23, 21, 0.34);
+}
+
+.atc-deck-sheet {
+  max-height: min(74dvh, 560px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border-strong);
+  border-top-left-radius: 18px;
+  border-top-right-radius: 18px;
+  overflow: hidden;
+}
+
+.atc-deck-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(24, 23, 21, 0.22);
+  margin: 8px auto 4px;
+  flex-shrink: 0;
+}
+
+.atc-deck-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.atc-deck-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.atc-deck-title-row h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.atc-deck-scroll {
+  overflow-y: auto;
+  padding: 12px 16px calc(16px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* Dieter Rams Carbon Frequency Readout */
+.atc-rams-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--text);
+  color: #FAF8F4;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.atc-rams-caption {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(250, 248, 244, 0.62);
+}
+
+.atc-rams-freq {
+  margin-top: 4px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.atc-rams-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(250, 248, 244, 0.6);
+  margin-left: 2px;
+}
+
+.atc-rams-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.atc-rams-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #FAF8F4;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.atc-rams-badge.is-live {
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+.atc-rams-icao {
+  font-size: 10.5px;
+  color: rgba(250, 248, 244, 0.56);
+}
+
+/* 5-Channel VHF Selector Grid */
+.atc-channel-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.atc-ch-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.atc-ch-btn:active {
+  transform: scale(0.97);
+}
+
+.atc-ch-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+.atc-ch-role {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.atc-ch-freq {
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.atc-ch-rec-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.atc-ch-btn.active .atc-ch-rec-dot {
+  background: #FFFFFF;
+}
+
+/* D-ATIS Card */
+.atc-datis-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.atc-datis-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.atc-datis-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.atc-info-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--sage-bg);
+  color: var(--sage);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.atc-datis-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.atc-datis-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.atc-mini-btn {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.atc-mini-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+.atc-datis-summary {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.38;
+}
+
+.atc-datis-details {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.atc-datis-details summary {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.atc-datis-raw {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+/* Regional Notice & Listen Actions */
+.atc-region-notice {
+  border-radius: 10px;
+  background: rgba(181, 118, 20, 0.11);
+  border: 1px solid rgba(181, 118, 20, 0.32);
+  color: #6E4609;
+  padding: 9px 11px;
+  font-size: 11.5px;
+  line-height: 1.42;
+}
+
+.atc-listen-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.atc-listen-grid.single-col {
+  grid-template-columns: 1fr;
+}
+
+.atc-liveatc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--text);
+  color: #FAF8F4;
+  border: 1px solid var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.atc-byo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.atc-byo-btn.is-playing {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+.atc-byo-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.atc-link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.atc-error-banner {
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: rgba(185, 28, 28, 0.09);
+  border: 1px solid rgba(185, 28, 28, 0.25);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.38;
+}
+
+.atc-field-error {
+  color: var(--danger) !important;
+  font-weight: 600;
 }

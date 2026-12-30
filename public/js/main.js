@@ -38,15 +38,22 @@ import {
 } from './domain/radarUpdatePolicy.js';
 import { renderAirlineIconSvg } from './domain/airlineIcon.js';
 import { formatRouteHeaderLabel } from './domain/routeBriefing.js';
+import {
+  buildAtcRadioViewModel,
+  isUsDatisAirport,
+  validateByoStreamUrl,
+} from './domain/atcRadio.js';
 
 import { loadPersistedState, savePersistedState } from './client/stateStore.js';
 import {
   fetchAirportActivity,
+  fetchAirportAtis,
   fetchDestinationWeather,
   fetchFlightsFromIcsUrl,
   fetchRuntimeConfig,
   lookupFlight,
 } from './client/apiClient.js';
+import { AudioRadioController } from './client/audioRadioController.js';
 import { extractFlightsFromIcs, extractFlightsFromPastedText } from './domain/icsCalendarParser.js';
 import { getPhaseBadgeMeta, MapController, resolveSurfaceStatus } from './client/mapController.js';
 import {
@@ -59,6 +66,7 @@ import { getCurrentLocationOnce, GpsWatcher } from './client/gpsTracker.js';
 import { syncFlightsFromGoogleCalendar } from './client/googleCalendarClient.js';
 import {
   renderAirportView,
+  renderAtcRadioUi,
   renderAzimuthScopeSvg,
   renderFlightDetailCard,
 } from './client/sduiRenderer.js';
@@ -98,6 +106,21 @@ const state = {
   routeLookupFlightId: null,
   routeClockTimer: null,
   destinationWeatherByIata: {},
+  atisByIcao: {},
+  atcDeckOpen: false,
+  atcSelectedChannelId: null,
+  atcLastPhaseFilter: 'queue_dep',
+  atcTtsSpeaking: false,
+  atcPlayback: {
+    status: 'idle',
+    error: '',
+    streamUrl: '',
+    airportIata: null,
+    airportIcao: null,
+    channelRole: null,
+    channelName: null,
+    frequency: null,
+  },
   routeRefreshAtByFlightId: {},
   routeAdsbClearedAtByFlightId: {},
   airborneSeenMap: new Map(),
@@ -116,6 +139,16 @@ const state = {
 
 const mapCtrl = new MapController('map');
 const gpsWatcher = new GpsWatcher();
+const audioRadio = new AudioRadioController({
+  onStateChange: (playback) => {
+    state.atcPlayback = playback;
+    renderAtcRadio();
+  },
+  onTtsChange: (speaking) => {
+    state.atcTtsSpeaking = speaking;
+    renderAtcRadio();
+  },
+});
 const sheetCurtain = new SheetCurtainController({
   stageEl: document.getElementById('workspace-stage'),
   mapSectionEl: document.getElementById('map-section'),
@@ -140,6 +173,11 @@ const els = {
   btnRefreshRadar: document.getElementById('btn-refresh-radar'),
   airportTitle: document.getElementById('airport-title'),
   airportSubtitle: document.getElementById('airport-subtitle'),
+  atcRadioPill: document.getElementById('btn-atc-radio-pill'),
+  atcMiniTuner: document.getElementById('atc-mini-tuner'),
+  atcDeckModal: document.getElementById('atc-deck-modal'),
+  atcDeckBackdrop: document.getElementById('atc-deck-backdrop'),
+  atcDeckSheet: document.getElementById('atc-deck-sheet'),
   airportPicker: document.getElementById('airport-picker'),
   airportSearchInput: document.getElementById('airport-search-input'),
   airportSearchResults: document.getElementById('airport-search-results'),
@@ -170,6 +208,12 @@ const els = {
   settingGoogleClientId: document.getElementById('setting-google-client-id'),
   settingAirlabsKey: document.getElementById('setting-airlabs-key'),
   settingAviationstackKey: document.getElementById('setting-aviationstack-key'),
+  settingsAtcAirportTag: document.getElementById('settings-atc-airport-tag'),
+  settingsAtcAirportName: document.getElementById('settings-atc-airport-name'),
+  settingAtcStreamUrl: document.getElementById('setting-atc-stream-url'),
+  settingAtcStreamLabel: document.getElementById('setting-atc-stream-label'),
+  settingAtcStreamError: document.getElementById('setting-atc-stream-error'),
+  btnClearAtcStream: document.getElementById('btn-clear-atc-stream'),
   cacheStorageSummary: document.getElementById('cache-storage-summary'),
   settingsVersionLabel: document.getElementById('settings-version-label'),
   btnReloadApp: document.getElementById('btn-reload-app'),
@@ -595,6 +639,7 @@ async function loadTransientRoutePreview(callsign, dateRaw, context = {}, liveAi
   state.routeLookupFlightId = parsed ? state.previewFlight.id : null;
   syncLoadingChrome();
   updateRouteTabState();
+  renderAtcRadio();
 
   if (!parsed) return;
   renderAll();
@@ -647,6 +692,93 @@ function handleToggleTempUnit() {
 }
 
 const WEATHER_TTL_MS = 10 * 60 * 1000;
+const ATIS_TTL_MS = 2 * 60 * 1000;
+
+async function ensureAirportAtis(airport, { force = false } = {}) {
+  if (!airport || !isUsDatisAirport(airport) || !navigator.onLine) return;
+  const icao = String(airport.icao || '').trim().toUpperCase();
+  if (!icao) return;
+  const existing = state.atisByIcao[icao];
+  const now = Date.now();
+  if (existing?.loading) return;
+  if (!force && existing?.fetchedAtMs && now - existing.fetchedAtMs < ATIS_TTL_MS) return;
+
+  state.atisByIcao[icao] = {
+    data: existing?.data || null,
+    loading: true,
+    error: null,
+    fetchedAtMs: existing?.fetchedAtMs || 0,
+  };
+  renderAtcRadio();
+  try {
+    const res = await fetchAirportAtis(airport);
+    state.atisByIcao[icao] = {
+      data: res?.available && res?.atis ? res.atis : null,
+      loading: false,
+      error: null,
+      fetchedAtMs: Date.now(),
+    };
+  } catch (err) {
+    state.atisByIcao[icao] = {
+      data: existing?.data || null,
+      loading: false,
+      error: err?.message || 'FAA D-ATIS unavailable',
+      fetchedAtMs: Date.now() - ATIS_TTL_MS + 30 * 1000,
+    };
+  }
+  renderAtcRadio();
+}
+
+function renderAtcRadio() {
+  if (state.atcLastPhaseFilter !== state.activityFilter) {
+    state.atcLastPhaseFilter = state.activityFilter;
+    state.atcSelectedChannelId = null;
+  }
+  const radioVm = buildAtcRadioViewModel(state);
+  renderAtcRadioUi(radioVm, els, {
+    onOpenDeck: () => {
+      state.atcDeckOpen = true;
+      renderAtcRadio();
+      ensureAirportAtis(state.primaryAirport);
+    },
+    onCloseDeck: () => {
+      state.atcDeckOpen = false;
+      renderAtcRadio();
+    },
+    onSelectChannel: (channelId) => {
+      state.atcSelectedChannelId = channelId;
+      renderAtcRadio();
+    },
+    onRefreshAtis: () => {
+      ensureAirportAtis(state.primaryAirport, { force: true });
+    },
+    onToggleTts: (text) => {
+      audioRadio.toggleTts(text);
+    },
+    onToggleByoPlay: () => {
+      if (radioVm.deck.playback.isPlaying || radioVm.deck.playback.isBuffering) {
+        audioRadio.stop();
+        return;
+      }
+      const ch = radioVm.deck.activeChannel;
+      audioRadio.play(radioVm.deck.byo.url, {
+        airportIata: radioVm.airportIata,
+        airportIcao: radioVm.airportIcao,
+        channelRole: ch.role,
+        channelName: ch.name,
+        frequency: ch.freq,
+      });
+    },
+    onStopAudio: () => {
+      audioRadio.stop();
+    },
+    onConfigureByo: () => {
+      state.atcDeckOpen = false;
+      renderAtcRadio();
+      openSettingsModal({ focusAtcInput: true });
+    },
+  });
+}
 
 async function ensureFreshRoute(flight) {
   const now = Date.now();
@@ -895,6 +1027,7 @@ function renderAll() {
   });
 
   updateRouteTabState();
+  renderAtcRadio();
 
   const activeFlight = getActiveFlight();
   const activeDestIata = activeFlight?.destination?.iata || activeFlight?.destIata || null;
@@ -1140,8 +1273,11 @@ async function locatePrimaryAirport() {
         clearFeedback();
       }
       state.primaryAirport = nearest;
+      state.atcSelectedChannelId = null;
+      audioRadio.stopTts();
       persist();
       renderAll();
+      ensureAirportAtis(nearest);
       await loadInitialAirportRadar();
     } else {
       state.airportLoading = false;
@@ -1156,6 +1292,7 @@ async function locatePrimaryAirport() {
     }
     els.airportSubtitle.textContent = `${err.message} Using ${state.primaryAirport.iata}.`;
     renderAll();
+    ensureAirportAtis(state.primaryAirport);
     await loadInitialAirportRadar();
   }
 }
@@ -1180,6 +1317,8 @@ function renderAirportSearchResults(query) {
       state.airportProvider = null;
       state.airportLoading = true;
       state.selectedRunway = 'ALL';
+      state.atcSelectedChannelId = null;
+      audioRadio.stopTts();
       state.selectedStripCallsign = '';
       state.previewFlight = null;
       state.previewRequestSeq += 1;
@@ -1193,6 +1332,7 @@ function renderAirportSearchResults(query) {
       persist();
       syncLoadingChrome();
       renderAll();
+      ensureAirportAtis(state.primaryAirport);
       await loadInitialAirportRadar();
     });
   });
@@ -1482,13 +1622,32 @@ function checkUrlHashForUnitedTelemetry() {
   }
 }
 
-function openSettingsModal({ focusKeyInput = false } = {}) {
+function openSettingsModal({ focusKeyInput = false, focusAtcInput = false } = {}) {
   els.settingGoogleIcsUrl.value = state.settings.googleIcsUrl || '';
   els.settingGoogleClientId.value = state.settings.googleClientId || '';
   els.settingAirlabsKey.value = state.settings.airlabsKey || '';
   els.settingAviationstackKey.value = state.settings.aviationstackKey || '';
   els.settingAirlabsKey.type = 'password';
   if (els.btnToggleAirlabsVis) els.btnToggleAirlabsVis.textContent = 'Show';
+
+  const activeIata = String(state.primaryAirport?.iata || 'SFO').toUpperCase();
+  const savedStream = state.settings.atcByoStreams?.[activeIata] || null;
+  if (els.settingsAtcAirportTag) els.settingsAtcAirportTag.textContent = activeIata;
+  if (els.settingsAtcAirportName) {
+    els.settingsAtcAirportName.textContent = state.primaryAirport?.name
+      ? `${activeIata} (${state.primaryAirport.city || state.primaryAirport.name})`
+      : activeIata;
+  }
+  if (els.settingAtcStreamUrl) {
+    els.settingAtcStreamUrl.value = typeof savedStream === 'string' ? savedStream : savedStream?.url || '';
+  }
+  if (els.settingAtcStreamLabel) {
+    els.settingAtcStreamLabel.value = typeof savedStream === 'object' ? savedStream?.label || '' : '';
+  }
+  if (els.settingAtcStreamError) {
+    els.settingAtcStreamError.classList.add('hidden');
+    els.settingAtcStreamError.textContent = '';
+  }
   const packCount = Object.keys(state.cachedPacks || {}).length;
   const totalTiles = Object.values(state.cachedPacks || {}).reduce(
     (sum, p) => sum + (p?.cachedTiles || 0),
@@ -1507,6 +1666,11 @@ function openSettingsModal({ focusKeyInput = false } = {}) {
   syncKeyHintUi();
   if (focusKeyInput) {
     setTimeout(() => els.settingAirlabsKey?.focus(), 60);
+  } else if (focusAtcInput) {
+    setTimeout(() => {
+      els.settingAtcStreamUrl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      els.settingAtcStreamUrl?.focus();
+    }, 60);
   }
 }
 
@@ -1668,6 +1832,31 @@ function bindEvents() {
   });
 
   document.getElementById('btn-settings').addEventListener('click', () => openSettingsModal());
+  els.atcRadioPill?.addEventListener('click', () => {
+    state.atcDeckOpen = !state.atcDeckOpen;
+    renderAtcRadio();
+    if (state.atcDeckOpen) {
+      ensureAirportAtis(state.primaryAirport);
+    }
+  });
+  els.atcDeckBackdrop?.addEventListener('click', () => {
+    state.atcDeckOpen = false;
+    renderAtcRadio();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.atcDeckOpen) {
+      state.atcDeckOpen = false;
+      renderAtcRadio();
+    }
+  });
+  els.btnClearAtcStream?.addEventListener('click', () => {
+    if (els.settingAtcStreamUrl) els.settingAtcStreamUrl.value = '';
+    if (els.settingAtcStreamLabel) els.settingAtcStreamLabel.value = '';
+    if (els.settingAtcStreamError) {
+      els.settingAtcStreamError.classList.add('hidden');
+      els.settingAtcStreamError.textContent = '';
+    }
+  });
   document.getElementById('btn-open-key-hint')?.addEventListener('click', () => {
     openSettingsModal({ focusKeyInput: true });
   });
@@ -1685,11 +1874,38 @@ function bindEvents() {
   document.getElementById('settings-backdrop').addEventListener('click', closeSettingsModal);
 
   document.getElementById('btn-save-settings').addEventListener('click', () => {
+    const activeIata = String(state.primaryAirport?.iata || 'SFO').toUpperCase();
+    const rawStreamUrl = els.settingAtcStreamUrl?.value?.trim() || '';
+    const rawStreamLabel = els.settingAtcStreamLabel?.value?.trim() || '';
+    const streamCheck = validateByoStreamUrl(rawStreamUrl);
+    if (!streamCheck.valid) {
+      if (els.settingAtcStreamError) {
+        els.settingAtcStreamError.textContent = streamCheck.error;
+        els.settingAtcStreamError.classList.remove('hidden');
+      }
+      els.settingAtcStreamUrl?.focus();
+      return;
+    }
+    if (els.settingAtcStreamError) {
+      els.settingAtcStreamError.classList.add('hidden');
+      els.settingAtcStreamError.textContent = '';
+    }
+
+    const nextStreams = { ...(state.settings.atcByoStreams || {}) };
+    if (streamCheck.url) {
+      nextStreams[activeIata] = rawStreamLabel
+        ? { url: streamCheck.url, label: rawStreamLabel.slice(0, 60) }
+        : { url: streamCheck.url };
+    } else {
+      delete nextStreams[activeIata];
+    }
+
     const prevAirlabsKey = state.settings.airlabsKey;
     state.settings.googleIcsUrl = els.settingGoogleIcsUrl.value.trim();
     state.settings.googleClientId = els.settingGoogleClientId.value.trim();
     state.settings.airlabsKey = els.settingAirlabsKey.value.trim();
     state.settings.aviationstackKey = els.settingAviationstackKey.value.trim();
+    state.settings.atcByoStreams = nextStreams;
     if (state.settings.airlabsKey || state.settings.aviationstackKey) {
       state.settings.keyHintDismissed = true;
     }
@@ -1840,6 +2056,7 @@ async function bootstrap() {
   if (!state.primaryAirport) {
     await locatePrimaryAirport();
   } else {
+    ensureAirportAtis(state.primaryAirport);
     await loadInitialAirportRadar();
   }
   scheduleLiveRadarPoll();

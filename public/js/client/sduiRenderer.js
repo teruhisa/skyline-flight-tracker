@@ -540,3 +540,259 @@ export function renderFlightDetailCard(vm, container, handlers, cacheProgress = 
 export function renderInflightHud() {
   // Consolidated into Route tab R2 Ledger (Inflight tab removed).
 }
+
+function renderRadioWaveSvg(size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>
+    <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>
+    <circle cx="12" cy="12" r="2"/>
+    <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/>
+    <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>
+  </svg>`;
+}
+
+function renderAtcEqualizerHtml() {
+  return `<span class="atc-eq" aria-hidden="true"><span class="atc-eq-bar"></span><span class="atc-eq-bar"></span><span class="atc-eq-bar"></span></span>`;
+}
+
+/**
+ * Pure thin DOM renderer for Option 1 ATC Radio Layout R2:
+ * Header Frequency Pill + Half-Sheet Comms Deck + Persistent Bottom Mini-Tuner.
+ */
+export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
+  if (!radioVm || !elements) return;
+
+  // 1. Header Frequency Pill beside Switch button (0px queue footprint)
+  if (elements.atcRadioPill) {
+    const pill = radioVm.headerPill;
+    elements.atcRadioPill.classList.toggle('hidden', !pill.visible);
+    elements.atcRadioPill.classList.toggle('is-playing', Boolean(pill.isPlaying));
+    elements.atcRadioPill.setAttribute('aria-label', pill.ariaLabel);
+    elements.atcRadioPill.setAttribute('aria-expanded', String(Boolean(radioVm.deckOpen)));
+    elements.atcRadioPill.innerHTML = `
+      <span class="atc-header-pill-icon">${pill.isPlaying ? renderAtcEqualizerHtml() : renderRadioWaveSvg(13)}</span>
+      <span class="atc-header-pill-freq mono">${escapeHtml(pill.frequency)}</span>
+      <span class="atc-header-pill-atis mono">${escapeHtml(pill.atisBadge)}</span>
+    `;
+  }
+
+  // 2. Persistent Bottom Mini-Tuner (visible when BYO stream plays and Comms Deck is closed)
+  if (elements.atcMiniTuner) {
+    const mt = radioVm.miniTuner;
+    elements.atcMiniTuner.classList.toggle('hidden', !mt.visible);
+    if (mt.visible) {
+      elements.atcMiniTuner.innerHTML = `
+        <button type="button" class="atc-mini-tuner-main" data-atc-action="open-deck">
+          ${renderAtcEqualizerHtml()}
+          <span class="atc-mini-tuner-text">
+            <span class="atc-mini-tuner-label mono">${escapeHtml(mt.label)}</span>
+            <span class="atc-mini-tuner-sub">${escapeHtml(mt.statusText)}</span>
+          </span>
+        </button>
+        <div class="atc-mini-tuner-actions">
+          <span class="atc-mini-lock-tag mono">LOCK SCREEN</span>
+          <button type="button" class="atc-mini-stop-btn mono" data-atc-action="stop-audio" aria-label="Stop ATC audio">Stop</button>
+        </div>
+      `;
+      elements.atcMiniTuner
+        .querySelector('[data-atc-action="open-deck"]')
+        ?.addEventListener('click', () => handlers.onOpenDeck?.());
+      elements.atcMiniTuner
+        .querySelector('[data-atc-action="stop-audio"]')
+        ?.addEventListener('click', () => handlers.onStopAudio?.());
+    } else {
+      elements.atcMiniTuner.innerHTML = '';
+    }
+  }
+
+  // 3. R2 Half-Sheet Comms Deck Modal
+  if (elements.atcDeckModal && elements.atcDeckSheet) {
+    elements.atcDeckModal.classList.toggle('hidden', !radioVm.deckOpen);
+    if (!radioVm.deckOpen) {
+      elements.atcDeckSheet.innerHTML = '';
+      return;
+    }
+
+    const deck = radioVm.deck;
+    const ch = deck.activeChannel;
+    const pb = deck.playback;
+    const datis = deck.datis;
+    const hasTts = Boolean(datis.available && datis.entries.length > 0);
+    const fullAtisText = datis.entries
+      .map((e) => (datis.entries.length > 1 ? `[${e.type.toUpperCase()}] ${e.datis}` : e.datis))
+      .join('\n\n');
+
+    const datisHtml = datis.eligible
+      ? `<section class="atc-datis-card" data-testid="atc-datis-card">
+          <div class="atc-datis-head">
+            <div class="atc-datis-title">
+              <span class="atc-info-pill mono">${datis.code ? `INFO ${escapeHtml(datis.code)}` : datis.loading ? 'SYNC' : 'D-ATIS'}</span>
+              <span class="atc-datis-meta mono">${
+                datis.loading
+                  ? 'Fetching FAA D-ATIS…'
+                  : datis.available
+                    ? `FAA D-ATIS${datis.time ? ` · ${escapeHtml(datis.time)}` : ''}`
+                    : datis.error
+                      ? 'FAA D-ATIS offline'
+                      : `VHF ${escapeHtml(datis.vhfFreq)} MHz`
+              }</span>
+            </div>
+            <div class="atc-datis-actions">
+              ${
+                hasTts
+                  ? `<button type="button" class="atc-mini-btn mono ${deck.ttsSpeaking ? 'active' : ''}" data-atc-action="toggle-tts" data-testid="atc-tts-btn">${
+                      deck.ttsSpeaking ? '■ Stop' : '🔊 Read'
+                    }</button>`
+                  : ''
+              }
+              <button type="button" class="atc-mini-btn mono" data-atc-action="refresh-atis" aria-label="Refresh FAA D-ATIS">↻</button>
+            </div>
+          </div>
+          <div class="atc-datis-summary mono">${escapeHtml(
+            datis.available
+              ? datis.summary || datis.entries[0]?.datis || ''
+              : datis.loading
+                ? `Checking live FAA digital ATIS for ${radioVm.airportIcao}…`
+                : datis.error || `No digital D-ATIS bulletin published for ${radioVm.airportIcao}. Tune VHF ${datis.vhfFreq} MHz.`
+          )}</div>
+          ${
+            datis.available && fullAtisText
+              ? `<details class="atc-datis-details">
+                  <summary>Full FAA D-ATIS bulletin ▾</summary>
+                  <pre class="atc-datis-raw mono">${escapeHtml(fullAtisText)}</pre>
+                </details>`
+              : ''
+          }
+        </section>`
+      : `<section class="atc-datis-card" data-testid="atc-datis-card">
+          <div class="atc-datis-head">
+            <div class="atc-datis-title">
+              <span class="atc-info-pill mono">VHF</span>
+              <span class="atc-datis-meta mono">ATIS ${escapeHtml(datis.vhfFreq)}${datis.vhfFreq !== 'VHF' ? ' MHz' : ''}</span>
+            </div>
+          </div>
+          <div class="atc-datis-summary">Digital FAA D-ATIS text covers US airports. Use VHF ${escapeHtml(datis.vhfFreq)}${datis.vhfFreq !== 'VHF' ? ' MHz' : ''} for ${escapeHtml(radioVm.airportIcao || radioVm.airportIata)}.</div>
+        </section>`;
+
+    const regionNoticeHtml = !deck.liveAtc.supported
+      ? `<div class="atc-region-notice" data-testid="atc-region-notice">
+          <strong>Regional Notice:</strong> ${escapeHtml(deck.liveAtc.regionNotice)}
+        </div>`
+      : '';
+
+    const liveAtcCtaHtml =
+      deck.liveAtc.supported && deck.liveAtc.url
+        ? `<a
+            class="atc-liveatc-btn"
+            href="${escapeHtml(deck.liveAtc.url)}"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="atc-liveatc-link"
+          >${escapeHtml(deck.liveAtc.ctaLabel)}</a>`
+        : '';
+
+    const byoCtaHtml = deck.byo.configured
+      ? `<button
+          type="button"
+          class="atc-byo-btn ${pb.isPlaying ? 'is-playing' : ''}"
+          data-atc-action="toggle-byo-play"
+          data-testid="atc-byo-play-btn"
+        >${
+          pb.isBuffering
+            ? 'Buffering…'
+            : pb.isPlaying
+              ? `${renderAtcEqualizerHtml()} Pause BYO`
+              : '▶ Play BYO Stream'
+        }</button>`
+      : `<button
+          type="button"
+          class="atc-byo-btn"
+          data-atc-action="configure-byo"
+          data-testid="atc-configure-byo-btn"
+        >+ Add BYO Stream</button>`;
+
+    const playbackErrorHtml = pb.error
+      ? `<div class="atc-error-banner" data-testid="atc-playback-error">${escapeHtml(pb.error)}</div>`
+      : '';
+
+    elements.atcDeckSheet.innerHTML = `
+      <div class="atc-deck-handle" aria-hidden="true"></div>
+      <div class="atc-deck-header">
+        <div class="atc-deck-title-row">
+          <span class="atc-header-pill-icon">${renderRadioWaveSvg(15)}</span>
+          <h2 id="atc-deck-title">${escapeHtml(deck.title)}</h2>
+        </div>
+        <button type="button" class="icon-btn icon-only-btn" data-atc-action="close-deck" aria-label="Close ATC Comms Deck">✕</button>
+      </div>
+      <div class="atc-deck-scroll">
+        <div class="atc-rams-readout" data-testid="atc-rams-readout">
+          <div>
+            <div class="atc-rams-caption mono">${escapeHtml(deck.phaseLabel)} · ${escapeHtml(ch.name)}</div>
+            <div class="atc-rams-freq mono">${escapeHtml(ch.freq)}${ch.freq !== 'VHF' ? '<span class="atc-rams-unit">MHz</span>' : ''}</div>
+          </div>
+          <div class="atc-rams-right">
+            <span class="atc-rams-badge mono ${pb.isPlaying ? 'is-live' : ''}">
+              ${pb.isBuffering ? 'BUFFERING' : pb.isPlaying ? '● BYO LIVE' : escapeHtml(ch.role)}
+            </span>
+            <span class="atc-rams-icao mono">${escapeHtml(radioVm.airportIcao || radioVm.airportIata)}</span>
+          </div>
+        </div>
+
+        <div class="atc-channel-grid" role="tablist" aria-label="VHF ATC channels">
+          ${deck.channels
+            .map(
+              (c) => `
+            <button
+              type="button"
+              class="atc-ch-btn ${c.active ? 'active' : ''}"
+              data-atc-channel="${escapeHtml(c.id)}"
+              role="tab"
+              aria-selected="${c.active ? 'true' : 'false'}"
+            >
+              ${c.recommended ? '<span class="atc-ch-rec-dot" title="Recommended for active phase"></span>' : ''}
+              <span class="atc-ch-role mono">${escapeHtml(c.role)}</span>
+              <span class="atc-ch-freq mono">${escapeHtml(c.freq)}</span>
+            </button>`
+            )
+            .join('')}
+        </div>
+
+        ${datisHtml}
+        ${regionNoticeHtml}
+
+        <div class="atc-listen-grid ${deck.liveAtc.supported ? '' : 'single-col'}">
+          ${liveAtcCtaHtml}
+          ${byoCtaHtml}
+        </div>
+
+        ${playbackErrorHtml}
+
+        <div class="atc-byo-foot">
+          <span class="mono">${escapeHtml(deck.byo.configured ? `BYO: ${deck.byo.label}` : 'BYO HTTPS stream (Settings → ATC Radio)')}</span>
+          <button type="button" class="atc-link-btn" data-atc-action="configure-byo">${
+            deck.byo.configured ? 'Edit Stream' : 'Configure'
+          }</button>
+        </div>
+      </div>
+    `;
+
+    elements.atcDeckSheet
+      .querySelector('[data-atc-action="close-deck"]')
+      ?.addEventListener('click', () => handlers.onCloseDeck?.());
+    elements.atcDeckSheet.querySelectorAll('[data-atc-channel]').forEach((btn) => {
+      btn.addEventListener('click', () => handlers.onSelectChannel?.(btn.dataset.atcChannel));
+    });
+    elements.atcDeckSheet
+      .querySelector('[data-atc-action="refresh-atis"]')
+      ?.addEventListener('click', () => handlers.onRefreshAtis?.());
+    elements.atcDeckSheet
+      .querySelector('[data-atc-action="toggle-tts"]')
+      ?.addEventListener('click', () => handlers.onToggleTts?.(fullAtisText));
+    elements.atcDeckSheet
+      .querySelector('[data-atc-action="toggle-byo-play"]')
+      ?.addEventListener('click', () => handlers.onToggleByoPlay?.());
+    elements.atcDeckSheet.querySelectorAll('[data-atc-action="configure-byo"]').forEach((btn) => {
+      btn.addEventListener('click', () => handlers.onConfigureByo?.());
+    });
+  }
+}

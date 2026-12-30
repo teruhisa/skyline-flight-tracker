@@ -107,11 +107,20 @@
       <!-- Tab 1: Airport Takeoff Activity -->
       <section id="panel-airport" class="tab-panel active" data-panel="airport">
         <div class="panel-header-row">
-          <div>
+          <div class="panel-header-copy">
             <h2 id="airport-title" class="panel-title">Primary Airport</h2>
             <p id="airport-subtitle" class="panel-subtitle">Detecting nearest airport…</p>
           </div>
-          <button id="btn-switch-airport" class="pill-btn">Switch</button>
+          <div class="panel-header-actions">
+            <button
+              id="btn-atc-radio-pill"
+              class="atc-header-pill hidden"
+              type="button"
+              data-testid="atc-radio-pill"
+              aria-label="Open ATC Radio Comms Deck"
+            ></button>
+            <button id="btn-switch-airport" class="pill-btn">Switch</button>
+          </div>
         </div>
 
         <div id="airport-picker" class="airport-picker hidden">
@@ -209,6 +218,9 @@
       </div>
     </div>
 
+    <!-- Persistent BYO ATC Mini-Tuner (visible across tabs while BYO audio plays and deck is closed) -->
+    <div id="atc-mini-tuner" class="atc-mini-tuner hidden" data-testid="atc-mini-tuner" role="region" aria-label="Active ATC audio stream"></div>
+
     <!-- Bottom Tab Navigation (2-Tab: Airport | Route) -->
     <nav class="bottom-nav" aria-label="Primary navigation">
       <button class="nav-btn active" data-tab="airport">
@@ -281,7 +293,43 @@
             </details>
           </section>
 
-          <!-- Card 3: Offline Maps -->
+          <!-- Card 3: ATC Radio (BYO HTTPS Streams) -->
+          <section class="s1-rack-card" data-testid="settings-atc-radio-card">
+            <div class="s1-card-head">
+              <span class="s1-card-title">ATC Radio · BYO Stream</span>
+              <span id="settings-atc-airport-tag" class="s1-mini-tag mono">SFO</span>
+            </div>
+            <p class="s1-card-desc">
+              Optional personal HTTPS audio stream (e.g. RTL-SDR / Icecast) for <strong id="settings-atc-airport-name">this airport</strong>. Saved only on this device; plays natively with iOS Lock Screen controls.
+            </p>
+            <div class="field-group s1-field-tight">
+              <label for="setting-atc-stream-url">HTTPS Audio Stream URL</label>
+              <input
+                id="setting-atc-stream-url"
+                class="mono"
+                type="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://stream.example.com/ksfo-twr.mp3"
+              />
+            </div>
+            <div class="field-group s1-field-tight" style="margin-top:8px;">
+              <label for="setting-atc-stream-label">Source Label <span class="s1-label-opt">(Optional)</span></label>
+              <div class="s1-input-wrap">
+                <input
+                  id="setting-atc-stream-label"
+                  type="text"
+                  maxlength="60"
+                  autocomplete="off"
+                  placeholder="e.g. Home RTL-SDR · SFO Tower"
+                />
+                <button id="btn-clear-atc-stream" class="s1-vis-btn mono" type="button">Clear</button>
+              </div>
+              <p id="setting-atc-stream-error" class="hint atc-field-error hidden"></p>
+            </div>
+          </section>
+
+          <!-- Card 4: Offline Maps -->
           <section class="s1-rack-card s1-storage-row">
             <div class="s1-storage-info">
               <div class="s1-card-title">Offline Maps</div>
@@ -298,7 +346,7 @@
             <div class="s1-app-top">
               <div class="s1-storage-info">
                 <div class="s1-card-title">Skyline App</div>
-                <div id="settings-version-label" class="muted small mono" data-testid="settings-version-label">v1.4.0 (v86)</div>
+                <div id="settings-version-label" class="muted small mono" data-testid="settings-version-label">v1.4.0 (v87)</div>
               </div>
               <div class="s1-storage-actions">
                 <button id="btn-reload-app" class="pill-btn small-btn" type="button" data-testid="btn-reload-app">Reload App</button>
@@ -327,6 +375,19 @@
           <button id="btn-save-settings" class="primary-btn full-width" type="button" style="margin-top:0;">Save Settings</button>
         </div>
       </div>
+    </div>
+
+    <!-- R2 Half-Sheet ATC Comms Deck Modal -->
+    <div
+      id="atc-deck-modal"
+      class="modal atc-deck-modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="atc-deck-title"
+      data-testid="atc-deck-modal"
+    >
+      <div class="modal-backdrop atc-deck-backdrop" id="atc-deck-backdrop"></div>
+      <div class="modal-sheet atc-deck-sheet" id="atc-deck-sheet"></div>
     </div>
 
     <!-- Zero-Key Calendar Import Modal -->
