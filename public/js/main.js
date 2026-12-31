@@ -1791,9 +1791,11 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-switch-airport').addEventListener('click', () => {
-    els.airportPicker.classList.toggle('hidden');
-    if (!els.airportPicker.classList.contains('hidden')) {
+  const switchAirportBtn = document.getElementById('btn-switch-airport');
+  switchAirportBtn?.addEventListener('click', () => {
+    const isHidden = els.airportPicker.classList.toggle('hidden');
+    switchAirportBtn.setAttribute('aria-expanded', String(!isHidden));
+    if (!isHidden) {
       renderAirportSearchResults(els.airportSearchInput.value);
       els.airportSearchInput.focus();
     }
