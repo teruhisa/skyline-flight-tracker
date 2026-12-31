@@ -1347,6 +1347,8 @@ function renderAirportSearchResults(query) {
       state.dismissedDepartureIds.clear();
       clearFeedback();
       els.airportPicker.classList.add('hidden');
+      document.getElementById('btn-switch-airport')?.setAttribute('aria-expanded', 'false');
+      document.getElementById('btn-locate')?.setAttribute('aria-expanded', 'false');
       persist();
       syncLoadingChrome();
       renderAll();
@@ -1737,7 +1739,31 @@ function bindEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  document.getElementById('btn-locate').addEventListener('click', () => {
+  const locateBtn = document.getElementById('btn-locate');
+  const switchAirportBtn = document.getElementById('btn-switch-airport');
+  const toggleAirportPicker = ({ forceOpen = false } = {}) => {
+    if (state.activeTab !== 'airport') {
+      switchTab('airport');
+      forceOpen = true;
+    }
+    const willOpen = forceOpen ? true : els.airportPicker.classList.contains('hidden');
+    els.airportPicker.classList.toggle('hidden', !willOpen);
+    switchAirportBtn?.setAttribute('aria-expanded', String(willOpen));
+    locateBtn?.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen) {
+      sheetCurtain.toDefault(true);
+      renderAirportSearchResults(els.airportSearchInput.value);
+      els.airportSearchInput.focus();
+    }
+  };
+
+  locateBtn?.addEventListener('click', () => {
+    toggleAirportPicker();
+  });
+  document.getElementById('btn-locate-gps')?.addEventListener('click', () => {
+    els.airportPicker.classList.add('hidden');
+    switchAirportBtn?.setAttribute('aria-expanded', 'false');
+    locateBtn?.setAttribute('aria-expanded', 'false');
     sheetCurtain.expand(true);
     locatePrimaryAirport();
   });
@@ -1791,14 +1817,8 @@ function bindEvents() {
     }
   });
 
-  const switchAirportBtn = document.getElementById('btn-switch-airport');
   switchAirportBtn?.addEventListener('click', () => {
-    const isHidden = els.airportPicker.classList.toggle('hidden');
-    switchAirportBtn.setAttribute('aria-expanded', String(!isHidden));
-    if (!isHidden) {
-      renderAirportSearchResults(els.airportSearchInput.value);
-      els.airportSearchInput.focus();
-    }
+    toggleAirportPicker();
   });
 
   els.airportSearchInput.addEventListener('input', (e) => {

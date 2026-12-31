@@ -37,7 +37,7 @@
           data-testid="atc-radio-pill"
           aria-label="Open ATC Radio Comms Deck"
         ></button>
-        <button id="btn-locate" class="icon-btn" title="Find nearest airport" aria-label="Locate nearest airport">
+        <button id="btn-locate" class="icon-btn" title="Switch or locate airport" aria-label="Switch or locate airport" aria-expanded="false">
           <svg class="flat-ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
             <line x1="12" y1="2" x2="12" y2="5"/>
@@ -130,7 +130,19 @@
         </div>
 
         <div id="airport-picker" class="airport-picker hidden">
-          <input id="airport-search-input" type="search" placeholder="Search IATA or city (e.g. SFO, HND, EWR)…" autocomplete="off" />
+          <div class="airport-picker-row">
+            <input id="airport-search-input" type="search" placeholder="Search IATA or city (e.g. SFO, HND, EWR)…" autocomplete="off" />
+            <button id="btn-locate-gps" class="pill-btn small-btn airport-gps-btn" type="button" title="Use GPS to find nearest airport">
+              <svg class="flat-ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <line x1="12" y1="2" x2="12" y2="5"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+                <line x1="2" y1="12" x2="5" y2="12"/>
+                <line x1="19" y1="12" x2="22" y2="12"/>
+              </svg>
+              <span>Nearest</span>
+            </button>
+          </div>
           <div id="airport-search-results" class="search-results"></div>
         </div>
 
@@ -352,7 +364,7 @@
             <div class="s1-app-top">
               <div class="s1-storage-info">
                 <div class="s1-card-title">Skyline App</div>
-                <div id="settings-version-label" class="muted small mono" data-testid="settings-version-label">v1.4.0 (v93)</div>
+                <div id="settings-version-label" class="muted small mono" data-testid="settings-version-label">v1.4.0 (v94)</div>
               </div>
               <div class="s1-storage-actions">
                 <button id="btn-reload-app" class="pill-btn small-btn" type="button" data-testid="btn-reload-app">Reload App</button>

@@ -296,12 +296,12 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
     );
     assert.equal(savedIcs, testIcsUrl, 'Settings save must persist googleIcsUrl');
 
-    // 12. Airport Switcher (SFO -> HND), wait for HND strips, AND exact M3 Curtain transition (default -> min)
-    await browser.click('.nav-btn[data-tab="airport"]');
-    await browser.waitFor(`document.querySelector('#panel-airport').classList.contains('active')`, {
-      label: 'back on Airport tab',
-    });
-    await browser.click('#btn-switch-airport');
+    // 12. Airport Switcher (SFO -> HND via top-bar SFO pill), wait for HND strips, AND exact M3 Curtain transition (default -> min)
+    await browser.click('#btn-locate');
+    await browser.waitFor(
+      `document.querySelector('#panel-airport').classList.contains('active') && !document.querySelector('#airport-picker').classList.contains('hidden')`,
+      { label: 'top-bar airport pill switches to Airport tab and opens airport selector' }
+    );
     await browser.fill('#airport-search-input', 'HND');
     await browser.waitFor(`document.querySelectorAll('#airport-search-results .search-item').length >= 1`, {
       label: 'HND search result renders',

@@ -3232,6 +3232,25 @@ code {
   flex-shrink: 0;
 }
 
+.airport-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.airport-picker-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.airport-gps-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .atc-header-pill {
   display: inline-flex;
   align-items: center;
