@@ -3750,6 +3750,36 @@ code {
   font-weight: 700;
 }
 
+.atc-liveatc-guide-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+}
+
+.atc-liveatc-guide-note {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted);
+  flex: 1;
+}
+
+.atc-liveatc-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.atc-mini-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .atc-byo-foot {
   display: flex;
   align-items: center;

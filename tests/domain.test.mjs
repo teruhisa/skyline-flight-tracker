@@ -11,6 +11,7 @@ import {
   parseDatisSummary,
   recommendChannelForPhase,
   resolveByoStreamForAirport,
+  toIosSafariExternalUrl,
   validateByoStreamUrl,
 } from '../public/js/domain/atcRadio.js';
 import {
@@ -6220,8 +6221,28 @@ test('Option 1 ATC Radio domain: frequencies, regional policy, D-ATIS parser, BY
   });
   assert.equal(vmDeckOpen.deck.activeChannel.id, 'app');
   assert.equal(vmDeckOpen.miniTuner.visible, false);
+  assert.equal(vmDeckOpen.deck.liveAtc.usesExternalSafariScheme, false);
+  assert.equal(vmDeckOpen.deck.liveAtc.launchUrl, 'https://www.liveatc.net/search/?icao=KSFO');
   assert.equal(vmDeckOpen.deck.liveAtc.guide?.steps.length, 3);
   assert.match(vmDeckOpen.deck.liveAtc.guide.steps[0], /NorCal Approach \(APP\)/);
+
+  // iOS Home Screen standalone PWA uses x-safari-https:// to break out into real Safari
+  assert.equal(
+    toIosSafariExternalUrl('https://www.liveatc.net/search/?icao=KSFO'),
+    'x-safari-https://www.liveatc.net/search/?icao=KSFO'
+  );
+  const vmIosPwa = buildAtcRadioViewModel({
+    primaryAirport: sfo,
+    activityFilter: 'queue_dep',
+    atcDeckOpen: true,
+    isIosStandalone: true,
+  });
+  assert.equal(vmIosPwa.deck.liveAtc.usesExternalSafariScheme, true);
+  assert.equal(vmIosPwa.deck.liveAtc.launchUrl, 'x-safari-https://www.liveatc.net/search/?icao=KSFO');
+  assert.equal(vmIosPwa.deck.liveAtc.url, 'https://www.liveatc.net/search/?icao=KSFO');
+  assert.match(vmIosPwa.deck.liveAtc.ctaLabel, /Open in Safari \(KSFO\)/);
+  assert.match(vmIosPwa.deck.liveAtc.guide.steps[1], /SFO Tower \(TWR\)/);
+  assert.ok(vmIosPwa.deck.liveAtc.guide.fallbackNote);
 
   // Restricted HND view model
   const vmHnd = buildAtcRadioViewModel({

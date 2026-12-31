@@ -72,7 +72,20 @@ import {
 } from './client/sduiRenderer.js';
 import { SheetCurtainController } from './client/sheetCurtain.js';
 
-if (typeof navigator !== 'undefined' && navigator.standalone === true) {
+function detectIosStandalone() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1);
+  const isStandalone =
+    navigator.standalone === true ||
+    Boolean(typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)').matches);
+  return isIos && isStandalone;
+}
+
+const isIosStandaloneMode = detectIosStandalone();
+if (isIosStandaloneMode) {
   document.documentElement.classList.add('ios-standalone');
 }
 
@@ -107,6 +120,7 @@ const state = {
   routeClockTimer: null,
   destinationWeatherByIata: {},
   atisByIcao: {},
+  isIosStandalone: isIosStandaloneMode,
   atcDeckOpen: false,
   atcSelectedChannelId: null,
   atcLastPhaseFilter: 'queue_dep',
@@ -771,6 +785,20 @@ function renderAtcRadio() {
     },
     onStopAudio: () => {
       audioRadio.stop();
+    },
+    onCopyLiveAtcUrl: async (url, btnEl) => {
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        if (btnEl) {
+          btnEl.textContent = '✓ Copied';
+          setTimeout(() => {
+            btnEl.textContent = 'Copy Link';
+          }, 1600);
+        }
+      } catch {
+        prompt('Copy LiveATC URL to open in Safari:', url);
+      }
     },
     onConfigureByo: () => {
       state.atcDeckOpen = false;

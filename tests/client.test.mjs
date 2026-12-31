@@ -2151,4 +2151,21 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-region-notice"'));
   assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-link"'), false);
   assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-guide"'), false);
+
+  // iOS Home Screen standalone PWA uses x-safari-https:// without target="_blank", plus In-App fallback & Copy Link
+  let copiedUrl = null;
+  const iosPwaVm = buildAtcRadioViewModel({
+    primaryAirport: sfo,
+    activityFilter: 'queue_dep',
+    atcDeckOpen: true,
+    isIosStandalone: true,
+  });
+  renderAtcRadioUi(iosPwaVm, els, {
+    onCopyLiveAtcUrl: (u) => { copiedUrl = u; },
+  });
+  assert.ok(els.atcDeckSheet.innerHTML.includes('href="x-safari-https://www.liveatc.net/search/?icao=KSFO"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-fallback-link"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-copy-liveatc-btn"'));
+  deckListeners.get('[data-atc-action="copy-liveatc-url"]')?.({ currentTarget: {} });
+  assert.equal(copiedUrl, 'https://www.liveatc.net/search/?icao=KSFO');
 });

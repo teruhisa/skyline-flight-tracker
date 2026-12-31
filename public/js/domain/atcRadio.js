@@ -88,6 +88,12 @@ export function parseDatisSummary(rawText) {
   };
 }
 
+export function toIosSafariExternalUrl(httpsUrl) {
+  const trimmed = String(httpsUrl || '').trim();
+  if (!trimmed.startsWith('https://')) return trimmed;
+  return `x-safari-${trimmed}`;
+}
+
 export function isUsDatisAirport(airport) {
   const icao = String(airport?.icao || '').trim().toUpperCase();
   return /^(?:K[A-Z]{3}|PH[A-Z]{2}|PA[A-Z]{2}|PGUM|TJSJ)$/.test(icao);
@@ -148,6 +154,11 @@ export function buildAtcRadioViewModel(state) {
 
   const byoStream = resolveByoStreamForAirport(state?.settings, profile.iata);
   const deckOpen = Boolean(state?.atcDeckOpen);
+  const isIosStandalone = Boolean(state?.isIosStandalone);
+  const liveAtcLaunchUrl =
+    profile.liveAtcUrl && isIosStandalone
+      ? toIosSafariExternalUrl(profile.liveAtcUrl)
+      : profile.liveAtcUrl;
 
   const atisBadge = atisData?.code
     ? atisData.code
@@ -200,16 +211,33 @@ export function buildAtcRadioViewModel(state) {
       liveAtc: {
         supported: profile.liveAtcSupported,
         url: profile.liveAtcUrl,
+        launchUrl: liveAtcLaunchUrl,
+        usesExternalSafariScheme: Boolean(profile.liveAtcUrl && isIosStandalone),
         regionNotice: profile.regionNotice,
-        ctaLabel: profile.icao ? `LiveATC (${profile.icao}) ↗` : 'LiveATC ↗',
+        ctaLabel: isIosStandalone
+          ? `Open in Safari (${profile.icao || profile.iata}) ↗`
+          : profile.icao
+            ? `LiveATC (${profile.icao}) ↗`
+            : 'LiveATC ↗',
         guide: profile.liveAtcSupported
           ? {
-              title: 'How to start audio on LiveATC (mobile):',
-              steps: [
-                `Scroll to ${activeChannel.name} (${activeChannel.role}) with green UP status.`,
-                'Tap Listen (HTML5 web player) — skip .pls / .m3u file links.',
-                'Tap Play, then switch back to Skyline; audio keeps playing in the background.',
-              ],
+              title: isIosStandalone
+                ? 'Opens outside Skyline in Safari so audio stays alive:'
+                : 'How to start audio on LiveATC (mobile):',
+              steps: isIosStandalone
+                ? [
+                    'Tap Open if iOS asks to switch to Safari (leaving the Home Screen app keeps playback alive).',
+                    `Scroll to ${activeChannel.name} (${activeChannel.role}) with green UP status and tap Listen (skip .pls / .m3u).`,
+                    'Tap Play in Safari, then switch back to Skyline — audio keeps playing in the background.',
+                  ]
+                : [
+                    `Scroll to ${activeChannel.name} (${activeChannel.role}) with green UP status.`,
+                    'Tap Listen (HTML5 web player) — skip .pls / .m3u file links.',
+                    'Tap Play, then switch back to Skyline; audio keeps playing in the background.',
+                  ],
+              fallbackNote: isIosStandalone
+                ? 'Using another browser or prompt dismissed? Copy the link or tap Safari’s compass icon (bottom-right) in the in-app sheet.'
+                : null,
             }
           : null,
       },

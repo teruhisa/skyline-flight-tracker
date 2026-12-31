@@ -681,12 +681,11 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
       : '';
 
     const liveAtcCtaHtml =
-      deck.liveAtc.supported && deck.liveAtc.url
+      deck.liveAtc.supported && deck.liveAtc.launchUrl
         ? `<a
             class="atc-liveatc-btn"
-            href="${escapeHtml(deck.liveAtc.url)}"
-            target="_blank"
-            rel="noopener noreferrer"
+            href="${escapeHtml(deck.liveAtc.launchUrl)}"
+            ${deck.liveAtc.usesExternalSafariScheme ? '' : 'target="_blank" rel="noopener noreferrer"'}
             data-testid="atc-liveatc-link"
           >${escapeHtml(deck.liveAtc.ctaLabel)}</a>`
         : '';
@@ -721,6 +720,21 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
           <ol class="atc-liveatc-guide-steps">
             ${deck.liveAtc.guide.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}
           </ol>
+          <div class="atc-liveatc-guide-foot">
+            ${
+              deck.liveAtc.guide.fallbackNote
+                ? `<span class="atc-liveatc-guide-note">${escapeHtml(deck.liveAtc.guide.fallbackNote)}</span>`
+                : '<span class="atc-liveatc-guide-note">Need to paste in another browser?</span>'
+            }
+            <div class="atc-liveatc-guide-actions">
+              <button type="button" class="atc-mini-btn mono" data-atc-action="copy-liveatc-url" data-testid="atc-copy-liveatc-btn">Copy Link</button>
+              ${
+                deck.liveAtc.usesExternalSafariScheme && deck.liveAtc.url
+                  ? `<a class="atc-mini-btn mono atc-mini-link" href="${escapeHtml(deck.liveAtc.url)}" target="_blank" rel="noopener noreferrer" data-testid="atc-liveatc-fallback-link">In-App ↗</a>`
+                  : ''
+              }
+            </div>
+          </div>
         </div>`
       : '';
 
@@ -801,6 +815,11 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     elements.atcDeckSheet
       .querySelector('[data-atc-action="toggle-byo-play"]')
       ?.addEventListener('click', () => handlers.onToggleByoPlay?.());
+    elements.atcDeckSheet
+      .querySelector('[data-atc-action="copy-liveatc-url"]')
+      ?.addEventListener('click', (evt) => {
+        handlers.onCopyLiveAtcUrl?.(deck.liveAtc.url, evt.currentTarget);
+      });
     elements.atcDeckSheet.querySelectorAll('[data-atc-action="configure-byo"]').forEach((btn) => {
       btn.addEventListener('click', () => handlers.onConfigureByo?.());
     });

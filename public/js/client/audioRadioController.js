@@ -150,6 +150,13 @@ export class AudioRadioController {
 
     this._emitState({ ...nextMeta, status: 'buffering', error: '' });
     this._updateMediaSessionMetadata(nextMeta);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession) {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore unsupported audioSession implementations
+    }
 
     try {
       if (el.src !== check.url) {
