@@ -2044,6 +2044,9 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
       if (sel === '.atc-digit-reel[data-target-idx]') {
         return [{ dataset: { targetIdx: '3', durationMs: '345', delayMs: '24' }, style: {} }];
       }
+      if (sel === '.atc-name-reel[data-target-idx]') {
+        return [{ dataset: { targetIdx: '1', durationMs: '340', delayMs: '0' }, style: {} }];
+      }
       return [
         {
           addEventListener: (_evt, fn) => deckListeners.set(sel, fn),
@@ -2144,7 +2147,7 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
   deckListeners.get('[data-atc-action="copy-liveatc-url"]')?.({ currentTarget: {} });
   assert.equal(copiedUrl, 'https://www.liveatc.net/search/?icao=KSFO');
 
-  // Switching frequency inside the open SFO Comms Deck renders the spinning mechanical digit drum
+  // Switching frequency inside the open SFO Comms Deck renders the spinning mechanical digit drum & vertical channel name
   const sfoAppVm = buildAtcRadioViewModel({
     primaryAirport: sfo,
     activityFilter: 'queue_dep',
@@ -2154,4 +2157,7 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
   renderAtcRadioUi(sfoAppVm, els, {});
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-freq-drum"'));
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-spin-dir="up"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-name-drum"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('SFO Tower'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('NorCal Approach'));
 });

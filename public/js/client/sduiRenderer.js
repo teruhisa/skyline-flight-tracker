@@ -577,27 +577,43 @@ function renderFrequencyReadoutHtml(freq, drumSteps) {
   return `<span class="atc-freq-drum" data-testid="atc-freq-drum" data-spin-dir="${escapeHtml(drumSteps.direction)}" aria-label="${escapeHtml(freq)} MHz">${colsHtml}</span>${unitHtml}`;
 }
 
-function triggerFrequencyDrumSpin(container) {
-  const reels = container?.querySelectorAll?.('.atc-digit-reel[data-target-idx]');
-  if (!reels || reels.length === 0) return;
+function renderChannelNameHtml(prevName, nextName, direction) {
+  if (!prevName || prevName === nextName) {
+    return `<span class="atc-name-static">${escapeHtml(nextName)}</span>`;
+  }
+  const dir = direction === 'down' ? 'down' : 'up';
+  const topLabel = dir === 'up' ? prevName : nextName;
+  const bottomLabel = dir === 'up' ? nextName : prevName;
+  const startIdx = dir === 'up' ? 0 : 1;
+  const targetIdx = dir === 'up' ? 1 : 0;
+  return `<span class="atc-name-window" data-testid="atc-name-drum" data-spin-dir="${dir}" aria-label="${escapeHtml(nextName)}"><span class="atc-name-reel" data-target-idx="${targetIdx}" data-duration-ms="340" data-delay-ms="0" style="transform:translate3d(0, calc(${startIdx} * -1.3em), 0);"><span class="atc-name-cell" aria-hidden="true">${escapeHtml(topLabel)}</span><span class="atc-name-cell" aria-hidden="true">${escapeHtml(bottomLabel)}</span></span></span>`;
+}
+
+function triggerCommsDrumSpin(container) {
+  const digitReels = container?.querySelectorAll?.('.atc-digit-reel[data-target-idx]') || [];
+  const nameReels = container?.querySelectorAll?.('.atc-name-reel[data-target-idx]') || [];
+  if (digitReels.length === 0 && nameReels.length === 0) return;
 
   const reducedMotion =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  const animateReel = (reel, stepEm) => {
+    const targetIdx = Number(reel.dataset?.targetIdx ?? reel.getAttribute?.('data-target-idx') ?? 0);
+    const durationMs = Number(reel.dataset?.durationMs ?? reel.getAttribute?.('data-duration-ms') ?? 360);
+    const delayMs = Number(reel.dataset?.delayMs ?? reel.getAttribute?.('data-delay-ms') ?? 0);
+    if (reel.style) {
+      reel.style.transition = reducedMotion
+        ? 'none'
+        : `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1) ${delayMs}ms`;
+      reel.style.transform = `translate3d(0, calc(${targetIdx} * -${stepEm}em), 0)`;
+    }
+  };
+
   const applyTargets = () => {
-    reels.forEach((reel) => {
-      const targetIdx = Number(reel.dataset?.targetIdx ?? reel.getAttribute?.('data-target-idx') ?? 0);
-      const durationMs = Number(reel.dataset?.durationMs ?? reel.getAttribute?.('data-duration-ms') ?? 360);
-      const delayMs = Number(reel.dataset?.delayMs ?? reel.getAttribute?.('data-delay-ms') ?? 0);
-      if (reel.style) {
-        reel.style.transition = reducedMotion
-          ? 'none'
-          : `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1) ${delayMs}ms`;
-        reel.style.transform = `translate3d(0, calc(${targetIdx} * -1.08em), 0)`;
-      }
-    });
+    digitReels.forEach((reel) => animateReel(reel, '1.08'));
+    nameReels.forEach((reel) => animateReel(reel, '1.3'));
   };
 
   if (reducedMotion || typeof requestAnimationFrame !== 'function') {
@@ -667,6 +683,7 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
       elements.atcDeckSheet.innerHTML = '';
       if (elements.atcDeckSheet.dataset) {
         delete elements.atcDeckSheet.dataset.atcActiveFreq;
+        delete elements.atcDeckSheet.dataset.atcActiveName;
         delete elements.atcDeckSheet.dataset.atcActiveIcao;
       }
       return;
@@ -678,10 +695,14 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     const datis = deck.datis;
     const hubKey = radioVm.airportIcao || radioVm.airportIata;
     const prevFreq = elements.atcDeckSheet.dataset?.atcActiveFreq || '';
+    const prevName = elements.atcDeckSheet.dataset?.atcActiveName || '';
     const prevHub = elements.atcDeckSheet.dataset?.atcActiveIcao || '';
-    const drumSteps = prevFreq && prevHub === hubKey ? computeFrequencyDrumSteps(prevFreq, ch.freq) : null;
+    const sameHub = Boolean(prevHub && prevHub === hubKey);
+    const drumSteps = sameHub && prevFreq ? computeFrequencyDrumSteps(prevFreq, ch.freq) : null;
+    const animateNamePrev = sameHub && prevName && prevName !== ch.name ? prevName : '';
     if (elements.atcDeckSheet.dataset) {
       elements.atcDeckSheet.dataset.atcActiveFreq = ch.freq;
+      elements.atcDeckSheet.dataset.atcActiveName = ch.name;
       elements.atcDeckSheet.dataset.atcActiveIcao = hubKey;
     }
     const fullAtisText = datis.entries
@@ -816,8 +837,11 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
       </div>
       <div class="atc-deck-scroll">
         <div class="atc-rams-readout" data-testid="atc-rams-readout">
-          <div>
-            <div class="atc-rams-caption mono">${escapeHtml(deck.phaseLabel)} · ${escapeHtml(ch.name)}</div>
+          <div class="atc-rams-left">
+            <div class="atc-rams-caption mono">
+              <span class="atc-rams-phase">${escapeHtml(deck.phaseLabel)} ·</span>
+              ${renderChannelNameHtml(animateNamePrev, ch.name, drumSteps?.direction)}
+            </div>
             <div class="atc-rams-freq mono">${renderFrequencyReadoutHtml(ch.freq, drumSteps)}</div>
           </div>
           <div class="atc-rams-right">
@@ -888,8 +912,8 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
       btn.addEventListener('click', () => handlers.onConfigureByo?.());
     });
 
-    if (drumSteps) {
-      triggerFrequencyDrumSpin(elements.atcDeckSheet);
+    if (drumSteps || animateNamePrev) {
+      triggerCommsDrumSpin(elements.atcDeckSheet);
     }
   }
 }

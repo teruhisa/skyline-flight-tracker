@@ -3450,12 +3450,58 @@ code {
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.atc-rams-left {
+  min-width: 0;
+  flex: 1;
+}
+
 .atc-rams-caption {
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: rgba(250, 248, 244, 0.62);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.atc-rams-phase {
+  flex-shrink: 0;
+}
+
+.atc-name-static {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atc-name-window {
+  display: inline-block;
+  height: 1.3em;
+  line-height: 1.3em;
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+}
+
+.atc-name-reel {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.atc-name-cell {
+  display: block;
+  height: 1.3em;
+  line-height: 1.3em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .atc-rams-freq {
