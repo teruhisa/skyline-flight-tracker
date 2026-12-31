@@ -3462,15 +3462,51 @@ code {
   margin-top: 4px;
   font-size: 26px;
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.08;
   letter-spacing: -0.02em;
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.atc-freq-drum {
+  display: inline-flex;
+  align-items: baseline;
+  line-height: 1.08;
+}
+
+.atc-digit-window {
+  display: inline-block;
+  height: 1.08em;
+  overflow: hidden;
+  vertical-align: bottom;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 86%, transparent 100%);
+}
+
+.atc-digit-reel {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.atc-digit-cell {
+  display: block;
+  height: 1.08em;
+  line-height: 1.08em;
+  text-align: center;
+}
+
+.atc-digit-static,
+.atc-digit-sep {
+  display: inline-block;
+  line-height: 1.08em;
 }
 
 .atc-rams-unit {
   font-size: 12px;
   font-weight: 500;
   color: rgba(250, 248, 244, 0.6);
-  margin-left: 2px;
+  margin-left: 4px;
 }
 
 .atc-rams-right {

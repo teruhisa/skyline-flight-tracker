@@ -7,6 +7,7 @@ import { ATC_FREQUENCIES_BY_IATA, getAirportAtcProfile } from '../public/js/data
 import { AIRPORT_RUNWAYS, PEER_CORRIDOR_RUNWAYS, getCorridorRunways } from '../public/js/data/runways.js';
 import {
   buildAtcRadioViewModel,
+  computeFrequencyDrumSteps,
   isUsDatisAirport,
   parseDatisSummary,
   recommendChannelForPhase,
@@ -6255,4 +6256,24 @@ test('Option 1 ATC Radio domain: frequencies, regional policy, D-ATIS parser, BY
   assert.equal(vmHnd.deck.liveAtc.supported, false);
   assert.equal(vmHnd.deck.liveAtc.guide, null);
   assert.match(vmHnd.deck.liveAtc.regionNotice, /Japan/i);
+
+  // Mechanical VHF frequency drum spinner calculations (up, down, wraparound, and static guards)
+  const spinUp = computeFrequencyDrumSteps('120.50', '135.10');
+  assert.equal(spinUp.direction, 'up');
+  assert.equal(spinUp.columns[0].changed, false); // leading '1' stays steady
+  assert.equal(spinUp.columns[1].startIdx, 2);
+  assert.equal(spinUp.columns[1].endIdx, 3);
+  assert.equal(spinUp.columns[4].startIdx, 5);
+  assert.equal(spinUp.columns[4].endIdx, 11); // 5 -> 6..9 -> 0 -> 1 wrap upward
+  assert.equal(spinUp.columns[5].startIdx, 0);
+  assert.equal(spinUp.columns[5].endIdx, 10); // trailing 0 completes 1 drum turn
+
+  const spinDown = computeFrequencyDrumSteps('135.10', '118.20');
+  assert.equal(spinDown.direction, 'down');
+  assert.equal(spinDown.columns[1].startIdx, 13);
+  assert.equal(spinDown.columns[1].endIdx, 11); // 3 -> 2 -> 1 downward
+  assert.equal(spinDown.columns[2].startIdx, 15);
+  assert.equal(spinDown.columns[2].endIdx, 8); // 5 -> ..0 -> 9 -> 8 downward wrap
+  assert.equal(computeFrequencyDrumSteps('120.50', '120.50'), null);
+  assert.equal(computeFrequencyDrumSteps('VHF', '120.50'), null);
 });

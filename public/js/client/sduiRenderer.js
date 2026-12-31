@@ -8,6 +8,7 @@ import {
   renderWeatherIconSvg,
 } from '../domain/routeBriefing.js';
 import { renderAnimatedStripBay } from './stripMotion.js';
+import { computeFrequencyDrumSteps } from '../domain/atcRadio.js';
 
 /**
  * Pure thin DOM renderer for uibuilder.v1 view models produced by presenter.js.
@@ -555,6 +556,60 @@ function renderAtcEqualizerHtml() {
   return `<span class="atc-eq" aria-hidden="true"><span class="atc-eq-bar"></span><span class="atc-eq-bar"></span><span class="atc-eq-bar"></span></span>`;
 }
 
+const DRUM_DIGITS_HTML = Array.from({ length: 20 }, (_, i) => `<span class="atc-digit-cell">${i % 10}</span>`).join('');
+
+function renderFrequencyReadoutHtml(freq, drumSteps) {
+  const unitHtml = freq !== 'VHF' ? '<span class="atc-rams-unit">MHz</span>' : '';
+  if (!drumSteps) {
+    return `${escapeHtml(freq)}${unitHtml}`;
+  }
+  const colsHtml = drumSteps.columns
+    .map((col) => {
+      if (!col.isDigit) {
+        return `<span class="atc-digit-sep" aria-hidden="true">${escapeHtml(col.char)}</span>`;
+      }
+      if (!col.changed) {
+        return `<span class="atc-digit-static" aria-hidden="true">${escapeHtml(col.char)}</span>`;
+      }
+      return `<span class="atc-digit-window" aria-hidden="true"><span class="atc-digit-reel" data-start-idx="${col.startIdx}" data-target-idx="${col.endIdx}" data-duration-ms="${col.durationMs}" data-delay-ms="${col.delayMs}" style="transform:translate3d(0, calc(${col.startIdx} * -1.08em), 0);">${DRUM_DIGITS_HTML}</span></span>`;
+    })
+    .join('');
+  return `<span class="atc-freq-drum" data-testid="atc-freq-drum" data-spin-dir="${escapeHtml(drumSteps.direction)}" aria-label="${escapeHtml(freq)} MHz">${colsHtml}</span>${unitHtml}`;
+}
+
+function triggerFrequencyDrumSpin(container) {
+  const reels = container?.querySelectorAll?.('.atc-digit-reel[data-target-idx]');
+  if (!reels || reels.length === 0) return;
+
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const applyTargets = () => {
+    reels.forEach((reel) => {
+      const targetIdx = Number(reel.dataset?.targetIdx ?? reel.getAttribute?.('data-target-idx') ?? 0);
+      const durationMs = Number(reel.dataset?.durationMs ?? reel.getAttribute?.('data-duration-ms') ?? 360);
+      const delayMs = Number(reel.dataset?.delayMs ?? reel.getAttribute?.('data-delay-ms') ?? 0);
+      if (reel.style) {
+        reel.style.transition = reducedMotion
+          ? 'none'
+          : `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1) ${delayMs}ms`;
+        reel.style.transform = `translate3d(0, calc(${targetIdx} * -1.08em), 0)`;
+      }
+    });
+  };
+
+  if (reducedMotion || typeof requestAnimationFrame !== 'function') {
+    applyTargets();
+    return;
+  }
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(applyTargets);
+  });
+}
+
 /**
  * Pure thin DOM renderer for Option 1 ATC Radio Layout R2:
  * Header Frequency Pill + Half-Sheet Comms Deck + Persistent Bottom Mini-Tuner.
@@ -610,6 +665,10 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     elements.atcDeckModal.classList.toggle('hidden', !radioVm.deckOpen);
     if (!radioVm.deckOpen) {
       elements.atcDeckSheet.innerHTML = '';
+      if (elements.atcDeckSheet.dataset) {
+        delete elements.atcDeckSheet.dataset.atcActiveFreq;
+        delete elements.atcDeckSheet.dataset.atcActiveIcao;
+      }
       return;
     }
 
@@ -617,6 +676,14 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     const ch = deck.activeChannel;
     const pb = deck.playback;
     const datis = deck.datis;
+    const hubKey = radioVm.airportIcao || radioVm.airportIata;
+    const prevFreq = elements.atcDeckSheet.dataset?.atcActiveFreq || '';
+    const prevHub = elements.atcDeckSheet.dataset?.atcActiveIcao || '';
+    const drumSteps = prevFreq && prevHub === hubKey ? computeFrequencyDrumSteps(prevFreq, ch.freq) : null;
+    if (elements.atcDeckSheet.dataset) {
+      elements.atcDeckSheet.dataset.atcActiveFreq = ch.freq;
+      elements.atcDeckSheet.dataset.atcActiveIcao = hubKey;
+    }
     const fullAtisText = datis.entries
       .map((e) => (datis.entries.length > 1 ? `[${e.type.toUpperCase()}] ${e.datis}` : e.datis))
       .join('\n\n');
@@ -751,7 +818,7 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
         <div class="atc-rams-readout" data-testid="atc-rams-readout">
           <div>
             <div class="atc-rams-caption mono">${escapeHtml(deck.phaseLabel)} · ${escapeHtml(ch.name)}</div>
-            <div class="atc-rams-freq mono">${escapeHtml(ch.freq)}${ch.freq !== 'VHF' ? '<span class="atc-rams-unit">MHz</span>' : ''}</div>
+            <div class="atc-rams-freq mono">${renderFrequencyReadoutHtml(ch.freq, drumSteps)}</div>
           </div>
           <div class="atc-rams-right">
             <span class="atc-rams-badge mono ${pb.isPlaying ? 'is-live' : ''}">
@@ -820,5 +887,9 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     elements.atcDeckSheet.querySelectorAll('[data-atc-action="configure-byo"]').forEach((btn) => {
       btn.addEventListener('click', () => handlers.onConfigureByo?.());
     });
+
+    if (drumSteps) {
+      triggerFrequencyDrumSpin(elements.atcDeckSheet);
+    }
   }
 }

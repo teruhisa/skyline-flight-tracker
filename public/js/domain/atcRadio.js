@@ -94,6 +94,80 @@ export function toIosSafariExternalUrl(httpsUrl) {
   return `x-safari-${trimmed}`;
 }
 
+/**
+ * Computes per-digit mechanical drum reel start/end indices (on a 20-cell 0..9,0..9 strip)
+ * for spinning between two numeric VHF frequencies (e.g. "120.50" -> "135.10").
+ * Returns null if frequencies are identical, missing, or non-numeric.
+ */
+export function computeFrequencyDrumSteps(prevFreq, nextFreq) {
+  const prev = String(prevFreq || '').trim();
+  const next = String(nextFreq || '').trim();
+  if (!prev || !next || prev === next) return null;
+  if (prev.length !== next.length) return null;
+  if (!/^\d+(?:\.\d+)?$/.test(prev) || !/^\d+(?:\.\d+)?$/.test(next)) return null;
+
+  const prevVal = Number(prev);
+  const nextVal = Number(next);
+  if (!Number.isFinite(prevVal) || !Number.isFinite(nextVal) || prevVal === nextVal) return null;
+
+  const direction = nextVal > prevVal ? 'up' : 'down';
+  let seenChange = false;
+  let changeRank = 0;
+
+  const columns = [];
+  for (let i = 0; i < next.length; i += 1) {
+    const chNext = next[i];
+    const chPrev = prev[i];
+    if (chNext === '.') {
+      columns.push({ char: '.', isDigit: false, changed: false, startIdx: 0, endIdx: 0, durationMs: 0, delayMs: 0 });
+      continue;
+    }
+
+    const dPrev = Number(chPrev);
+    const dNext = Number(chNext);
+
+    if (!seenChange && dPrev === dNext) {
+      columns.push({
+        char: chNext,
+        isDigit: true,
+        changed: false,
+        startIdx: dNext,
+        endIdx: dNext,
+        durationMs: 0,
+        delayMs: 0,
+      });
+      continue;
+    }
+
+    seenChange = true;
+    let startIdx;
+    let endIdx;
+    if (direction === 'up') {
+      startIdx = dPrev;
+      endIdx = dNext > dPrev ? dNext : 10 + dNext;
+    } else {
+      startIdx = 10 + dPrev;
+      endIdx = dNext < dPrev ? 10 + dNext : dNext;
+    }
+
+    const durationMs = Math.min(500, 300 + changeRank * 45);
+    const delayMs = changeRank * 24;
+    changeRank += 1;
+
+    columns.push({
+      char: chNext,
+      isDigit: true,
+      changed: true,
+      startIdx,
+      endIdx,
+      durationMs,
+      delayMs,
+    });
+  }
+
+  return { direction, columns };
+}
+
 export function isUsDatisAirport(airport) {
   const icao = String(airport?.icao || '').trim().toUpperCase();
   return /^(?:K[A-Z]{3}|PH[A-Z]{2}|PA[A-Z]{2}|PGUM|TJSJ)$/.test(icao);

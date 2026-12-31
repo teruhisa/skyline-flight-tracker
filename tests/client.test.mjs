@@ -2021,6 +2021,7 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
   const deckListeners = new Map();
   const makeMockContainer = () => ({
     innerHTML: '',
+    dataset: {},
     classList: classState(),
     attrs: {},
     setAttribute(k, v) {
@@ -2039,6 +2040,9 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
             addEventListener: (_evt, fn) => deckListeners.set('ch:gnd', fn),
           },
         ];
+      }
+      if (sel === '.atc-digit-reel[data-target-idx]') {
+        return [{ dataset: { targetIdx: '3', durationMs: '345', delayMs: '24' }, style: {} }];
       }
       return [
         {
@@ -2139,4 +2143,15 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-copy-liveatc-btn"'));
   deckListeners.get('[data-atc-action="copy-liveatc-url"]')?.({ currentTarget: {} });
   assert.equal(copiedUrl, 'https://www.liveatc.net/search/?icao=KSFO');
+
+  // Switching frequency inside the open SFO Comms Deck renders the spinning mechanical digit drum
+  const sfoAppVm = buildAtcRadioViewModel({
+    primaryAirport: sfo,
+    activityFilter: 'queue_dep',
+    atcSelectedChannelId: 'app',
+    atcDeckOpen: true,
+  });
+  renderAtcRadioUi(sfoAppVm, els, {});
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-freq-drum"'));
+  assert.ok(els.atcDeckSheet.innerHTML.includes('data-spin-dir="up"'));
 });
