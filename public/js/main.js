@@ -1928,9 +1928,9 @@ function bindEvents() {
       if (els.settingAtcStreamError) {
         els.settingAtcStreamError.textContent = streamCheck.error;
         els.settingAtcStreamError.classList.remove('hidden');
-        els.settingAtcStreamError.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
       }
-      els.settingAtcStreamUrl?.focus();
+      els.settingAtcStreamUrl?.focus?.({ preventScroll: true });
+      els.settingAtcStreamError?.scrollIntoView?.({ block: 'center', behavior: 'auto' });
       return;
     }
     if (els.settingAtcStreamError) {

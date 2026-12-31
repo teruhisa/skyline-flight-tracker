@@ -3961,4 +3961,5 @@ code {
 .atc-field-error {
   color: var(--danger) !important;
   font-weight: 600;
+  scroll-margin-bottom: 28px;
 }
