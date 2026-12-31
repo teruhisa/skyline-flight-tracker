@@ -1667,7 +1667,7 @@ test('API contract (Option 1 ATC Radio): /api/atis proxies US FAA D-ATIS, fast-p
       assert.equal(sfoJson.available, true);
       assert.equal(sfoJson.icao, 'KSFO');
       assert.equal(sfoJson.atis.code, 'A');
-      assert.equal(sfoJson.atis.time, '0456');
+      assert.equal(sfoJson.atis.time, '0456Z');
       assert.equal(sfoJson.atis.wind, '10007KT');
       assert.equal(sfoJson.atis.altimeter, '29.92');
       assert.deepEqual(sfoJson.atis.runways, ['19L', '10L', '10R']);

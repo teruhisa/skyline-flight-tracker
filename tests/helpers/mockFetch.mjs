@@ -523,6 +523,19 @@ export function createMockFetch(options = {}) {
       });
     }
 
+    if (parsed.origin === 'https://atis.info' && parsed.pathname === '/api/ksfo') {
+      return jsonRes([
+        {
+          airport: 'KSFO',
+          type: 'combined',
+          code: 'A',
+          time: '2156',
+          datis:
+            'SFO ATIS INFO A 2156Z. 29011KT 10SM FEW025 14/09 A3004. ILS RY 28L AND 28R APCH IN USE. DEPG RWYS 01L, 01R.',
+        },
+      ]);
+    }
+
     if (failClosed) {
       throw new Error(`Fail-closed mockFetch blocked unmocked URL: ${u}`);
     }

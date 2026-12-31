@@ -48,11 +48,13 @@ export function normalizeDatisPayload(raw, icao) {
       const codeMatch = typeof entry.code === 'string' && /^[A-Z]$/i.test(entry.code.trim())
         ? entry.code.trim().toUpperCase()
         : parsed.infoCode;
+      const rawTime = typeof entry.time === 'string' && entry.time.trim() ? entry.time.trim().toUpperCase() : parsed.timeZulu;
+      const normalizedTime = rawTime && /^\d{4}$/.test(rawTime) ? `${rawTime}Z` : rawTime;
       return {
         airport: String(entry.airport || icao).trim().toUpperCase(),
         type,
         code: codeMatch || null,
-        time: typeof entry.time === 'string' && entry.time.trim() ? entry.time.trim() : parsed.timeZulu,
+        time: normalizedTime || null,
         updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : null,
         datis: text,
         summary: parsed.summary,

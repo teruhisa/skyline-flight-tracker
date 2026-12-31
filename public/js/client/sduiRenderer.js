@@ -685,6 +685,7 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
         delete elements.atcDeckSheet.dataset.atcActiveFreq;
         delete elements.atcDeckSheet.dataset.atcActiveName;
         delete elements.atcDeckSheet.dataset.atcActiveIcao;
+        delete elements.atcDeckSheet.dataset.atcDeckSig;
       }
       return;
     }
@@ -694,6 +695,38 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     const pb = deck.playback;
     const datis = deck.datis;
     const hubKey = radioVm.airportIcao || radioVm.airportIata;
+
+    // Skip DOM rewrite when unrelated background radar polls fire while deck state is unchanged
+    const deckSig = JSON.stringify([
+      hubKey,
+      deck.phaseLabel,
+      ch.id,
+      ch.freq,
+      ch.name,
+      pb.status,
+      pb.error,
+      deck.byo.configured,
+      deck.byo.label,
+      deck.liveAtc.supported,
+      deck.liveAtc.launchUrl,
+      datis.loading,
+      datis.available,
+      datis.code,
+      datis.time,
+      datis.summary,
+      datis.error,
+      datis.entries.length,
+    ]);
+    if (
+      elements.atcDeckSheet.dataset?.atcDeckSig === deckSig &&
+      elements.atcDeckSheet.innerHTML
+    ) {
+      return;
+    }
+
+    const prevScrollTop = elements.atcDeckSheet.querySelector?.('.atc-deck-scroll')?.scrollTop || 0;
+    const wasDatisExpanded = Boolean(elements.atcDeckSheet.querySelector?.('.atc-datis-details')?.open);
+
     const prevFreq = elements.atcDeckSheet.dataset?.atcActiveFreq || '';
     const prevName = elements.atcDeckSheet.dataset?.atcActiveName || '';
     const prevHub = elements.atcDeckSheet.dataset?.atcActiveIcao || '';
@@ -704,6 +737,7 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
       elements.atcDeckSheet.dataset.atcActiveFreq = ch.freq;
       elements.atcDeckSheet.dataset.atcActiveName = ch.name;
       elements.atcDeckSheet.dataset.atcActiveIcao = hubKey;
+      elements.atcDeckSheet.dataset.atcDeckSig = deckSig;
     }
     const fullAtisText = datis.entries
       .map((e) => (datis.entries.length > 1 ? `[${e.type.toUpperCase()}] ${e.datis}` : e.datis))
@@ -737,7 +771,7 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
           )}</div>
           ${
             datis.available && fullAtisText
-              ? `<details class="atc-datis-details">
+              ? `<details class="atc-datis-details"${wasDatisExpanded ? ' open' : ''}>
                   <summary>Full FAA D-ATIS bulletin ▾</summary>
                   <pre class="atc-datis-raw mono">${escapeHtml(fullAtisText)}</pre>
                 </details>`
@@ -880,12 +914,16 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
         ${playbackErrorHtml}
         ${liveAtcGuideHtml}
 
-        <div class="atc-byo-foot">
-          <span class="mono">${escapeHtml(deck.byo.configured ? `BYO: ${deck.byo.label}` : 'BYO HTTPS stream (Settings → ATC Radio)')}</span>
-          <button type="button" class="atc-link-btn" data-atc-action="configure-byo">${
-            deck.byo.configured ? 'Edit Stream' : '+ Add Stream'
-          }</button>
-        </div>
+        ${
+          deck.byo.configured || deck.liveAtc.supported
+            ? `<div class="atc-byo-foot" data-testid="atc-byo-foot">
+                <span class="mono">${escapeHtml(deck.byo.configured ? `BYO: ${deck.byo.label}` : 'BYO HTTPS stream (Settings → ATC Radio)')}</span>
+                <button type="button" class="atc-link-btn" data-atc-action="configure-byo">${
+                  deck.byo.configured ? 'Edit Stream' : '+ Add Stream'
+                }</button>
+              </div>`
+            : ''
+        }
 
         ${datisHtml}
       </div>
@@ -911,6 +949,11 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     elements.atcDeckSheet.querySelectorAll('[data-atc-action="configure-byo"]').forEach((btn) => {
       btn.addEventListener('click', () => handlers.onConfigureByo?.());
     });
+
+    if (prevScrollTop > 0) {
+      const nextScrollEl = elements.atcDeckSheet.querySelector?.('.atc-deck-scroll');
+      if (nextScrollEl) nextScrollEl.scrollTop = prevScrollTop;
+    }
 
     if (drumSteps || animateNamePrev) {
       triggerCommsDrumSpin(elements.atcDeckSheet);

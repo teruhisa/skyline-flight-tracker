@@ -10,6 +10,7 @@ import { getAirportAtcProfile } from '../data/atcFrequencies.js';
 
 const PHASE_CHANNEL_MAP = Object.freeze({
   queue_dep: { channelId: 'twr', label: 'DEP PHASE' },
+  queue_arr: { channelId: 'app', label: 'ARR PHASE' },
   approaching: { channelId: 'app', label: 'ARR PHASE' },
   ground: { channelId: 'gnd', label: 'PARKED / GND' },
 });
@@ -244,6 +245,10 @@ export function buildAtcRadioViewModel(state) {
 
   const headerPillLabelFreq =
     activeChannel.freq && activeChannel.freq !== 'VHF' ? activeChannel.freq : activeChannel.role;
+  const ariaChannelLabel =
+    headerPillLabelFreq === activeChannel.role
+      ? activeChannel.role
+      : `${activeChannel.role} ${headerPillLabelFreq}`;
 
   return {
     schema: 'uibuilder.v1',
@@ -258,7 +263,7 @@ export function buildAtcRadioViewModel(state) {
       atisBadge,
       isPlaying: isPlayingCurrentAirport,
       isRestricted: !profile.liveAtcSupported,
-      ariaLabel: `Open ${profile.iata || 'Airport'} ATC Radio Comms Deck (${activeChannel.role} ${headerPillLabelFreq})`,
+      ariaLabel: `Open ${profile.iata || 'Airport'} ATC Radio Comms Deck (${ariaChannelLabel})`,
     },
     deck: {
       title: `${profile.iata || 'ATC'} Comms Deck`,

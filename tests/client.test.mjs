@@ -2028,6 +2028,8 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
       this.attrs[k] = v;
     },
     querySelector(sel) {
+      if (sel === '.atc-deck-scroll') return { scrollTop: 0 };
+      if (sel === '.atc-datis-details') return { open: false };
       return {
         addEventListener: (_evt, fn) => deckListeners.set(sel, fn),
       };
@@ -2119,7 +2121,7 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
   assert.equal(configuredByo, true);
   assert.equal(closedDeck, true);
 
-  // Restricted HND deck renders regional notice and omits LiveATC link & guide
+  // Restricted HND deck renders regional notice and omits LiveATC link, guide & duplicate BYO footer
   const hndDeckVm = buildAtcRadioViewModel({
     primaryAirport: hnd,
     activityFilter: 'queue_dep',
@@ -2129,6 +2131,7 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore 
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-region-notice"'));
   assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-link"'), false);
   assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-guide"'), false);
+  assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-byo-foot"'), false);
 
   // iOS Home Screen standalone PWA uses x-safari-https:// without target="_blank", plus In-App fallback & Copy Link
   let copiedUrl = null;

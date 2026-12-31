@@ -6145,11 +6145,16 @@ test('Option 1 ATC Radio domain: frequencies, regional policy, D-ATIS parser, BY
   assert.equal(oakProfile.hasCuratedFrequencies, false);
   assert.equal(oakProfile.liveAtcUrl, 'https://www.liveatc.net/search/?icao=KOAK');
 
-  // Phase auto-recommendation
+  // Phase auto-recommendation (both queue_arr and approaching select APP 135.10)
   assert.equal(recommendChannelForPhase('queue_dep').channelId, 'twr');
+  assert.equal(recommendChannelForPhase('queue_arr').channelId, 'app');
   assert.equal(recommendChannelForPhase('approaching').channelId, 'app');
   assert.equal(recommendChannelForPhase('ground').channelId, 'gnd');
   assert.equal(recommendChannelForPhase('unknown').channelId, 'twr');
+
+  // Uncurated airport ariaLabel does not duplicate role ("TWR TWR")
+  const oakVm = buildAtcRadioViewModel({ primaryAirport: oak, activityFilter: 'queue_dep' });
+  assert.equal(oakVm.headerPill.ariaLabel, 'Open OAK ATC Radio Comms Deck (TWR)');
 
   // Strict HTTPS BYO stream validation
   assert.deepEqual(validateByoStreamUrl(''), { valid: true, url: '' });

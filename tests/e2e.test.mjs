@@ -75,20 +75,48 @@ test('Headless Chrome E2E: full iPhone PWA user journeys across all 12 UI states
     );
 
     // 3. Phase chips (DEP -> ARR -> Parked -> DEP) AND Runway filter pills (RWY 01R -> All RWY)
+    //    Also verify top-bar ATC Radio pill auto-tracks DEP (120.50) -> ARR (135.10) -> Parked (121.80) + live FAA D-ATIS
+    await browser.waitFor(
+      `document.querySelector('[data-testid="atc-radio-pill"]')?.textContent?.includes('120.50') && document.querySelector('[data-testid="atc-radio-pill"]')?.textContent?.includes('A')`,
+      { label: 'top-bar ATC pill shows SFO DEP 120.50 + live INFO A' }
+    );
     await browser.click('.chip[data-filter="queue_arr"]');
     await browser.waitFor(
-      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'JL1')`,
-      { label: 'ARR chip shows JL1' }
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'JL1') && document.querySelector('[data-testid="atc-radio-pill"]')?.textContent?.includes('135.10')`,
+      { label: 'ARR chip shows JL1 and auto-selects APP 135.10 in top-bar ATC pill' }
     );
     await browser.click('.chip[data-filter="ground"]');
     await browser.waitFor(
-      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'UA2818')`,
-      { label: 'Parked chip shows UA2818' }
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'UA2818') && document.querySelector('[data-testid="atc-radio-pill"]')?.textContent?.includes('121.80')`,
+      { label: 'Parked chip shows UA2818 and auto-selects GND 121.80 in top-bar ATC pill' }
     );
     await browser.click('.chip[data-filter="queue_dep"]');
     await browser.waitFor(
-      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'UA1947')`,
-      { label: 'DEP chip shows UA1947' }
+      `Array.from(document.querySelectorAll('.atc-callsign')).some((n) => n.textContent.trim() === 'UA1947') && document.querySelector('[data-testid="atc-radio-pill"]')?.textContent?.includes('120.50')`,
+      { label: 'DEP chip shows UA1947 and returns ATC pill to TWR 120.50' }
+    );
+
+    // 3b. Option 1 LiveATC Comms Deck E2E: open deck, switch channel (verifying drum spin + dynamic guide), preserve D-ATIS details on refresh, close via backdrop
+    await browser.click('[data-testid="atc-radio-pill"]');
+    await browser.waitFor(
+      `!document.querySelector('[data-testid="atc-deck-modal"]').classList.contains('hidden') && Boolean(document.querySelector('[data-testid="atc-liveatc-link"]')) && !document.querySelector('[data-testid="atc-tts-btn"]')`,
+      { label: 'SFO Comms Deck opens with LiveATC CTA and no Read TTS button' }
+    );
+    await browser.click('.atc-ch-btn[data-atc-channel="app"]');
+    await browser.waitFor(
+      `Boolean(document.querySelector('[data-testid="atc-freq-drum"]')) && Boolean(document.querySelector('[data-testid="atc-name-drum"]')) && document.querySelector('[data-testid="atc-liveatc-guide"]')?.textContent?.includes('NorCal Approach (APP)')`,
+      { label: 'switching to APP spins frequency + channel name drums and updates LiveATC guide' }
+    );
+    await browser.evalJs(`document.querySelector('.atc-datis-details').open = true`);
+    await browser.click('[data-atc-action="refresh-atis"]');
+    await browser.waitFor(
+      `document.querySelector('.atc-datis-details')?.open === true && document.querySelector('[data-testid="atc-datis-card"]')?.textContent?.includes('2156Z')`,
+      { label: 'refreshing FAA D-ATIS preserves expanded details state and shows 2156Z' }
+    );
+    await browser.click('#atc-deck-backdrop');
+    await browser.waitFor(
+      `document.querySelector('[data-testid="atc-deck-modal"]').classList.contains('hidden')`,
+      { label: 'backdrop closes Comms Deck' }
     );
 
     // A1 Regional Jet Distinction in Airport Queue: OO5508 (SkyWest E75L) marked is-regional + REG tag; UA1947 mainline is NOT

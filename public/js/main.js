@@ -1884,9 +1884,15 @@ function bindEvents() {
     renderAtcRadio();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.atcDeckOpen) {
-      state.atcDeckOpen = false;
-      renderAtcRadio();
+    if (e.key === 'Escape') {
+      if (state.atcDeckOpen) {
+        state.atcDeckOpen = false;
+        renderAtcRadio();
+      } else if (els.airportPicker && !els.airportPicker.classList.contains('hidden')) {
+        els.airportPicker.classList.add('hidden');
+        switchAirportBtn?.setAttribute('aria-expanded', 'false');
+        locateBtn?.setAttribute('aria-expanded', 'false');
+      }
     }
   });
   els.btnClearAtcStream?.addEventListener('click', () => {
@@ -1922,6 +1928,7 @@ function bindEvents() {
       if (els.settingAtcStreamError) {
         els.settingAtcStreamError.textContent = streamCheck.error;
         els.settingAtcStreamError.classList.remove('hidden');
+        els.settingAtcStreamError.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
       }
       els.settingAtcStreamUrl?.focus();
       return;
