@@ -617,7 +617,6 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     const ch = deck.activeChannel;
     const pb = deck.playback;
     const datis = deck.datis;
-    const hasTts = Boolean(datis.available && datis.entries.length > 0);
     const fullAtisText = datis.entries
       .map((e) => (datis.entries.length > 1 ? `[${e.type.toUpperCase()}] ${e.datis}` : e.datis))
       .join('\n\n');
@@ -638,13 +637,6 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
               }</span>
             </div>
             <div class="atc-datis-actions">
-              ${
-                hasTts
-                  ? `<button type="button" class="atc-mini-btn mono ${deck.ttsSpeaking ? 'active' : ''}" data-atc-action="toggle-tts" data-testid="atc-tts-btn">${
-                      deck.ttsSpeaking ? '■ Stop' : '🔊 Read'
-                    }</button>`
-                  : ''
-              }
               <button type="button" class="atc-mini-btn mono" data-atc-action="refresh-atis" aria-label="Refresh FAA D-ATIS">↻</button>
             </div>
           </div>
@@ -690,25 +682,33 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
           >${escapeHtml(deck.liveAtc.ctaLabel)}</a>`
         : '';
 
-    const byoCtaHtml = deck.byo.configured
-      ? `<button
-          type="button"
-          class="atc-byo-btn ${pb.isPlaying ? 'is-playing' : ''}"
-          data-atc-action="toggle-byo-play"
-          data-testid="atc-byo-play-btn"
-        >${
-          pb.isBuffering
-            ? 'Buffering…'
-            : pb.isPlaying
-              ? `${renderAtcEqualizerHtml()} Pause BYO`
-              : '▶ Play BYO Stream'
-        }</button>`
-      : `<button
-          type="button"
-          class="atc-byo-btn"
-          data-atc-action="configure-byo"
-          data-testid="atc-configure-byo-btn"
-        >+ Add BYO Stream</button>`;
+    const showByoButtonInGrid = deck.byo.configured || !deck.liveAtc.supported;
+    const byoCtaHtml = showByoButtonInGrid
+      ? deck.byo.configured
+        ? `<button
+            type="button"
+            class="atc-byo-btn ${pb.isPlaying ? 'is-playing' : ''}"
+            data-atc-action="toggle-byo-play"
+            data-testid="atc-byo-play-btn"
+          >${
+            pb.isBuffering
+              ? 'Buffering…'
+              : pb.isPlaying
+                ? `${renderAtcEqualizerHtml()} Pause BYO`
+                : '▶ Play BYO Stream'
+          }</button>`
+        : `<button
+            type="button"
+            class="atc-byo-btn"
+            data-atc-action="configure-byo"
+            data-testid="atc-configure-byo-btn"
+          >+ Add BYO Stream</button>`
+      : '';
+
+    const listenGridTwoCol = Boolean(liveAtcCtaHtml && byoCtaHtml);
+    const listenButtonsHtml = deck.byo.configured
+      ? `${byoCtaHtml}${liveAtcCtaHtml}`
+      : `${liveAtcCtaHtml}${byoCtaHtml}`;
 
     const playbackErrorHtml = pb.error
       ? `<div class="atc-error-banner" data-testid="atc-playback-error">${escapeHtml(pb.error)}</div>`
@@ -780,23 +780,23 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
             .join('')}
         </div>
 
-        ${datisHtml}
         ${regionNoticeHtml}
 
-        <div class="atc-listen-grid ${deck.liveAtc.supported ? '' : 'single-col'}">
-          ${liveAtcCtaHtml}
-          ${byoCtaHtml}
+        <div class="atc-listen-grid ${listenGridTwoCol ? '' : 'single-col'}">
+          ${listenButtonsHtml}
         </div>
 
-        ${liveAtcGuideHtml}
         ${playbackErrorHtml}
+        ${liveAtcGuideHtml}
 
         <div class="atc-byo-foot">
           <span class="mono">${escapeHtml(deck.byo.configured ? `BYO: ${deck.byo.label}` : 'BYO HTTPS stream (Settings → ATC Radio)')}</span>
           <button type="button" class="atc-link-btn" data-atc-action="configure-byo">${
-            deck.byo.configured ? 'Edit Stream' : 'Configure'
+            deck.byo.configured ? 'Edit Stream' : '+ Add Stream'
           }</button>
         </div>
+
+        ${datisHtml}
       </div>
     `;
 
@@ -809,9 +809,6 @@ export function renderAtcRadioUi(radioVm, elements, handlers = {}) {
     elements.atcDeckSheet
       .querySelector('[data-atc-action="refresh-atis"]')
       ?.addEventListener('click', () => handlers.onRefreshAtis?.());
-    elements.atcDeckSheet
-      .querySelector('[data-atc-action="toggle-tts"]')
-      ?.addEventListener('click', () => handlers.onToggleTts?.(fullAtisText));
     elements.atcDeckSheet
       .querySelector('[data-atc-action="toggle-byo-play"]')
       ?.addEventListener('click', () => handlers.onToggleByoPlay?.());

@@ -1887,8 +1887,8 @@ test('QA-028: clearFeedback resets transient Route banner and clears on flight s
   assert.equal(switchTabMatch[0].includes('clearFeedback'), false);
 });
 
-test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateStore BYO persistence, apiClient, and R2 renderer', async () => {
-  // 1. AudioRadioController lifecycle (play, waiting, playing, error, stop, MediaSession, TTS)
+test('Option 1 ATC Radio client: AudioRadioController, MediaSession, stateStore BYO persistence, apiClient, and R2 renderer', async () => {
+  // 1. AudioRadioController lifecycle (play, waiting, playing, error, stop, MediaSession)
   const audioEvents = new Map();
   let pausedCalled = false;
   let playShouldFail = null;
@@ -1927,33 +1927,12 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
     }
   }
 
-  let spokenUtterance = null;
-  let ttsCancelled = false;
-  const fakeSpeech = {
-    speak(u) {
-      spokenUtterance = u;
-    },
-    cancel() {
-      ttsCancelled = true;
-    },
-  };
-  class FakeUtterance {
-    constructor(text) {
-      this.text = text;
-      this.rate = 1;
-    }
-  }
-
   const states = [];
-  const ttsStates = [];
   const ctrl = new AudioRadioController({
     AudioCtor: FakeAudio,
     MediaMetadataCtor: FakeMediaMetadata,
     mediaSession: fakeMediaSession,
-    speechSynthesis: fakeSpeech,
-    UtteranceCtor: FakeUtterance,
     onStateChange: (s) => states.push(s),
-    onTtsChange: (v) => ttsStates.push(v),
   });
 
   // Invalid non-HTTPS rejected cleanly
@@ -1985,16 +1964,6 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   assert.equal(await ctrl.play('https://radio.example.com/ksfo-twr.mp3'), false);
   assert.match(states.at(-1).error, /Tap Play again/i);
   playShouldFail = null;
-
-  // TTS toggle start -> end -> stop
-  assert.equal(ctrl.toggleTts('SFO ATIS INFO A'), true);
-  assert.equal(spokenUtterance.text, 'SFO ATIS INFO A');
-  assert.equal(ttsStates.at(-1), true);
-  spokenUtterance.onend();
-  assert.equal(ttsStates.at(-1), false);
-  ctrl.toggleTts('SFO ATIS INFO B');
-  assert.equal(ctrl.toggleTts('SFO ATIS INFO B'), false);
-  assert.equal(ttsCancelled, true);
 
   // 2. stateStore persists HTTPS atcByoStreams and strips insecure http:// entries
   const prevStorage = globalThis.localStorage;
@@ -2087,7 +2056,6 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   };
 
   let pickedChannel = null;
-  let toggledTtsText = null;
   let toggledPlay = false;
   let configuredByo = false;
   let closedDeck = false;
@@ -2113,7 +2081,6 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   renderAtcRadioUi(sfoDeckVm, els, {
     onCloseDeck: () => { closedDeck = true; },
     onSelectChannel: (c) => { pickedChannel = c; },
-    onToggleTts: (t) => { toggledTtsText = t; },
     onToggleByoPlay: () => { toggledPlay = true; },
     onConfigureByo: () => { configuredByo = true; },
   });
@@ -2127,16 +2094,20 @@ test('Option 1 ATC Radio client: AudioRadioController, MediaSession, TTS, stateS
   assert.ok(els.atcDeckSheet.innerHTML.includes('data-testid="atc-liveatc-guide"'));
   assert.ok(els.atcDeckSheet.innerHTML.includes('SFO Tower (TWR)'));
   assert.ok(els.atcDeckSheet.innerHTML.includes('INFO A'));
+  assert.equal(els.atcDeckSheet.innerHTML.includes('data-testid="atc-tts-btn"'), false);
   assert.ok(els.atcDeckSheet.innerHTML.includes('Play BYO Stream'));
+  assert.ok(
+    els.atcDeckSheet.innerHTML.indexOf('data-testid="atc-liveatc-link"') <
+      els.atcDeckSheet.innerHTML.indexOf('data-testid="atc-datis-card"'),
+    'Listen CTA must appear above FAA D-ATIS card (moved to bottom)'
+  );
   assert.equal(els.atcMiniTuner.classList.has('hidden'), true);
 
   deckListeners.get('ch:gnd')?.();
-  deckListeners.get('[data-atc-action="toggle-tts"]')?.();
   deckListeners.get('[data-atc-action="toggle-byo-play"]')?.();
   deckListeners.get('[data-atc-action="configure-byo"]')?.();
   deckListeners.get('[data-atc-action="close-deck"]')?.();
   assert.equal(pickedChannel, 'gnd');
-  assert.equal(toggledTtsText, 'SFO ATIS INFO A 0456Z.');
   assert.equal(toggledPlay, true);
   assert.equal(configuredByo, true);
   assert.equal(closedDeck, true);

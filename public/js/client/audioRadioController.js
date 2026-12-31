@@ -1,7 +1,7 @@
 import { validateByoStreamUrl } from '../domain/atcRadio.js';
 
 /**
- * Thin HTML5 <audio> + navigator.mediaSession + optional Web Speech API (D-ATIS TTS) controller
+ * Thin HTML5 <audio> + navigator.mediaSession controller
  * for user-configured BYO HTTPS ATC streams on iOS Safari & desktop browsers.
  */
 export class AudioRadioController {
@@ -16,17 +16,7 @@ export class AudioRadioController {
         : typeof navigator !== 'undefined'
           ? navigator.mediaSession || null
           : null;
-    this.speechSynthesis =
-      options.speechSynthesis !== undefined
-        ? options.speechSynthesis
-        : typeof window !== 'undefined'
-          ? window.speechSynthesis || null
-          : null;
-    this.UtteranceCtor =
-      options.UtteranceCtor ||
-      (typeof SpeechSynthesisUtterance !== 'undefined' ? SpeechSynthesisUtterance : null);
     this.onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : () => {};
-    this.onTtsChange = typeof options.onTtsChange === 'function' ? options.onTtsChange : () => {};
 
     this.audio = null;
     this.state = {
@@ -39,7 +29,6 @@ export class AudioRadioController {
       channelName: null,
       frequency: null,
     };
-    this.ttsSpeaking = false;
   }
 
   _emitState(patch) {
@@ -138,7 +127,6 @@ export class AudioRadioController {
       return false;
     }
 
-    this.stopTts();
     const nextMeta = {
       streamUrl: check.url,
       airportIata: meta.airportIata || this.state.airportIata || null,
@@ -196,52 +184,5 @@ export class AudioRadioController {
     }
     this._emitState({ status: 'idle', error: '' });
     this._updateMediaSessionPlaybackState('none');
-  }
-
-  toggleTts(text) {
-    if (!this.speechSynthesis || !this.UtteranceCtor) {
-      return false;
-    }
-    if (this.ttsSpeaking) {
-      this.stopTts();
-      return false;
-    }
-    const clean = String(text || '').trim();
-    if (!clean) return false;
-    try {
-      this.speechSynthesis.cancel?.();
-      const utterance = new this.UtteranceCtor(clean);
-      utterance.rate = 0.96;
-      utterance.onend = () => {
-        this.ttsSpeaking = false;
-        this.onTtsChange(false);
-      };
-      utterance.onerror = () => {
-        this.ttsSpeaking = false;
-        this.onTtsChange(false);
-      };
-      this.ttsSpeaking = true;
-      this.onTtsChange(true);
-      this.speechSynthesis.speak(utterance);
-      return true;
-    } catch {
-      this.ttsSpeaking = false;
-      this.onTtsChange(false);
-      return false;
-    }
-  }
-
-  stopTts() {
-    if (this.speechSynthesis) {
-      try {
-        this.speechSynthesis.cancel?.();
-      } catch {
-        // Ignore cancel errors
-      }
-    }
-    if (this.ttsSpeaking) {
-      this.ttsSpeaking = false;
-      this.onTtsChange(false);
-    }
   }
 }

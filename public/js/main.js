@@ -124,7 +124,6 @@ const state = {
   atcDeckOpen: false,
   atcSelectedChannelId: null,
   atcLastPhaseFilter: 'queue_dep',
-  atcTtsSpeaking: false,
   atcPlayback: {
     status: 'idle',
     error: '',
@@ -156,10 +155,6 @@ const gpsWatcher = new GpsWatcher();
 const audioRadio = new AudioRadioController({
   onStateChange: (playback) => {
     state.atcPlayback = playback;
-    renderAtcRadio();
-  },
-  onTtsChange: (speaking) => {
-    state.atcTtsSpeaking = speaking;
     renderAtcRadio();
   },
 });
@@ -766,9 +761,6 @@ function renderAtcRadio() {
     onRefreshAtis: () => {
       ensureAirportAtis(state.primaryAirport, { force: true });
     },
-    onToggleTts: (text) => {
-      audioRadio.toggleTts(text);
-    },
     onToggleByoPlay: () => {
       if (radioVm.deck.playback.isPlaying || radioVm.deck.playback.isBuffering) {
         audioRadio.stop();
@@ -1302,7 +1294,6 @@ async function locatePrimaryAirport() {
       }
       state.primaryAirport = nearest;
       state.atcSelectedChannelId = null;
-      audioRadio.stopTts();
       persist();
       renderAll();
       ensureAirportAtis(nearest);
@@ -1346,7 +1337,6 @@ function renderAirportSearchResults(query) {
       state.airportLoading = true;
       state.selectedRunway = 'ALL';
       state.atcSelectedChannelId = null;
-      audioRadio.stopTts();
       state.selectedStripCallsign = '';
       state.previewFlight = null;
       state.previewRequestSeq += 1;

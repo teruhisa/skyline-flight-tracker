@@ -252,7 +252,6 @@ export function buildAtcRadioViewModel(state) {
         isBuffering: playback.status === 'buffering' && isPlayingCurrentAirport,
         error: playback.error || '',
       },
-      ttsSpeaking: Boolean(state?.atcTtsSpeaking),
     },
     miniTuner: {
       visible: isPlayingAny && !deckOpen,
